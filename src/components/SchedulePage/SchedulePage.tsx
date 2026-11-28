@@ -155,10 +155,13 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
     phase?: "started" | "done" | "failed" | "skipped";
     sessionId?: string | null;
   }>("sched-status", (payload) => {
-    // 作业被消费（done/failed）→ 已结束的一次性作业列表会多一条，跟着刷新。
-    // 放在 jobId 判定之前：消费事件未必带 jobId
+    // 作业被消费（done/failed）→ 已结束的一次性作业列表会多一条，跟着刷新；
+    // 主列表也要跟着重读——一次性作业消费后作业行已删（执行历史留档），
+    // 不重读就留着那张已不存在的卡片（立即执行/取消定时都点不动）。
+    // 两处刷新都放在 jobId 判定之前：消费事件未必带 jobId。
     if (payload.phase === "done" || payload.phase === "failed") {
       void reloadFinished();
+      void reload();
     }
     const jobId = payload.jobId;
     if (!jobId) return;

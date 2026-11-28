@@ -657,16 +657,10 @@ async fn run_scheduled_job(app: AppHandle, job: crate::db::ScheduledJob, manual:
         crate::bot_chat::TaskExecOrigin::Scheduled,
     )
     .await;
-    // 收尾状态广播（sessionId 供前端跳 ⏰ 执行会话）
-    let _ = app.emit(
-        "sched-status",
-        serde_json::json!({
-            "taskId": card.id,
-            "jobId": job.id,
-            "phase": if result.is_ok() { "done" } else { "failed" },
-            "sessionId": result.as_ref().ok().map(|r| r.session_id.clone()),
-        }),
-    );
+    // 收尾状态广播**延后到 finalize_job_run 之后**（见函数末尾的 emit 处）：
+    // 一次性作业的「消费」删行在 finalize 末尾，广播早于删行 → 前端收到
+    // 事件刷新时拉到的快照里作业行还在 → 定时页留着那张已不存在的作业卡片
+    // （立即执行/取消定时都点不动）。
     notify_scheduled_done(&app, &job.id, &title, &result).await;
     // done 只在真跑成功时发，失败走 err——两条路径的收尾裁决（重试/自动暂停）
     // 不受此事件影响，仅审计语义对齐事件名表
@@ -706,6 +700,21 @@ async fn run_scheduled_job(app: AppHandle, job: crate::db::ScheduledJob, manual:
         &card.id,
     )
     .await;
+    // 收尾状态广播（sessionId 供前端跳 ⏰ 执行会话）。
+    // **必须在 finalize_job_run 之后**：一次性作业的「消费」删行在 finalize
+    // 末尾（成功或重试用尽才删），广播早于删行 → 前端收到事件刷新时拉到的
+    // 快照里作业行还在 → 定时页留着那张已不存在的作业卡片（立即执行/取消
+    // 定时都点不动）。失败待重试时 finalize 不删行，事件照发——卡片保留
+    // 是对的（作业还要重试）。
+    let _ = app.emit(
+        "sched-status",
+        serde_json::json!({
+            "taskId": card.id,
+            "jobId": job.id,
+            "phase": if result.is_ok() { "done" } else { "failed" },
+            "sessionId": result.as_ref().ok().map(|r| r.session_id.clone()),
+        }),
+    );
 }
 
 /// 作业执行收尾：历史落库 + 状态徽标 + 重试排程 + 失败自动暂停。

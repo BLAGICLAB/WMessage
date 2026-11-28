@@ -35,37 +35,70 @@ pub fn archive_after_days(app: &AppHandle) -> u32 {
 
 // bot_get_config
 
-#[tauri::command]
-pub fn bot_get_config(app: AppHandle) -> CommandResult<BotConfigView> {
-    // 兜底：设置页读配置时也确保无明文残留；迁移幂等可重试，失败记审计不阻断读取
-    if let Err(e) = io::migrate_legacy_key(&app) {
-        audit::audit_log(
-            &app,
-            &format!(
-                "bot_config.migrate_legacy_key_failed | {}",
-                audit::escape_for_log(&e, 200)
-            ),
-        );
-    }
-    // 兜底：Tavily/Brave 明文 key 同样迁进 keyring；同上记审计不阻断
-    if let Err(e) = io::migrate_search_keys(&app) {
-        audit::audit_log(
-            &app,
-            &format!(
-                "bot_config.migrate_search_keys_failed | {}",
-                audit::escape_for_log(&e, 200)
-            ),
-        );
-    }
-    let cfg = io::load_config(&app);
+/// 四个 slot 的钥匙串存在性查询——**只能在 blocking 线程上跑**。
+///
+/// 钥匙串读在 macOS 上会弹授权框（重建二进制后签名变化 → ACL 失效），
+/// 而 SecKeychainFindGenericPassword 是同步阻塞调用：主线程上等弹窗时
+/// run loop 停住，WebKit 连首帧都提交不了（实测：DOM 有内容、画面全白、
+/// 0% CPU、零错误面、无任何提示）。调用方必须把它放在 spawn_blocking
+/// 线程上（见 bot_get_config）。
+///
+/// 语义：真实故障（钥匙串锁定/权限拒绝）**不吞成「未配置」**，结构化
+/// KeyringError 上抛，设置页可提示用户检查 keychain。
+fn read_key_status_blocking() -> CommandResult<(bool, bool, bool, bool)> {
+    Ok((
+        keyring::has_api_key()?,
+        // 搜索 key 同策略：真实故障透传 Err，不吞成 false
+        keyring::has_search_key(super::types::KeySlot::Tavily)?,
+        keyring::has_search_key(super::types::KeySlot::Brave)?,
+        keyring::has_search_key(super::types::KeySlot::Deepseek)?,
+    ))
+}
 
-    // keyring 真实故障（钥匙串锁定/权限拒绝）不吞成「未配置」，
-    // 结构化 KeyringError 透传给前端，设置页可提示用户检查 keychain
-    let has_api_key = keyring::has_api_key()?;
-    // 搜索 key 同策略：真实故障透传 Err，不吞成 false
-    let has_tavily_key = keyring::has_search_key(super::types::KeySlot::Tavily)?;
-    let has_brave_key = keyring::has_search_key(super::types::KeySlot::Brave)?;
-    let has_deepseek_key = keyring::has_search_key(super::types::KeySlot::Deepseek)?;
+#[tauri::command]
+pub async fn bot_get_config(app: AppHandle) -> CommandResult<BotConfigView> {
+    // **整段钥匙串相关的工作（明文 key 迁移 + 4 个 slot 的存在性查询）都搬进
+    // blocking 线程池**：钥匙串读在 macOS 上会弹授权框（重建二进制后签名变化 →
+    // ACL 失效 → 弹窗等用户点），而 SecKeychainFindGenericPassword 是同步阻塞
+    // 调用——在主线程上等弹窗，主线程的 run loop 就停了，WebKit 连首帧都提交
+    // 不了（实测：DOM 有内容 19092 字符、画面全白、0% CPU、零错误面、无任何
+    // 提示）。移出主线程后弹窗照样弹（用户点一次授权即可），但界面不再冻结。
+    let (key_status, cfg) = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || -> CommandResult<((bool, bool, bool, bool), crate::bot::BotConfig)> {
+            // 兜底：设置页读配置时也确保无明文残留；迁移幂等可重试，失败记审计不阻断读取
+            if let Err(e) = io::migrate_legacy_key(&app) {
+                audit::audit_log(
+                    &app,
+                    &format!(
+                        "bot_config.migrate_legacy_key_failed | {}",
+                        audit::escape_for_log(&e, 200)
+                    ),
+                );
+            }
+            // 兜底：Tavily/Brave 明文 key 同样迁进 keyring；同上记审计不阻断
+            if let Err(e) = io::migrate_search_keys(&app) {
+                audit::audit_log(
+                    &app,
+                    &format!(
+                        "bot_config.migrate_search_keys_failed | {}",
+                        audit::escape_for_log(&e, 200)
+                    ),
+                );
+            }
+            Ok((
+                read_key_status_blocking()?,
+                // 读盘（内含 MCP 机密水合 → 读钥匙串）也在同一条 blocking 线程上：
+                // 放回主线程等于把同一把钥匙串读又搬回阻塞路径。
+                io::load_config(&app),
+            ))
+        }
+    })
+    .await
+    .map_err(|e| {
+        CommandError::KeyringError(format!("读取 API Key 状态失败（系统凭据存储）：{e}"))
+    })??;
+    let (has_api_key, has_tavily_key, has_brave_key, has_deepseek_key) = key_status;
     // 老配置（无 models_by_provider、有 base_url/model）在内存里补一份
     // ModelEntry + active_model_id，让设置页能展示出来；不写盘，等用户主动保存
     // 才一并落盘。
@@ -488,7 +521,7 @@ pub(crate) fn apply_active_model_switch(cfg: &mut BotConfig, model_id: &str) -> 
 /// **不做整份配置写回**——避免前端旧快照覆盖设置页并发修改的字段（白名单/开关等）。
 /// key 相关路径完全不触碰。返回切换后的 BotConfigView，前端免二次读取。
 #[tauri::command]
-pub(crate) fn bot_set_active_model(
+pub(crate) async fn bot_set_active_model(
     app: AppHandle,
     model_id: String,
 ) -> CommandResult<BotConfigView> {
@@ -533,7 +566,7 @@ pub(crate) fn bot_set_active_model(
     // bot_get_config 内 migrate_legacy_key/migrate_search_keys 会再取同一把非重入
     // CONFIG_WRITE_LOCK——必须先放本函数的写锁再读，否则必然自锁死。
     drop(_g);
-    bot_get_config(app)
+    bot_get_config(app).await
 }
 
 /// 授权模式落盘的纯函数：只认 ask/yolo 两个合法值，退役值（strict/auto）与
@@ -551,7 +584,10 @@ pub(crate) fn apply_perm_mode(cfg: &mut BotConfig, mode: &str) -> PermMode {
 /// 覆盖设置页并发修改的字段（白名单/开关/密钥开关等）。
 /// key 相关路径完全不触碰。返回更新后的 BotConfigView，前端免二次读取。
 #[tauri::command]
-pub(crate) fn bot_set_perm_mode(app: AppHandle, mode: String) -> CommandResult<BotConfigView> {
+pub(crate) async fn bot_set_perm_mode(
+    app: AppHandle,
+    mode: String,
+) -> CommandResult<BotConfigView> {
     // 读改写全程持 CONFIG_WRITE_LOCK——与 bot_set_config / bot_set_active_model
     // 同锁，消除并发丢更新
     let _g = io::lock_config_write();
@@ -572,7 +608,7 @@ pub(crate) fn bot_set_perm_mode(app: AppHandle, mode: String) -> CommandResult<B
     // bot_get_config 内的 migrate_* 会再取同一把非重入 CONFIG_WRITE_LOCK——
     // 必须先放写锁再读，否则必然自锁死。
     drop(_g);
-    bot_get_config(app)
+    bot_get_config(app).await
 }
 
 /// 清除指定厂商的 API Key（keyring 条目按厂商名分存）；
@@ -1025,6 +1061,54 @@ mod test_connection_tests {
         };
         let json = serde_json::to_string(&err).unwrap();
         assert_eq!(json, r#"{"ok":false,"error":"boom"}"#);
+    }
+}
+
+/// boot 期钥匙串读必须离开主线程：SecKeychainFindGenericPassword 是同步阻塞
+/// 调用，主线程上等授权弹窗 → run loop 停 → WebKit 提交不了首帧 → 白屏
+/// （实测：DOM 有内容、画面全白、0% CPU、零错误面）。命令改 async +
+/// spawn_blocking 后，弹窗照弹但界面不冻结。
+///
+/// 钉结构两件事：①命令体**不裸调**钥匙串查询（只能经
+/// read_key_status_blocking，那处已注明必须在 blocking 线程上跑）；
+/// ②读盘（内含 MCP 机密水合 → 读钥匙串）在 spawn_blocking 闭包内。
+#[cfg(test)]
+mod boot_keychain_off_main_thread_tests {
+    #[test]
+    fn get_config_reads_keyring_inside_spawn_blocking() {
+        let src = include_str!("commands.rs");
+        let body = src
+            .split_once("pub async fn bot_get_config(")
+            .expect("bot_get_config 应存在")
+            .1
+            .split_once("fn bot_set_active_model(")
+            .expect("下一个函数应存在")
+            .0;
+        assert!(
+            body.contains("spawn_blocking"),
+            "钥匙串读必须走 spawn_blocking（主线程读 → 弹窗等授权时白屏）"
+        );
+        // 命令体里不出现裸的钥匙串查询（否则等于把阻塞搬回主线程）
+        assert!(
+            !body.contains("keyring::has_api_key()"),
+            "命令体不得裸调钥匙串查询——统一走 read_key_status_blocking \
+             （它必须在 blocking 线程上跑）"
+        );
+        // 闭包区间：起点 = spawn_blocking({，终点 = 闭包收尾 })
+        let open_at = body
+            .find("spawn_blocking({")
+            .expect("应有 spawn_blocking 闭包");
+        let close_at = body[open_at..]
+            .find("})")
+            .map(|i| i + open_at)
+            .expect("闭包应有收尾");
+        for call in ["read_key_status_blocking()", "io::load_config(&app)"] {
+            let at = body.find(call).unwrap_or_else(|| panic!("应包含 {call}"));
+            assert!(
+                at > open_at && at < close_at,
+                "{call} 必须在 spawn_blocking 闭包内（闭包外 = 阻塞主线程 → 白屏）"
+            );
+        }
     }
 }
 

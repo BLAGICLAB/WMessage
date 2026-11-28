@@ -152,7 +152,7 @@ pub async fn run_model_loop(
     // 想要失败轨迹也落库的调用方（trace 管道）传 Some 即可。
     failed_trace_out: Option<&std::sync::Arc<std::sync::Mutex<Option<LoopTrace>>>>,
 ) -> Result<(String, Vec<TaskRef>, Vec<serde_json::Value>, LoopTrace), CommandError> {
-    let cfg = crate::bot::bot_get_config(app.clone())?;
+    let cfg = crate::bot::bot_get_config(app.clone()).await?;
     // 请求装配前厂商可用性守卫：全局 active 条目带厂商且未通过连接测试 → 响亮拦截，不带未验证 key 出门换 401。
     // 「设为当前使用」入口已挡未验证厂商，这里兜存量坏指针 / 测试失败撤绿 /
     // Base URL 改动失效三种来源；聊天与任务执行（🤖/⏰/📦/逐步）共用本循环，

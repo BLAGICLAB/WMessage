@@ -424,6 +424,7 @@ pub(super) async fn bot_chat_guarded(
     // 会让 GenDir/SkillCatalog/工具 schema 缓存全部作废（miss → 1.25× 写价）。
     let verifier_retry_max_cfg = crate::bot::params::resolve_verifier_retry_max(
         crate::bot::bot_get_config(app.clone())
+            .await
             .ok()
             .and_then(|c| c.verifier_retry_max),
     );

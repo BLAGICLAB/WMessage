@@ -137,7 +137,7 @@ async fn call_planner(
     system: &str,
     user: &str,
 ) -> CommandResult<GeneratedPlan> {
-    let cfg = crate::bot::bot_get_config(app.clone())?;
+    let cfg = crate::bot::bot_get_config(app.clone()).await?;
     // 免鉴权感知：空串 = 免鉴权厂商（本地模型服务），跳过鉴权头
     let api_key = crate::bot::read_llm_auth(
         cfg.api_provider.as_deref(),

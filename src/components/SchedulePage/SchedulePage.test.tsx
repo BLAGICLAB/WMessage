@@ -11,8 +11,15 @@ const invokeMock = vi.hoisted(() =>
   vi.fn(async (_cmd: string): Promise<unknown> => null),
 );
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+// 事件订阅要能取到 handler 才能手动触发（sched-status 消费事件面）
+const listenMock = vi.hoisted(() =>
+  vi.fn(
+    async (_event: string, _handler: (e: { payload: unknown }) => void) =>
+      () => {},
+  ),
+);
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: listenMock,
   emit: vi.fn(async () => {}),
 }));
 // 系统通知授权状态（提醒到点靠它；默认已授权——未授权的用例单独改桩）
@@ -65,6 +72,8 @@ function stubInvoke(overview: ScheduleEntry[]) {
 
 beforeEach(() => {
   invokeMock.mockReset();
+  listenMock.mockReset();
+  listenMock.mockImplementation(async () => () => {});
   notifyPermMock.mockReset();
   notifyPermMock.mockResolvedValue(true);
 });
@@ -609,5 +618,45 @@ describe("SchedulePage 已结束的一次性作业", () => {
     expect(
       await screen.findByText(/已结束的定时任务读取失败/),
     ).toBeInTheDocument();
+  });
+});
+
+/// 作业被调度器消费（一次性作业到点执行完）后：作业行已被后端删掉，
+/// 主列表必须跟着把那张卡片撤掉——调度器消费只发 `sched-status`，
+/// 不发 `tasks-changed`，主列表不订阅 sched-status 就会停在旧快照，
+/// 留下一个「立即执行/取消定时」都点不动（行已不存在）的死卡片。
+describe("SchedulePage 作业消费事件", () => {
+  it("收到 sched-status(done) → 重读列表（消费掉的作业卡片消失）", async () => {
+    let call = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "schedule_overview") {
+        call += 1;
+        return call === 1 ? [jobEntry] : [];
+      }
+      return null;
+    });
+    // 捕获 sched-status 的 handler
+    let statusHandler: ((e: { payload: unknown }) => void) | undefined;
+    listenMock.mockImplementation(
+      async (event: string, handler: (e: { payload: unknown }) => void) => {
+        if (event === "sched-status") statusHandler = handler;
+        return () => {};
+      },
+    );
+
+    render(<SchedulePage onOpenChat={noop} />);
+    const row = await screen.findByTestId("schedule-row-job:j1");
+    expect(
+      within(row).getByText("整理昨日进展写站会稿"),
+    ).toBeInTheDocument();
+    const before = call;
+
+    await waitFor(() => expect(statusHandler).toBeDefined());
+    statusHandler?.({ payload: { jobId: "j1", phase: "done" } });
+
+    await waitFor(() => expect(call).toBeGreaterThan(before));
+    await waitFor(() =>
+      expect(screen.queryByTestId("schedule-row-job:j1")).toBeNull(),
+    );
   });
 });

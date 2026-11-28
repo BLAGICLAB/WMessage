@@ -288,7 +288,7 @@ pub(crate) async fn summarize_messages(
     system_prompt: &str,
     messages: &[ChatMsg],
 ) -> CommandResult<String> {
-    let cfg = crate::bot::bot_get_config(app.clone())?;
+    let cfg = crate::bot::bot_get_config(app.clone()).await?;
     let provider = crate::bot::ApiProvider::from_cfg(cfg.api_provider.as_deref());
     let active_id = cfg.active_model_id.clone();
     let base_url = cfg.base_url.clone();

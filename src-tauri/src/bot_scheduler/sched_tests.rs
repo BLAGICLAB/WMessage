@@ -471,3 +471,30 @@ fn schedule_entry_serializes_kind_tagged_variants() {
     assert!(v.get("lastStatus").is_none());
     assert!(v.get("missed").is_none());
 }
+
+/// 收尾广播（sched-status done/failed）必须**晚于** finalize_job_run：
+/// 一次性作业的「消费」删行在 finalize 末尾，广播早于删行 → 前端收到
+/// 事件刷新时拉到的快照里作业行还在 → 定时页留着那张已不存在的作业卡片
+/// （立即执行/取消定时都点不动）。顺序回退即复发，故钉源码顺序。
+#[test]
+fn done_broadcast_comes_after_finalize_so_consumed_job_is_gone() {
+    let src = include_str!("../bot_scheduler.rs");
+    let body = src
+        .split_once("let result = crate::bot_chat::run_task_in_chat(")
+        .expect("作业执行体应存在")
+        .1
+        .split_once("async fn finalize_job_run(")
+        .expect("finalize_job_run 定义应在执行体之后")
+        .0;
+    let finalize_at = body
+        .find("finalize_job_run(")
+        .expect("执行体应调 finalize_job_run");
+    let broadcast_at = body
+        .find("\"sched-status\"")
+        .expect("执行体应广播 sched-status 收尾事件");
+    assert!(
+        finalize_at < broadcast_at,
+        "收尾广播必须晚于 finalize（否则前端刷新到的快照里作业行还在，\
+         卡片撤不掉）：finalize={finalize_at} broadcast={broadcast_at}"
+    );
+}
