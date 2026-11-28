@@ -420,6 +420,21 @@ fn pack_archive_confirms_before_overwriting_existing_output() {
         "覆盖确认必须在打包执行之前（确认发生在 File::create 截断之前）"
     );
     assert!(body.contains("覆盖未获确认"), "被拒不覆盖且响亮回文");
+    // 条件真值也要钉：只扫字面的话，「把条件改假」（如 if false && out_exists）
+    // 仍能过闸——ask_user_confirm 在、顺序也在，但永远不会被调用，等于没确认。
+    // 断言「存在性判定与确认调用同在一个 if 分支内」。
+    let branch = body
+        .find("if out_exists")
+        .expect("应有「输出已存在」的判定分支");
+    assert!(
+        branch < confirm,
+        "存在性判定应在覆盖确认之前（判定被改假 = 确认永不触发）"
+    );
+    let branch_body = &body[branch..confirm];
+    assert!(
+        !branch_body.contains("if false"),
+        "存在性判定不得被写成恒假（确认就永不触发了）"
+    );
 }
 
 /// 档位归属：research 是只读档（不装归档工具），coder / general 装。

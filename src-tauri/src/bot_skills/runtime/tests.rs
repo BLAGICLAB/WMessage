@@ -927,3 +927,35 @@ fn skill_budget_warn_limits_scale_and_clamp() {
     assert_eq!(skill_budget_warn_limits(1), lo);
     assert!(lo >= 1, "下界至少 1——0 意味着永远不提醒");
 }
+
+/// use_skill 出口必须做**字节口径自钳**（V255 的防线）：
+/// MAX_SKILL_BODY 是字符口径（51200 字符），中文正文可达 ~150KB 字节，
+/// per-tool 预算（全局 cap 128KB）兜不住——漏斗五五节选会丢中段
+/// （「工作流程」整节丢，文档类例外要防的正是这个）。
+///
+/// 接线守卫要断言**顺序**：钳制必须在结果出门（ToolResult::ok）之前，
+/// 否则等于没钳。
+#[test]
+fn use_skill_output_is_byte_clamped_before_returning() {
+    let src = include_str!("../runtime.rs");
+    let body = src
+        .split_once("pub fn tool_use_skill(")
+        .expect("tool_use_skill 应存在")
+        .1
+        .split_once(
+            "
+fn ",
+        )
+        .expect("函数体应有边界")
+        .0;
+    let clamp_at = body
+        .find("clip_document_body(")
+        .expect("use_skill 出口必须调 clip_document_body（字节口径自钳）");
+    let ret_at = body
+        .find("ToolResult::ok(")
+        .expect("use_skill 应有成功返回");
+    assert!(
+        clamp_at < ret_at,
+        "字节自钳必须在结果出门之前（否则等于没钳）：clamp={clamp_at} return={ret_at}"
+    );
+}

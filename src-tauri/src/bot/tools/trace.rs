@@ -245,3 +245,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out.push('…');
     out
 }
+
+#[cfg(test)]
+#[path = "trace_detail_tests.rs"]
+mod trace_detail_tests;

@@ -816,7 +816,7 @@ V235/V241/V244/V248/V250）是本轮修复的主防线，回退即主症状复�
 |---|---|---|
 | V223 | **KILLED** | L1：名单判定删（恒 false）→ 锚点 `vendor_is_no_auth_membership_is_literal_and_trimmed` RED；还原后 GREEN |
 | **V224** | **存活（L1 无专测）** | 后端探活转正分叉删（`verified = r.ok && authenticated`）→ **全量 lib 2476 全绿**——免鉴权厂商匿名 2xx 转正是该功能核心判据，却**无任何自动化锚点**（缺口已入总账 D-9a）；实机面 M232 判据 2 已 PASS（服务端实测匿名 2xx → verified 落盘） |
-| **V225** | **存活（L1 无专测）** | 后端写 key 移出名单互斥删（`no_auth_vendors.retain`）→ `no_auth` 相关测试仍全绿（缺口 D-9a） |
+| **V225** | **存活（L1 无专测）** | 后端写 key 移出名单互斥删（`drop_vendor_from_no_auth`（原内联 retain 已抽成纯函数））→ `no_auth` 相关测试仍全绿（缺口 D-9a） |
 | **V226** | **存活（L1 无专测）** | 前端删厂商清名单删（`useSettingsVendors.tsx` 的 `filter((v) => v !== name)` → `filter(() => true)`）→ `SettingsPage.vendor.test.tsx` **18/18 全绿**（缺口 D-9a）；**后端侧不适用**——后端 `prune_verified_vendors` 只清 verified_vendors，清名单是**前端职责**（分工如此，非缺口） |
 | **V227** | **KILLED** | L1-a：留档行 id 去触发时刻（固定 -0 后缀）→ `reminder_archive_row_records_every_firing` RED；L1-b：子 agent 提示词数字漂移（「剩余 3 轮」→「剩余 5 轮」）→ `prompt_numbers_match_constants` RED（2 条）——提示词数字与 constants.rs 的对拍防线有牙 |
 | **V228** | **KILLED** | L1：pending 回收时限条件删（`created_at < ?4` 去）→ 全量 lib 1 条 RED；还原后 GREEN |

@@ -235,6 +235,13 @@ pub(crate) fn sanitize_no_auth_vendors(list: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// 写了 key 的厂商同步移出免鉴权名单（互斥，纯函数单测直打）：
+/// 填 key 表达的就是「这厂商要鉴权」，名单残留会让新 key 永远发不出去
+/// （免鉴权判定先于 key 读取）。
+fn drop_vendor_from_no_auth(list: Vec<String>, vendor: &str) -> Vec<String> {
+    list.into_iter().filter(|x| x != vendor).collect()
+}
+
 // bot_set_config
 
 /// 触发词表防丢（纯函数，单测直打）：incoming 为 None 说明前端这次**没带**
@@ -422,7 +429,7 @@ pub(crate) fn bot_set_config(
     // 写了 key 的厂商同步移出免鉴权名单（互斥）：填 key 表达的就是「这厂商要鉴权」，
     // 名单残留会让新 key 永远发不出去（免鉴权判定先于 key 读取）
     if let Some(v) = key_overwritten.as_deref() {
-        config.no_auth_vendors.retain(|x| x != v);
+        config.no_auth_vendors = drop_vendor_from_no_auth(config.no_auth_vendors, v);
     }
     // 前端整体替换写不丢「设置页无编辑入口」的字段。读盘回填必须与写**同锁**
     //（评审 HIGH：无锁 load → 有锁 write 之间 persist_last_run 等并发写会被
@@ -929,6 +936,16 @@ pub async fn probe_connection(
     }
 }
 
+/// 探活结果的**转正判据**（纯函数，单测直打）：
+///
+/// - 没带鉴权（厂商没配 key）时，2xx 只说明端点通着，不说明 key 有效——
+///   不能凭它把厂商转成「已验证」（转正后请求侧会拿主 key 打这个 base_url）；
+/// - 例外：免鉴权厂商（本地模型服务，在 `no_auth_vendors` 名单）请求侧本来
+///   就不带鉴权，匿名 2xx 验证的正是要发的东西 → **匿名即转正**。
+fn probe_promotes_vendor(probe_ok: bool, authenticated: bool, no_auth: bool) -> bool {
+    probe_ok && (authenticated || no_auth)
+}
+
 /// 匿名探活的「未配 key」提示（纯函数，单测直打）：普通厂商匿名 2xx 只证明
 /// 端点通着不算验证通过，要给出「去填 key」的可行动提示；免鉴权厂商
 ///（本地模型服务）匿名就是它的正常鉴权形态，**没有**这个提示。
@@ -999,10 +1016,7 @@ pub async fn bot_test_connection(
     };
     let authenticated = !key.trim().is_empty();
     let r = probe_connection(shared_llm_client(), &base_url, &api_format, &key).await;
-    // 没带鉴权（厂商没配 key）时，2xx 只说明端点通着，不说明 key 有效——
-    // 不能凭它把厂商转成「已验证」（转正后请求侧会拿主 key 打这个 base_url）。
-    // 例外：免鉴权厂商的请求侧本来就不带鉴权，匿名 2xx 验证的正是要发的东西。
-    let verified = r.ok && (authenticated || no_auth);
+    let verified = probe_promotes_vendor(r.ok, authenticated, no_auth);
     if let Some(v) = vendor.as_deref() {
         let ok = verified;
         if let Err(e) = super::io::update_config_file(&app, |cfg| {
@@ -1152,7 +1166,9 @@ mod tool_rule_sanitize_tests {
 
 #[cfg(test)]
 mod no_auth_vendors_tests {
-    use super::{anon_probe_hint, sanitize_no_auth_vendors};
+    use super::{
+        anon_probe_hint, drop_vendor_from_no_auth, probe_promotes_vendor, sanitize_no_auth_vendors,
+    };
 
     /// 名单清洗：trim / 去空 / 去重（trim 后字面）
     #[test]
@@ -1185,6 +1201,51 @@ mod no_auth_vendors_tests {
         assert!(
             anon_probe_hint(Some("我的本地服务"), true).is_none(),
             "免鉴权厂商匿名 2xx 就是验证通过，不给「去填 key」提示"
+        );
+    }
+
+    /// 探活转正判据（V224 的防线）：普通厂商匿名 2xx **不转正**（端点通着
+    /// 不等于 key 有效，转正后请求侧会拿主 key 打这个 base_url）；免鉴权厂商
+    /// 匿名 2xx **转正**（它请求侧本来就不带鉴权，验的正是要发的东西）。
+    #[test]
+    fn probe_promotes_only_authenticated_or_no_auth_vendors() {
+        assert!(
+            probe_promotes_vendor(true, true, false),
+            "带鉴权 + 2xx → 转正"
+        );
+        assert!(
+            !probe_promotes_vendor(true, false, false),
+            "普通厂商匿名 2xx → 不转正（转正后请求侧会拿主 key 打这个 base_url）"
+        );
+        assert!(
+            probe_promotes_vendor(true, false, true),
+            "免鉴权厂商匿名 2xx → 转正（本地模型服务鉴权形态就是匿名）"
+        );
+        assert!(
+            !probe_promotes_vendor(false, true, true),
+            "探活失败一律不转正"
+        );
+    }
+
+    /// 写了 key 的厂商同步移出免鉴权名单（V225 的防线，V226 同族）：
+    /// 填 key 表达的就是「这厂商要鉴权」，名单残留会让新 key 永远发不出去
+    /// （免鉴权判定先于 key 读取）。
+    #[test]
+    fn writing_key_drops_vendor_from_no_auth_list() {
+        let list = vec!["本地服务".to_string(), "Ollama".to_string()];
+        let out = drop_vendor_from_no_auth(list.clone(), "Ollama");
+        assert!(
+            !out.iter().any(|v| v == "Ollama"),
+            "写了 key 的厂商必须移出免鉴权名单：{out:?}"
+        );
+        assert!(
+            out.iter().any(|v| v == "本地服务"),
+            "其他厂商不受影响：{out:?}"
+        );
+        assert_eq!(
+            drop_vendor_from_no_auth(list.clone(), "没在名单里的").len(),
+            2,
+            "不在名单里的厂商不改变名单"
         );
     }
 }

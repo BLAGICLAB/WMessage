@@ -471,4 +471,27 @@ mod tests {
         assert_eq!(lines[1].len(), 1024, "超长噪声行截到 cap 字节");
         assert_eq!(lines[2], "{\"id\":2}");
     }
+
+    /// 连续场景（V256 的防线）：先一条超长**噪声行**（置 reported），**再**一条
+    /// 被截的 JSON-RPC 消息——后者必须照样快速失败，不能因为 reported 已置位
+    /// 而被静默跳过（那会让调用方干等到超时：恰是「永远等不到应答」换了个
+    /// 马甲）。reported 只门控 eprintln 刷屏，不门控判定。
+    #[tokio::test]
+    async fn truncated_jsonrpc_after_noise_line_still_fails_fast() {
+        let mut data = Vec::new();
+        // 噪声行：无换行的超长行（置 reported）
+        data.extend(vec![b'n'; 5000]);
+        data.push(b'\n');
+        // 随后一条被截的 JSON-RPC 消息
+        data.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":\"");
+        data.extend(vec![b'x'; 5000]);
+        data.push(b'\n');
+        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut out = Vec::new();
+        let err = reader.read_to_end(&mut out).await.unwrap_err();
+        assert!(
+            err.to_string().contains("超过单行上限"),
+            "噪声行之后的 JSON-RPC 截断仍须快速失败，不能干等超时：{err}"
+        );
+    }
 }

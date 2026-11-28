@@ -156,6 +156,32 @@ describe("SettingsPage", () => {
     confirmSpy.mockRestore();
   });
 
+  it("删除厂商：免鉴权名单同步清理（V226 的防线——名单残留是死数据）", async () => {
+    const user = userEvent.setup();
+    mockVendorConfig({
+      ...deepseekVendorConfig,
+      noAuthVendors: ["DeepSeek"],
+    });
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<SettingsPage {...defaultProps} />);
+    await openVendorPage(user, "DeepSeek");
+    await user.click(
+      await screen.findByRole("button", { name: "厂商 DeepSeek 更多操作" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "删除厂商" }));
+    await waitFor(() => {
+      const calls = mocks.invokeMock.mock.calls.filter(
+        (c) => c[0] === "bot_set_config",
+      );
+      expect(calls.length).toBeGreaterThan(0);
+      const payload = calls[calls.length - 1][1] as {
+        config: { noAuthVendors: string[] };
+      };
+      expect(payload.config.noAuthVendors).toEqual([]);
+    });
+    confirmSpy.mockRestore();
+  });
+
   it("API Key 显隐：眼睛按钮在 password ↔ text 间往返", async () => {
     const user = userEvent.setup();
     mockVendorConfig({ ...deepseekVendorConfig, hasApiKey: false });
