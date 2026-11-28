@@ -109,6 +109,11 @@ npx tauri build --target x86_64-pc-windows-gnu --no-bundle
 ```
 
 - **必须走 `npx tauri build` 完整流程**：直接 `cargo build` 出的 exe 缺内置页面资源，报「无法访问此页面」
+- **开发期同理用 `npm run tauri dev`**：直启 `cargo build` 产物有两个坑——①
+  前端资源是旧的（`dist/` 不重打 → 白屏）；② boot 首帧读钥匙串，debug 产物
+  签名每次都变 → 钥匙串条目 ACL 失效 → 弹授权框。①2026-11-29 已把②的钥匙串读
+  移出主线程（弹框不再冻住首帧），但①仍需走 vite 构建——直启 cargo build 产物
+  等于拿 v0.4.0 的前端去跑 v0.5.0 的后端命令面
 - **绿色包四件套**：wmessage.exe + WebView2Loader.dll（必带）+ MicrosoftEdgeWebview2Setup.exe（Win10 备用）+ README.txt
 - **.NET 侧车（Word 修订）**：`npm run publish:docx-dotnet` publish win-x64 self-contained 并归位到便携包 `dotnet/`
 - **zip 用 Python zipfile 打**：macOS `zip -j` 的 Unix 扩展字段会让 Win 资源管理器解压报「位置不可用」
