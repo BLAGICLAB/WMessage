@@ -123,48 +123,7 @@ fn slot_connecting_stale(slot: &Slot) -> bool {
 }
 
 #[cfg(test)]
-mod slot_tests {
-    use super::*;
-
-    /// Connecting 停滞判定：超窗（40s）判停滞——那是在途 future 已被 drop
-    /// （模型循环中止），槽位不会自己落定，读侧要按 Down 处理让发现路径重来。
-    /// 窗内不算；非 Connecting 槽位一律不算。
-    ///
-    /// 这个判定目前零测试覆盖：40s 这个魔法数与边界比较一旦被改坏
-    /// （比如写成 `>=` 或改成 4000），没有任何用例会红。
-    /// 槽位变更必须 bump 工具代数：mount 侧的动态段缓存以代数为失效依据，
-    /// 漏 bump = 模型看到的工具清单漂移（缓存永不重建）。disconnect 是最轻的
-    /// 可观测变更面（幂等 no-op 也会走清扫收尾）。
-    #[tokio::test]
-    async fn disconnect_bumps_tools_generation() {
-        let _g = SHARED_MCP_TEST_LOCK.lock().await;
-        let before = shared().tools_generation();
-        shared().disconnect("no-such-server").await;
-        assert!(
-            shared().tools_generation() > before,
-            "disconnect 后代数必须前进（缓存失效依据）"
-        );
-    }
-
-    #[test]
-    fn connecting_slot_is_stale_only_after_the_window() {
-        let now = crate::db::now_ms();
-        assert!(
-            !slot_connecting_stale(&Slot::Connecting { since_ms: now }),
-            "刚进入 Connecting 不算停滞"
-        );
-        assert!(
-            slot_connecting_stale(&Slot::Connecting {
-                since_ms: now - CONNECTING_STALE_MS - 1,
-            }),
-            "超窗必须判停滞（自愈判据）"
-        );
-        assert!(
-            !slot_connecting_stale(&Slot::Down { error: "x".into() }),
-            "非 Connecting 槽位一律不算停滞"
-        );
-    }
-}
+mod slot_tests;
 
 /// 一份进程快照（带采样时刻）。
 #[derive(Clone)]
@@ -202,6 +161,7 @@ pub fn shared() -> &'static McpManager {
         tools_generation: std::sync::atomic::AtomicU64::new(0),
         reload_tx: std::sync::OnceLock::new(),
         stderr_tail: Mutex::new(HashMap::new()),
+        read_errors: read_error::ReadErrorRegistry::default(),
         sample_cache: Mutex::new(Vec::new()),
         cwd: Mutex::new(None),
         enabled: Mutex::new(Vec::new()),
@@ -235,6 +195,11 @@ pub struct McpManager {
     /// 阶段 6 失败隔离强化：连接失败 / 调用断连时把尾巴附进错误与审计，
     /// 不用让用户去猜服务器为什么不起来。
     stderr_tail: Mutex<HashMap<String, Arc<Mutex<std::collections::VecDeque<String>>>>>,
+    /// 各服务器读侧失败原因槽（连接级共享）：读侧把「响应超单行上限」这类
+    /// 具体原因写进来，命令层据此给模型可行动的文案——rmcp 只把失败折成
+    /// `TransportClosed`，不带原因（实测：模型只看到「连接已断开」，分不清
+    /// 「返回体太大」与「服务器挂了」）。
+    read_errors: read_error::ReadErrorRegistry,
     /// 资源采样缓存：全机快照一次，所有已连接的 MCP 子进程共用。
     ///
     /// TTL 5s：`mcp_status` 可能被前端轮询，每次都拍一张全机 `ps`（~50ms）就重了。
@@ -885,8 +850,13 @@ impl McpManager {
                 }
                 // 读侧带行长上限的传输：外部 MCP 服务器一条不带换行的长行
                 // 就能把宿主内存撑爆（rmcp 原生 read_until 无上限，见
-                // mcp/stdio_transport 模块头）
-                let transport = CappedChildProcess::new(child, stdout, stdin, MAX_STDOUT_LINE);
+                // mcp/stdio_transport 模块头）。失败原因槽连接级共享：
+                // 读侧写原因、命令层读（见 McpManager::read_error_slot）。
+                // 新连接建立 → 旧原因清空（上一条连接的原因不该被这次背锅）。
+                let read_error = self.read_errors.slot(&cfg.id);
+                self.read_errors.clear(&cfg.id);
+                let transport =
+                    CappedChildProcess::new(child, stdout, stdin, MAX_STDOUT_LINE, read_error);
                 // elicitation 桥接（D-7）stdio 分支同 HTTP 分支：开关开才注入
                 // 自定义 handler（弹 ask 卡）；此前 stdio 分支漏注入，官方 SDK
                 // 服务器走 stdio 时「Client does not support form elicitation」
@@ -1372,10 +1342,13 @@ impl McpManager {
             Err(_) => Err(format!("工具调用超时（{}s）：{tool}", timeout.as_secs())),
             Ok(Err(rmcp::ServiceError::TransportClosed)) => {
                 self.mark_down(&cfg.id, fingerprint(cfg), "连接已断开".into());
-                Err(self.format_with_stderr_tail(
-                    &cfg.id,
-                    "MCP 服务器连接已断开（已标记，下次调用自动重连）".into(),
-                ))
+                // 读侧把具体原因留在槽里（rmcp 只折成 TransportClosed，不带
+                // 原因）：有原因就用它当主文案——「返回体太大，请缩小」比
+                // 「连接已断开」可行动得多（模型据此改返回体，而不是重试
+                // 一个必然再失败的调用）。
+                let reason = self.read_errors.take(&cfg.id);
+                let msg = read_error::transport_closed_message(reason);
+                Err(self.format_with_stderr_tail(&cfg.id, msg))
             }
             Ok(Err(e @ rmcp::ServiceError::TransportSend(_))) => {
                 self.mark_down(&cfg.id, fingerprint(cfg), e.to_string());
@@ -1469,6 +1442,8 @@ async fn stop_stdio_tree(pid: u32) {
 pub fn shutdown_all<R: Runtime>(_app: &tauri::AppHandle<R>) -> usize {
     tauri::async_runtime::block_on(async move { shared().shutdown().await })
 }
+
+mod read_error;
 
 #[cfg(test)]
 mod send_probe;

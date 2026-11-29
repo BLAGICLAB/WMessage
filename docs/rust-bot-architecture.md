@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 349 个文件、约 15.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 351 个文件、约 15.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -252,7 +252,7 @@ src-tauri/src/
 │   ├── bot/mcp/mod.rs   模块声明
 │   ├── bot/mcp/config.rs        McpServerConfig/校验（stdio 启动器白名单、URL 公网闸、
 │   │                            normalize/timeout 钳制）+ 工具命名 mcp_tool_name/tool_prefix
-│   ├── bot/mcp/manager.rs (1486)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
+│   ├── bot/mcp/manager.rs (1461)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
 │   │                            调用期拉起 / 调用完回收；ensure_connected/call_tool/retire）、
 │   │                            指纹懒重连、stderr 环形缓冲、spawn 白名单字面量构造、
 │   │                            子进程资源采样（5s TTL 缓存，口径同 bot/procs：
@@ -262,6 +262,10 @@ src-tauri/src/
 │   ├── bot/mcp/manager/http_gate.rs         HTTP 分支两道闸单测（字面量闸 + DNS 闸 + 钉 IP）
 │   ├── bot/mcp/manager/e2e_stdio.rs         stdio 真进程端到端（连接/发现/调用/回收/长行截断）
 │   ├── bot/mcp/manager/mark_down_tests.rs   槽位缺失不插回 Down 残影（已禁用/已删服务器不得显示 down）
+│   ├── bot/mcp/manager/read_error.rs        读侧失败原因槽（每台服务器一个）：读侧写「响应超单行上限」
+│   │                            这类具体原因，命令层据此给模型可行动文案（rmcp 只折成
+│   │                            TransportClosed 不带原因——模型会误以为服务器挂了）
+│   ├── bot/mcp/manager/slot_tests.rs        槽位判据单测（Connecting 停滞 40s 窗 + 工具代数必须前进）
 │   ├── bot/mcp/tool_cache.rs    工具清单磁盘快照（mcp-tool-cache.json）：按服务器 id 存
 │   │                            「配置指纹 + 工具清单」——按需启停下「工具可见性」与
 │   │                            「活连接」解耦的载体（没有它，模型看不见未连接的服务器）
@@ -1037,6 +1041,8 @@ flowchart TD
 - `bot/mcp/manager/e2e_stdio.rs`
 - `bot/mcp/manager/fingerprint_tests.rs`
 - `bot/mcp/manager/mark_down_tests.rs`
+- `bot/mcp/manager/read_error.rs`
+- `bot/mcp/manager/slot_tests.rs`
 - `bot/mcp/manager/http_gate.rs`
 - `bot/mcp/manager/send_probe.rs`
 - `bot/mcp/mod.rs`

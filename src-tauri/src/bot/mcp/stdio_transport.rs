@@ -65,13 +65,30 @@ pub struct LineCappedReader<R> {
     prefix: Vec<u8>,
     /// 当前行被截断且它是 JSON-RPC 消息 → 读侧失败（等不到应答）
     truncated_message: bool,
+    /// 读侧失败原因的可写槽（连接级共享）：读侧把 io 错误交给 rmcp 后，
+    /// rmcp 只把失败折成 `TransportClosed`——**具体原因在这一层丢失**，
+    /// 命令层看到的只剩「连接已断开」。把原因写进这个槽，命令层才能给
+    /// 模型一条可行动的文案（「返回体太大，请缩小」而不是「服务器挂了」）。
+    read_error: ReadErrorSlot,
 }
+
+/// 读侧失败原因槽：连接级共享（读侧写、命令层读）。
+pub type ReadErrorSlot = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+/// 新建一个空的读侧失败原因槽（连接建立时创建一次）。
+pub fn new_read_error_slot() -> ReadErrorSlot {
+    std::sync::Arc::new(std::sync::Mutex::new(None))
+}
+
+/// 读侧失败时给模型看的原因（写进槽 + 作为 io 错误文案，两处同一串）。
+pub const READ_ERROR_TRUNCATED_MESSAGE: &str =
+    "MCP 服务器响应超过单行上限已被截断——请让该工具返回更小的结果";
 
 impl<R> LineCappedReader<R> {
     /// 截断判定用的行前缀字节数：够装下 JSON-RPC 消息的 tag 字段
     const PREFIX_PROBE: usize = 64;
 
-    pub fn new(inner: R, cap: usize) -> Self {
+    pub fn new(inner: R, cap: usize, read_error: ReadErrorSlot) -> Self {
         Self {
             inner,
             cap,
@@ -81,6 +98,7 @@ impl<R> LineCappedReader<R> {
             reported: false,
             prefix: Vec::new(),
             truncated_message: false,
+            read_error,
         }
     }
 
@@ -115,6 +133,14 @@ impl<R> LineCappedReader<R> {
                 if looks_like_jsonrpc(&self.prefix) {
                     self.truncated_message = true;
                     self.pending.clear();
+                    // 原因落槽：rmcp 只把这次失败折成 TransportClosed，
+                    // 命令层要靠这个槽才能告诉模型「返回体太大，请缩小」
+                    // 原因落槽：rmcp 只把这次失败折成 TransportClosed，
+                    // 命令层要靠这个槽才能告诉模型「返回体太大，请缩小」
+                    let mut slot = self.read_error.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(READ_ERROR_TRUNCATED_MESSAGE.to_string());
+                    }
                 }
                 if !self.reported {
                     self.reported = true;
@@ -163,7 +189,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LineCappedReader<R> {
             if me.truncated_message {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "MCP 服务器响应超过单行上限已被截断——请让该工具返回更小的结果",
+                    READ_ERROR_TRUNCATED_MESSAGE,
                 )));
             }
             let mut chunk = [0u8; 8192];
@@ -193,9 +219,16 @@ pub struct CappedChildProcess {
 
 impl CappedChildProcess {
     /// 用已 spawn 的子进程与其管道搭传输。`stdout` / `stdin` 必须来自
-    /// `Stdio::piped()` 的子进程。
-    pub fn new(child: Child, stdout: ChildStdout, stdin: ChildStdin, cap: usize) -> Self {
-        let reader = LineCappedReader::new(stdout, cap);
+    /// `Stdio::piped()` 的子进程。`read_error` 是连接级共享的失败原因槽：
+    /// 读侧把原因写进去，命令层据此给模型可行动的文案。
+    pub fn new(
+        child: Child,
+        stdout: ChildStdout,
+        stdin: ChildStdin,
+        cap: usize,
+        read_error: ReadErrorSlot,
+    ) -> Self {
+        let reader = LineCappedReader::new(stdout, cap, read_error);
         let inner = AsyncRwTransport::new_client(reader, stdin);
         Self {
             child: Some(child),
@@ -371,7 +404,7 @@ mod tests {
     #[tokio::test]
     async fn long_line_without_newline_is_truncated() {
         let data = vec![b'x'; 100_000];
-        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut reader = LineCappedReader::new(&data[..], 1024, new_read_error_slot());
         let mut out = Vec::new();
         reader.read_to_end(&mut out).await.unwrap();
         assert_eq!(out.len(), 1024, "超长行只能转发 cap 字节");
@@ -386,7 +419,7 @@ mod tests {
         data.extend(vec![b'x'; 5000]);
         data.push(b'\n');
         data.extend_from_slice(b"{\"id\":2}\n");
-        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut reader = LineCappedReader::new(&data[..], 1024, new_read_error_slot());
         let mut out = Vec::new();
         reader.read_to_end(&mut out).await.unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -443,7 +476,7 @@ mod tests {
         data.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":\"");
         data.extend(vec![b'x'; 5000]);
         data.push(b'\n');
-        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut reader = LineCappedReader::new(&data[..], 1024, new_read_error_slot());
         let mut out = Vec::new();
         let err = reader.read_to_end(&mut out).await.unwrap_err();
         assert!(
@@ -461,7 +494,7 @@ mod tests {
         data.extend(vec![b'x'; 5000]);
         data.push(b'\n');
         data.extend_from_slice(b"{\"id\":2}\n");
-        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut reader = LineCappedReader::new(&data[..], 1024, new_read_error_slot());
         let mut out = Vec::new();
         reader.read_to_end(&mut out).await.unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -470,6 +503,46 @@ mod tests {
         assert_eq!(lines[0], "{\"id\":1}");
         assert_eq!(lines[1].len(), 1024, "超长噪声行截到 cap 字节");
         assert_eq!(lines[2], "{\"id\":2}");
+    }
+
+    /// 截断的具体原因必须落进共享槽：rmcp 只把这次失败折成
+    /// `TransportClosed`（不带原因），命令层要靠这个槽才能告诉模型
+    /// 「返回体太大，请缩小」而不是笼统的「连接已断开」。
+    #[tokio::test]
+    async fn truncated_jsonrpc_records_the_reason_in_the_shared_slot() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":\"");
+        data.extend(vec![b'x'; 5000]);
+        data.push(b'\n');
+        let slot = new_read_error_slot();
+        let mut reader = LineCappedReader::new(&data[..], 1024, slot.clone());
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out).await;
+        let recorded = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(
+            recorded.as_deref(),
+            Some(READ_ERROR_TRUNCATED_MESSAGE),
+            "截断原因必须写进共享槽（否则命令层只能给笼统的「连接已断开」）"
+        );
+    }
+
+    /// 噪声行被跳过时**不得**写失败原因：跳过后会话不断，没有失败可言
+    /// （原因槽留给真失败用）。
+    #[tokio::test]
+    async fn skipped_noise_line_records_no_failure_reason() {
+        let mut data = Vec::new();
+        data.extend(vec![b'x'; 5000]);
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"id\":2}\n");
+        let slot = new_read_error_slot();
+        let mut reader = LineCappedReader::new(&data[..], 1024, slot.clone());
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).await.unwrap();
+        let recorded = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            recorded.is_none(),
+            "噪声行只是被跳过，不是失败：不该写失败原因（recorded={recorded:?}）"
+        );
     }
 
     /// 连续场景（V256 的防线）：先一条超长**噪声行**（置 reported），**再**一条
@@ -486,7 +559,7 @@ mod tests {
         data.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":\"");
         data.extend(vec![b'x'; 5000]);
         data.push(b'\n');
-        let mut reader = LineCappedReader::new(&data[..], 1024);
+        let mut reader = LineCappedReader::new(&data[..], 1024, new_read_error_slot());
         let mut out = Vec::new();
         let err = reader.read_to_end(&mut out).await.unwrap_err();
         assert!(
