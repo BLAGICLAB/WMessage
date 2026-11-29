@@ -509,32 +509,40 @@ pub fn run() {
             }
 
             // 旧版本明文 key 迁移：bot-config.json 里的 apiKey → 系统凭据存储
+            //
+            // **整段搬进 blocking 线程**：迁移要读/写钥匙串，重建二进制后签名
+            // 变化 → ACL 失效 → 弹授权框；SecKeychain* 同步阻塞，主线程上等
+            // 弹窗 = 启动流程停住（白屏/卡启动）。迁移失败只记日志、后续写
+            // 路径会重试，所以不等它完成（fire-and-forget），内部顺序仍按
+            // 原来串行执行。
             {
                 let handle = app.handle().clone();
-                // schema 版本先补：写回保留全部既有字段（含明文 key），
-                // 所以必须在下面两个「清明文」迁移之前跑，顺序反了会丢 key
-                if let Err(e) = bot::migrate_bot_config_schema(&handle) {
-                    log::warn!(target: "bot::migrate", "config schema migration failed: {e}");
-                }
-                if let Err(e) = bot::migrate_legacy_key(&handle) {
-                    log::warn!(target: "bot::migrate", "legacy key migration failed: {e}");
-                }
-                // Tavily/Brave 搜索 key 同样从配置文件明文迁进 keyring
-                if let Err(e) = bot::migrate_search_keys(&handle) {
-                    log::warn!(target: "bot::migrate", "search key migration failed: {e}");
-                }
-                // MCP env/headers 明文 → keyring/降级文件（幂等；
-                // 无机密 = 短路）。持 CONFIG_WRITE_LOCK（与其他迁移同款互斥）；
-                // 失败只记日志不中止启动——后续任何配置写路径会重试迁移
-                {
-                    let g = crate::bot::config::io::lock_config_write();
-                    if let Err(e) =
-                        crate::bot::config::io::migrate_mcp_server_secrets_locked(&handle)
-                    {
-                        log::warn!(target: "bot::migrate", "mcp secret migration failed: {e}");
+                tauri::async_runtime::spawn_blocking(move || {
+                    // schema 版本先补：写回保留全部既有字段（含明文 key），
+                    // 所以必须在下面两个「清明文」迁移之前跑，顺序反了会丢 key
+                    if let Err(e) = bot::migrate_bot_config_schema(&handle) {
+                        log::warn!(target: "bot::migrate", "config schema migration failed: {e}");
                     }
-                    drop(g);
-                }
+                    if let Err(e) = bot::migrate_legacy_key(&handle) {
+                        log::warn!(target: "bot::migrate", "legacy key migration failed: {e}");
+                    }
+                    // Tavily/Brave 搜索 key 同样从配置文件明文迁进 keyring
+                    if let Err(e) = bot::migrate_search_keys(&handle) {
+                        log::warn!(target: "bot::migrate", "search key migration failed: {e}");
+                    }
+                    // MCP env/headers 明文 → keyring/降级文件（幂等；
+                    // 无机密 = 短路）。持 CONFIG_WRITE_LOCK（与其他迁移同款互斥）；
+                    // 失败只记日志不中止启动——后续任何配置写路径会重试迁移
+                    {
+                        let g = crate::bot::config::io::lock_config_write();
+                        if let Err(e) =
+                            crate::bot::config::io::migrate_mcp_server_secrets_locked(&handle)
+                        {
+                            log::warn!(target: "bot::migrate", "mcp secret migration failed: {e}");
+                        }
+                        drop(g);
+                    }
+                });
             }
 
             // 内置 MCP 条目补写（当前：Playwright 浏览器操控）：缺失才写，

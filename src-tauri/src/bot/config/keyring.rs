@@ -595,6 +595,62 @@ pub(crate) fn write_vendor_key(vendor: &str, key: &str) -> CommandResult<()> {
     }
 }
 
+// ── 钥匙串操作一律走 blocking 线程（2026-11-29 加）─────────────────────
+//
+// macOS 上读/写受保护条目会弹授权框（重建二进制后签名变化 → ACL 失效），
+// 而 SecKeychain* 是同步阻塞调用：在主线程上等弹窗，主线程的 run loop 就停了
+// ——界面冻结（保存 API Key 时最直观：点「保存」后整个应用无响应，直到用户
+// 处理弹窗）。boot 首帧那条路径已因此改为 spawn_blocking（见
+// bot::config::commands::read_key_status_blocking），这里把读写两侧补齐：
+// 命令层一律调这些 async 包装，不直接调同步版。
+
+/// 把 blocking 线程的 JoinError 折成结构化 KeyringError。
+fn join_keyring_error(what: &str, e: impl std::fmt::Display) -> CommandError {
+    CommandError::KeyringError(format!("{what}失败（系统凭据存储）：{e}"))
+}
+
+/// 读厂商 key（离开主线程）。
+pub(crate) async fn read_vendor_key_off_main(vendor: String) -> CommandResult<String> {
+    tauri::async_runtime::spawn_blocking(move || read_vendor_key(&vendor))
+        .await
+        .map_err(|e| join_keyring_error("读取厂商 Key", e))?
+}
+
+/// 厂商 key 是否存在（离开主线程）。
+pub(crate) async fn has_vendor_key_off_main(vendor: String) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || has_vendor_key(&vendor))
+        .await
+        .map_err(|e| join_keyring_error("检查厂商 Key", e))?
+}
+
+/// 写厂商 key（离开主线程）。
+pub(crate) async fn write_vendor_key_off_main(vendor: String, key: String) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || write_vendor_key(&vendor, &key))
+        .await
+        .map_err(|e| join_keyring_error("保存厂商 Key", e))?
+}
+
+/// 写全局主 key（离开主线程）。
+pub(crate) async fn write_api_key_off_main(key: String) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || write_api_key(&key))
+        .await
+        .map_err(|e| join_keyring_error("保存 API Key", e))?
+}
+
+/// 删厂商 key（离开主线程，幂等）。
+pub(crate) async fn delete_vendor_key_off_main(vendor: String) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || delete_vendor_key(&vendor))
+        .await
+        .map_err(|e| join_keyring_error("清除厂商 Key", e))?
+}
+
+/// 写搜索 key（离开主线程）。
+pub(crate) async fn write_search_key_off_main(slot: KeySlot, key: String) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || write_search_key(slot, &key))
+        .await
+        .map_err(|e| join_keyring_error("保存搜索 Key", e))?
+}
+
 /// 删厂商 key（幂等：不存在 = Ok）
 pub(crate) fn delete_vendor_key(vendor: &str) -> CommandResult<()> {
     let vendor = require_vendor(vendor)?;

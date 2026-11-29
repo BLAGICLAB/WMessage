@@ -128,7 +128,7 @@ pub async fn bot_get_config(app: AppHandle) -> CommandResult<BotConfigView> {
     vendor_names.dedup();
     let mut vendor_keys = Vec::new();
     for v in vendor_names {
-        if keyring::has_vendor_key(&v)? {
+        if keyring::has_vendor_key_off_main(v.clone()).await? {
             vendor_keys.push(v);
         }
     }
@@ -352,7 +352,7 @@ fn clamp_agent_params(config: &mut BotConfig) {
 }
 
 #[tauri::command]
-pub(crate) fn bot_set_config(
+pub(crate) async fn bot_set_config(
     app: AppHandle,
     config: BotConfig,
     api_key: Option<String>,
@@ -365,7 +365,7 @@ pub(crate) fn bot_set_config(
     if let Some(k) = api_key {
         let k = k.trim();
         if !k.is_empty() {
-            keyring::write_api_key(k)?;
+            keyring::write_api_key_off_main(k.to_string()).await?;
             keys_written.push(("slot", "llm".into()));
         }
     }
@@ -373,7 +373,7 @@ pub(crate) fn bot_set_config(
     if let Some(vk) = vendor_key {
         let (v, k) = (vk.vendor.trim(), vk.key.trim());
         if !v.is_empty() && !k.is_empty() {
-            keyring::write_vendor_key(v, k)?;
+            keyring::write_vendor_key_off_main(v.to_string(), k.to_string()).await?;
             key_overwritten = Some(v.to_string());
             keys_written.push(("slot", format!("vendor:{}", v)));
         }
@@ -386,7 +386,7 @@ pub(crate) fn bot_set_config(
         if let Some(k) = key {
             let k = k.trim();
             if !k.is_empty() {
-                keyring::write_search_key(slot, k)?;
+                keyring::write_search_key_off_main(slot, k.to_string()).await?;
                 keys_written.push(("slot", slot.keyring_user().into()));
             }
         }
@@ -625,12 +625,12 @@ pub(crate) async fn bot_set_perm_mode(
 /// 下次 test_connection 会凭仍可读的 key 重新验证回绿——失败方向与
 /// fail-closed 一致且可重试恢复，不改先移名单后删 key 的次序。
 #[tauri::command]
-pub(crate) fn bot_clear_vendor_key(app: AppHandle, vendor: String) -> CommandResult<()> {
+pub(crate) async fn bot_clear_vendor_key(app: AppHandle, vendor: String) -> CommandResult<()> {
     let vendor = vendor.trim();
     super::io::update_config_file(&app, |cfg| {
         cfg.verified_vendors.retain(|v| v != vendor);
     })?;
-    keyring::delete_vendor_key(vendor)
+    keyring::delete_vendor_key_off_main(vendor.to_string()).await
 }
 
 /// 记忆检索参数读取（memoryTuning；已过 clamped，前端只见合法值）
@@ -1002,10 +1002,13 @@ pub async fn bot_test_connection(
     // 不借用全局主 key——探的 base_url 是用户填的（可能指向任何第三方），
     // 把主 key 发过去等于把它交出去。无厂商的老条目用全局主 key。
     let vendor_key = match &vendor {
-        Some(v) => Some(keyring::read_vendor_key(v)?),
+        Some(v) => Some(keyring::read_vendor_key_off_main(v.to_string()).await?),
         None => None,
     };
-    let global_key = keyring::read_api_key().unwrap_or_default();
+    let global_key = tauri::async_runtime::spawn_blocking(keyring::read_api_key)
+        .await
+        .map_err(|e| CommandError::KeyringError(format!("读取 API Key 失败（系统凭据存储）：{e}")))?
+        .unwrap_or_default();
     let key = match keyring::probe_auth(
         vendor.as_deref(),
         vendor_key.as_deref(),
@@ -1121,6 +1124,39 @@ mod boot_keychain_off_main_thread_tests {
             assert!(
                 at > open_at && at < close_at,
                 "{call} 必须在 spawn_blocking 闭包内（闭包外 = 阻塞主线程 → 白屏）"
+            );
+        }
+    }
+
+    /// 命令层不得**直调**同步版钥匙串 API——那些会在主线程上等授权弹窗
+    /// （点「保存 API Key」时整个应用无响应）。一律走 `*_off_main` 包装
+    /// （keyring.rs 里已注明必须在 blocking 线程上跑）。
+    #[test]
+    fn commands_do_not_call_sync_keyring_api_directly() {
+        // 只扫生产代码段（测试模块在文件尾）——否则本守卫会匹配到自己的字面量
+        let src = include_str!("commands.rs");
+        let prod = src.split_once("#[cfg(test)]").expect("文件应有测试模块").0;
+        // 允许出现在「read_key_status_blocking」内部的那几处（它在 blocking 线程上跑）
+        let blocking_fn = prod
+            .split_once("fn read_key_status_blocking(")
+            .expect("应有 read_key_status_blocking")
+            .1
+            .split_once("\n}\n")
+            .expect("函数体应有边界")
+            .0;
+        let outside: String = prod.replace(blocking_fn, "");
+        for call in [
+            "keyring::write_api_key(",
+            "keyring::write_vendor_key(",
+            "keyring::delete_vendor_key(",
+            "keyring::write_search_key(",
+            "keyring::read_vendor_key(",
+            "keyring::has_vendor_key(",
+        ] {
+            assert!(
+                !outside.contains(call),
+                "命令层不得直调 {call}——主线程等授权弹窗会冻住界面；\
+                 走对应的 *_off_main 包装"
             );
         }
     }
