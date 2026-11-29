@@ -52,7 +52,8 @@
 
 | P0-钥匙串 | **boot 期钥匙串读阻塞主线程 → 应用白屏零提示**（2026-11-28 实机发现，同轮已修） | 现象：重编二进制后签名变化 → 钥匙串条目 ACL 失效 → boot 首帧 `bot_get_config`（同步 tauri:// URL-scheme IPC）内读钥匙串 → `SecKeychainFindGenericPassword` 在**主线程**同步阻塞等授权弹窗 → 主线程 run loop 停 → WebKit 提交不了首帧 → **画面全白、0% CPU、DOM 实际有内容、零错误面、零提示**（sample 栈逐帧实证）。同源点：MCP 机密水合（`mcp/secrets.rs`）也直读钥匙串。 | ✅ **2026-11-29 已修（15c22a62）**：`bot_get_config` 改 async，明文 key 迁移 + 四个 slot 存在性查询 + 读盘（含 MCP 机密水合）整段搬进 `spawn_blocking`——主线程不再等弹窗；钥匙串查询抽成 `read_key_status_blocking`（注明必须在 blocking 线程上跑）；连带 6 处调用点改 await。**实机复验通过**：重编后钥匙串弹窗照弹，但**界面完整渲染**（修复前同一场景全白）。锚点：命令体不裸调钥匙串查询 + 读盘与查询都在 spawn_blocking 闭包内（有效回退变异实测红） | |
 
-| D-11 | **MCP 机密写路径仍在主线程**（2026-11-29 补漏时登记）：给 MCP 服务器配 env/headers 时（`mcp/secrets.rs` 的 `store_server_secrets` → `write_backend` → keyring 写），钥匙串若需重新授权会弹窗并**冻住界面**（同一 P0 家族）。**读路径已不受影响**（MCP 面板读取随 `load_config` 进 blocking 线程）。**未修理由**：改造牵连两侧——`io.rs` 的迁移路径是**同步持锁**函数（持 `CONFIG_WRITE_LOCK`），而 MCP 命令是 async，两者边界难切（同步函数里调 async 会 panic/死锁），风险大于收益 | **待修（专项）**：①把 `store_server_secrets` 的写操作抽成 blocking 包装；②迁移路径（同步持锁）与命令路径（async）分用两个入口；③配一条守卫测试（命令层不得直调 `write_backend`/`delete_backend`）。**触发面窄**：只在用户给 MCP 服务器配机密时 |
+| ~~D-11~~ | **MCP 机密写路径仍在主线程**（2026-11-29 补漏时登记）：给 MCP 服务器配 env/headers 时（`mcp/secrets.rs` 的 `store_server_secrets` → `write_backend` → keyring 写），钥匙串若需重新授权会弹窗并**冻住界面**（同一 P0 家族）。**读路径已不受影响**（MCP 面板读取随 `load_config` 进 blocking 线程）。**未修理由**：改造牵连两侧——`io.rs` 的迁移路径是**同步持锁**函数（持 `CONFIG_WRITE_LOCK`），而 MCP 命令是 async，两者边界难切（同步函数里调 async 会 panic/死锁），风险大于收益 | **待修（专项）**：①把 `store_server_secrets` 的写操作抽成 blocking 包装；②迁移路径（同步持锁）与命令路径（async）分用两个入口；③配一条守卫测试（命令层不得直调 `write_backend`/`delete_backend`）。**触发面窄**：只在用户给 MCP 服务器配机密时 |
+| ✅ **2026-11-29 已修（cab822ec）** | MCP 机密读写全部离主线程：`mcp_server_save/delete/toggle/secrets_masked` 改 async + `spawn_blocking`（同步内核拆 `*_blocking` 助手——持锁顺序、先校验后落机密、半成功回滚语义不变）；`mcp_status` 读盘（水合机密）、oauth 令牌 read/write/purge/load_token、启动期内置条目补写（lib.rs setup，先迁机密再持锁写盘）同样挪进 blocking。两侧入口分工：`secrets.rs` 三个同步入口保留（迁移路径是**同步持锁**函数，里面调 async 会 panic/死锁），命令路径走 `*_blocking`、迁移路径走同步版。守卫：新测试文件 `bot/mcp/commands/keychain_offmain_tests.rs`——**路径敏感**证明每个机密调用点都落在 `spawn_blocking` 里（从命令出发逐跳找 offload 落点，证明不了就判红）+ 同步命令可达机密后端直接判红 + 启动期补写必须在 `spawn_blocking` 闭包内；三次变异验证（toggle 退回同步 / save 去掉 spawn_blocking / 启动补写搬回主线程）如期红→绿。门禁：cargo lib 2490 全绿 + clippy + 10 项 audit 全绿。**实机复验待做 → C-12** |
 
 ### C. 待实机（验证面）
 
@@ -69,6 +70,7 @@
 | C-9 | S-1/S-2 数值闸疑点实机观察（误伤率定扩窗与否）；V190 Windows 才可激活 | `agent-audit-2026-11-21.md:52-54` |
 | C-10 | 钥匙串债三件：env 补丁不进仓（测试方法债，重跑须重打）；ACL 保持 -A「出正式包前重录」——**v0.2/v0.4 已发包未重录**；handoff-own-encryption-key 孤儿条目弹窗留观 | `realmachine-smoke-report-2026-11-15.md:261` + `module-audit-2026-10-22.md:1286` |
 | C-11 | **验收矩阵 86 行的实机欠账**（2026-11-25 核验轮产出：89 行池核完，3 行转「通过」，余下 86 行逐行写「L1 已过 / L1 也缺 / 缺实机」——**L1 全过只缺实机 33 条 / L1 也有缺 53 条**） | 排队表 `docs/acceptance/realmachine-queue.md`（按族分 8 组，逐行给功能 ID / 验收卡号 / 实机要点 / L1 是否也有缺）；**怎么跑**：按卡号逐张跑，卡里已写好前置/步骤/判据/证据/失败处置；跑完回填矩阵「缺口说明」并**同批回写该卡的「缺口补验」段**（D-7 纪律）。**53 条 L1 也缺的先补自动化再跑实机**（本轮已补掉 8 行里最便宜的那些）——否则跑出来的结论没有长期约束力 |
+| C-12 | **D-11 修复的实机复验**：重编二进制 → 钥匙串 ACL 失效 → 给 MCP 服务器配 env/headers 保存 / 启停 / 删除 / 查脱敏视图 → 界面不冻（弹窗照弹）；另验启动期内置条目补写不拖住首帧 | `docs/OUTSTANDING-LEDGER-2026-11-21.md` D-11 行（2026-11-29 登记，代码已修 cab822ec，锚点齐） |
 
 ### D. 文档账实（低危但会误导后来者）
 

@@ -904,7 +904,41 @@ V235/V241/V244/V248/V250）是本轮修复的主防线，回退即主症状复�
 
 **已知限制（D-11）**：MCP 机密**写**路径（配 env/headers 时）仍在主线程——
 牵连「同步持锁的迁移路径 + async 命令」两侧，改造风险大于收益；读路径已随
-`load_config` 进 blocking。
+`load_config` 进 blocking。→ **已于 2026-11-29 单独立项做掉**（cab822ec），
+见下节「MCP 机密读写离主线程」。
+
+### MCP 机密读写离主线程（D-11 专项，cab822ec）
+
+上一节留的已知限制单独做掉。改的面（全部离开主线程，弹窗照弹、界面不冻）：
+
+| 面 | 原状 | 现状 |
+|---|---|---|
+| `mcp_server_save`（配 env/headers） | 同步命令 → 主线程写钥匙串 | async + `spawn_blocking`，同步内核拆 `mcp_server_save_blocking` |
+| `mcp_server_delete` | 同上（清机密 blob） | 同上（`mcp_server_delete_blocking`） |
+| `mcp_server_toggle` | 同步命令 → 持锁写盘路径剥明文槽位 + 迁机密 | async + `spawn_blocking`（`mcp_server_toggle_blocking`） |
+| `mcp_server_secrets_masked` | 同步命令 → 主线程读钥匙串 | async + `spawn_blocking` |
+| `mcp_status`（面板 5s 轮询） | async 命令体里读盘（水合机密 → 读钥匙串） | 读盘挪进 `spawn_blocking` |
+| oauth 令牌（登录/登出/查状态/刷新） | 同步读钥匙串 | `oauth_read/write/purge`、`load_token` 改 async + `spawn_blocking`（8 处调用点跟进 await）；`find_server` 读盘同样挪进 blocking |
+| 启动期内置条目补写（`lib.rs` setup） | 主线程：先迁机密（写钥匙串）再持 `CONFIG_WRITE_LOCK` 写盘 | 整段搬进 `spawn_blocking`（主线程等弹窗或等另一条迁移线程释放锁 = 启动即白屏） |
+
+两侧入口分工（迁移路径是**同步持锁**函数，里面调 async 会 panic/死锁）：
+- **迁移路径**（`config::io::migrate_mcp_server_secrets_locked`）→ 同步版
+  `store_server_secrets`，其调用方本身已在 blocking 线程上；
+- **命令路径** → `*_blocking` 内核，async 命令用 `spawn_blocking` 整段搬走。
+
+锁语义不变：持锁顺序、先校验后落机密、半成功回滚到旧值全部原样，只是换了
+线程跑（`CONFIG_WRITE_LOCK` 是进程内 Mutex，跨线程持有语义相同）。
+
+**守卫（新增 `bot/mcp/commands/keychain_offmain_tests.rs`）**：路径敏感地
+证明每个机密调用点都落在 `spawn_blocking` 里——从命令出发逐跳找 offload 落点，
+证明不了就判红；外加「同步命令可达机密后端直接判红」与「启动期补写必须在
+`spawn_blocking` 闭包内」。三次变异验证：toggle 退回同步 / save 去掉
+`spawn_blocking` / 启动补写搬回主线程——三条都如期红→绿。
+
+门禁：cargo lib 2490 全绿 + clippy `-D warnings` + 10 项 audit 全绿。
+
+**未做**：实机复验（重编后 ACL 失效 → 配 env/headers 保存时界面不冻），
+已登记为挂账 C-12。
 
 ### 未跑完的卡（交接清单，构造法已验证）
 
