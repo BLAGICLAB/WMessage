@@ -142,37 +142,63 @@ fn parse_token_response(
 }
 
 // ── keyring 存取（独立条目，raw blob 走 secrets 的后端分发）──────────
+//
+// **全部走 blocking 线程**：macOS 钥匙串操作可能弹授权框，
+// SecKeychain* 同步阻塞——主线程上等弹窗会冻住界面（登出/刷新/查状态
+// 都在用户操作链上）。调用方都是 async 上下文，直接 await。
 
-fn oauth_read(app: &tauri::AppHandle, id: &str) -> Result<Option<TokenBundle>, String> {
-    match super::secrets::raw_read(app, &format!("mcp-oauth:{id}"))? {
+fn oauth_key_err(what: &str, e: impl std::fmt::Display) -> String {
+    format!("{what}失败（系统凭据存储）：{e}")
+}
+
+async fn oauth_read(app: &tauri::AppHandle, id: &str) -> Result<Option<TokenBundle>, String> {
+    let user = format!("mcp-oauth:{id}");
+    let app2 = app.clone();
+    let raw = tauri::async_runtime::spawn_blocking(move || super::secrets::raw_read(&app2, &user))
+        .await
+        .map_err(|e| oauth_key_err("读取 OAuth 令牌", e))??;
+    match raw {
         Some(s) => Ok(Some(TokenBundle::from_blob(&s)?)),
         None => Ok(None),
     }
 }
 
-fn oauth_write(app: &tauri::AppHandle, id: &str, t: &TokenBundle) -> Result<(), String> {
-    super::secrets::raw_write(app, &format!("mcp-oauth:{id}"), &t.to_blob()?)
+async fn oauth_write(app: &tauri::AppHandle, id: &str, t: &TokenBundle) -> Result<(), String> {
+    let user = format!("mcp-oauth:{id}");
+    let blob = t.to_blob()?;
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || super::secrets::raw_write(&app2, &user, &blob))
+        .await
+        .map_err(|e| oauth_key_err("保存 OAuth 令牌", e))?
 }
 
 /// 清掉某台服务器的令牌。失败上抛——静默吞掉会让「已登出」成为假象：
 /// keyring 后端瞬时故障（锁屏 / macOS ACL 拒绝）时令牌仍在，用户以为登出
 /// 了，下次登录又撞上同一份旧令牌。
-fn oauth_purge(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
-    super::secrets::raw_delete(app, &format!("mcp-oauth:{id}"))
+async fn oauth_purge(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+    let user = format!("mcp-oauth:{id}");
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || super::secrets::raw_delete(&app2, &user))
+        .await
+        .map_err(|e| oauth_key_err("清除 OAuth 令牌", e))?
 }
 
-pub(crate) fn load_token(
+pub(crate) async fn load_token(
     app: &tauri::AppHandle,
     server_id: &str,
 ) -> Result<Option<TokenBundle>, String> {
-    oauth_read(app, server_id)
+    oauth_read(app, server_id).await
 }
 
 // ── 登录命令 ────────────────────────────────────────────────────
 
-/// 查配置里的一台服务器（同步读配置）
-fn find_server(app: &tauri::AppHandle, server_id: &str) -> Result<McpServerConfig, String> {
-    let cfg = crate::bot::config::io::load_config(app);
+/// 查配置里的一台服务器（读盘水合机密 → 碰钥匙串，故离开主线程）
+async fn find_server(app: &tauri::AppHandle, server_id: &str) -> Result<McpServerConfig, String> {
+    let app2 = app.clone();
+    let cfg =
+        tauri::async_runtime::spawn_blocking(move || crate::bot::config::io::load_config(&app2))
+            .await
+            .map_err(|e| format!("读取 MCP 配置失败（后台线程异常）：{e}"))?;
     cfg.mcp_servers
         .unwrap_or_default()
         .into_iter()
@@ -289,7 +315,7 @@ async fn register_client(meta: &AuthServerMeta) -> Result<String, String> {
 /// 完整登录流程（mcp_oauth_login 的实现体）：发现 → 客户端 → PKCE 授权码
 /// → loopback 回调 → 换 token → keyring。返回成功文案。
 async fn login_impl(app: &tauri::AppHandle, server_id: &str) -> Result<String, String> {
-    let cfg = find_server(app, server_id)?;
+    let cfg = find_server(app, server_id).await?;
     if cfg.transport_kind() != super::config::McpTransport::Http {
         return Err("OAuth 只支持 HTTP 传输的 MCP 服务器".into());
     }
@@ -374,7 +400,7 @@ async fn login_impl(app: &tauri::AppHandle, server_id: &str) -> Result<String, S
         refresh_token: refresh,
         client_id,
     };
-    oauth_write(app, server_id, &bundle)?;
+    oauth_write(app, server_id, &bundle).await?;
     crate::audit_event!(
         &app,
         crate::audit::AuditLevel::Info,
@@ -536,7 +562,7 @@ pub(crate) async fn refresh_token(
         // 无 refresh_token：清掉令牌要求重登（fail-closed）
         // 无 refresh_token：清掉令牌要求重登（fail-closed）。清理失败不掩盖
         // 真正的原因——令牌还在这件事本身要看得见
-        let _ = oauth_purge(app, &cfg.id);
+        let _ = oauth_purge(app, &cfg.id).await;
         return Err("该授权无可刷新令牌，请重新登录".to_string());
     };
     let (access, new_refresh, expires_in) = token_request(
@@ -555,7 +581,7 @@ pub(crate) async fn refresh_token(
         refresh_token: new_refresh.or_else(|| bundle.refresh_token.clone()),
         client_id: bundle.client_id.clone(),
     };
-    oauth_write(app, &cfg.id, &next)?;
+    oauth_write(app, &cfg.id, &next).await?;
     Ok(next)
 }
 
@@ -578,7 +604,7 @@ pub(crate) async fn ensure_fresh_token(
     app: &tauri::AppHandle,
     cfg: &McpServerConfig,
 ) -> Result<bool, String> {
-    let Some(t) = load_token(app, &cfg.id)? else {
+    let Some(t) = load_token(app, &cfg.id).await? else {
         return Ok(false); // 无 OAuth 令牌 = 静态鉴权服务器，不干预
     };
     let now = crate::db::now_ms();
@@ -600,13 +626,13 @@ pub(crate) async fn maybe_refresh_on_auth_error(
     if !auth_err {
         return false;
     }
-    let Ok(Some(t)) = load_token(app, &cfg.id) else {
+    let Ok(Some(t)) = load_token(app, &cfg.id).await else {
         return false;
     };
     match refresh_token(app, cfg, &t).await {
         Ok(_) => true,
         Err(_) => {
-            let _ = oauth_purge(app, &cfg.id);
+            let _ = oauth_purge(app, &cfg.id).await;
             false
         }
     }
@@ -623,12 +649,14 @@ pub async fn mcp_oauth_login(
 }
 
 #[tauri::command]
-pub(crate) fn mcp_oauth_logout(
+pub(crate) async fn mcp_oauth_logout(
     app: tauri::AppHandle,
     server_id: String,
 ) -> crate::error::CommandResult<()> {
     // 清令牌失败 = 登出没成：如实报错，不记成功审计
-    oauth_purge(&app, &server_id).map_err(crate::error::CommandError::Internal)?;
+    oauth_purge(&app, &server_id)
+        .await
+        .map_err(crate::error::CommandError::Internal)?;
     crate::audit_event!(
         &app,
         crate::audit::AuditLevel::Info,
@@ -639,11 +667,13 @@ pub(crate) fn mcp_oauth_logout(
 }
 
 #[tauri::command]
-pub(crate) fn mcp_oauth_status(
+pub(crate) async fn mcp_oauth_status(
     app: tauri::AppHandle,
     server_id: String,
 ) -> crate::error::CommandResult<serde_json::Value> {
-    let t = load_token(&app, &server_id).map_err(crate::error::CommandError::Internal)?;
+    let t = load_token(&app, &server_id)
+        .await
+        .map_err(crate::error::CommandError::Internal)?;
     Ok(serde_json::json!({
         "authorized": t.is_some(),
         "expiresAtMs": t.map(|x| x.expires_at_ms),

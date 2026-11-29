@@ -311,7 +311,7 @@ async fn http_client_for_mcp(cfg: &McpServerConfig, url: &str) -> Result<reqwest
     let host = parsed.host_str().unwrap_or_default().to_string();
     let mut headers = cfg.headers.clone();
     if let Some(app) = crate::bot::mcp::elicit::app_handle() {
-        if let Ok(Some(t)) = crate::bot::mcp::oauth::load_token(app, &cfg.id) {
+        if let Ok(Some(t)) = crate::bot::mcp::oauth::load_token(app, &cfg.id).await {
             headers.insert(
                 "Authorization".to_string(),
                 format!("Bearer {}", t.access_token),

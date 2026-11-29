@@ -496,6 +496,22 @@ fn write_tmp_0600(tmp: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 // 对外 API（hydrate / save / delete / purge）
+//
+// 调用契约：钥匙串访问不得发生在主线程。macOS 上钥匙串写/删受保护条目会
+// 弹授权框（读已随 load_config 进 blocking 线程，写漏了：给 MCP 服务器配
+// env/headers 时界面冻住）。SecKeychain* 是同步阻塞调用——主线程上等弹窗 =
+// 界面无响应（run loop 停住，WebKit 连首帧都提交不了）。
+//
+// 因此下面三个同步入口**只在 blocking 线程上被调用**，两条路径：
+// - **迁移路径**（`config::io::migrate_mcp_server_secrets_locked`）：同步持
+//   `CONFIG_WRITE_LOCK`，其调用方本身已在 blocking 线程上（启动期迁移 /
+//   `bot_get_config` / 各 async 配置命令）；
+// - **命令路径**（`mcp::commands` 的 `*_blocking` 内核）：async 命令用
+//   `spawn_blocking` 把整段搬到线程池。
+//
+// 同步入口不另开 async 版本：命令体已经整段离主线程，再套一层
+// spawn_blocking 只是嵌套池化。迁移路径是同步函数，在里面调 async 会
+// panic/死锁——所以两边各走各的入口。
 
 /// 读路径水合：把 keyring 里的机密回填进内存配置（config 文件里没有）。
 /// 读失败 → 该服务器 env/headers 留空 + stderr WARN（连接会失败、状态点红

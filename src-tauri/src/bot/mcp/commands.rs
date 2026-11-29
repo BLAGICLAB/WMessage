@@ -69,8 +69,29 @@ fn audit(app: &AppHandle, event: &str, server: &McpServerConfig) {
 
 /// 新增或编辑 MCP 服务器。id 为空 = 新建（后端生成 uuid）；非空 = 按 id 整体替换。
 /// 返回保存后的完整列表。
+///
+/// **整段跑在 blocking 线程**：锁内要读/写钥匙串（先读旧值做掩码
+/// 还原与回滚基线、再落新值），macOS 上钥匙串操作可能弹授权框——同步阻塞
+/// 调用在主线程上等弹窗 = 整个界面冻住（配 env/headers 保存时最直观）。
+/// 持锁顺序、先校验后落机密、半成功回滚全部原样，只是换了线程跑
+///（CONFIG_WRITE_LOCK 是进程内 Mutex，跨线程持有语义不变）。
 #[tauri::command]
-pub(crate) fn mcp_server_save(
+pub(crate) async fn mcp_server_save(
+    app: AppHandle,
+    server: McpServerConfig,
+) -> CommandResult<Vec<McpServerConfig>> {
+    tauri::async_runtime::spawn_blocking(move || mcp_server_save_blocking(app, server))
+        .await
+        .map_err(join_backend_error)?
+}
+
+/// blocking 线程池 join 失败（只有任务 panic / 被取消才会发生）→ 结构化上报，
+/// 不静默吞成「保存成功」或「读空」。
+fn join_backend_error(e: impl std::fmt::Display) -> CommandError {
+    CommandError::KeyringError(format!("MCP 操作失败（后台线程异常）：{e}"))
+}
+
+fn mcp_server_save_blocking(
     app: AppHandle,
     server: McpServerConfig,
 ) -> CommandResult<Vec<McpServerConfig>> {
@@ -156,8 +177,19 @@ fn restore_prev_secrets(
 }
 
 /// 按 id 删除 MCP 服务器（幂等：不存在不报错）。返回删除后的完整列表。
+/// **整段跑在 blocking 线程**：删除后清机密 blob 碰钥匙串，
+/// 理由同 mcp_server_save。
 #[tauri::command]
-pub(crate) fn mcp_server_delete(app: AppHandle, id: String) -> CommandResult<Vec<McpServerConfig>> {
+pub(crate) async fn mcp_server_delete(
+    app: AppHandle,
+    id: String,
+) -> CommandResult<Vec<McpServerConfig>> {
+    tauri::async_runtime::spawn_blocking(move || mcp_server_delete_blocking(app, id))
+        .await
+        .map_err(join_backend_error)?
+}
+
+fn mcp_server_delete_blocking(app: AppHandle, id: String) -> CommandResult<Vec<McpServerConfig>> {
     // 内置条目（Playwright）不可删：启动时缺失会补写回来，删了等于没删，
     // 用户看到的却是「我明明删掉了又冒出来」。停用走 mcp_server_toggle。
     if super::builtin::is_builtin_id(&id) {
@@ -213,8 +245,21 @@ fn purge_tool_cache(app: &AppHandle, id: &str) -> Result<(), String> {
 }
 
 /// 启停 MCP 服务器（窄口径：只动 enabled 字段）。返回更新后的完整列表。
+///
+/// **整段跑在 blocking 线程**：持锁写盘路径会碰钥匙串（明文槽位
+/// 剥离 + MCP 机密迁移），macOS 上可能弹授权框——主线程上等弹窗 = 界面冻住。
 #[tauri::command]
-pub(crate) fn mcp_server_toggle(
+pub(crate) async fn mcp_server_toggle(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+) -> CommandResult<Vec<McpServerConfig>> {
+    tauri::async_runtime::spawn_blocking(move || mcp_server_toggle_blocking(app, id, enabled))
+        .await
+        .map_err(join_backend_error)?
+}
+
+fn mcp_server_toggle_blocking(
     app: AppHandle,
     id: String,
     enabled: bool,
@@ -291,10 +336,17 @@ pub struct McpToolBrief {
 }
 
 /// 设置页读 MCP 状态：配置全量（含禁用）× 连接槽位合并。
-/// 同步命令：只做内存合并（槽位是 std Mutex 短临界区），不触发连接。
+/// 不触发连接：只做内存合并（槽位是 std Mutex 短临界区）。
 #[tauri::command]
 pub async fn mcp_status(app: AppHandle) -> CommandResult<Vec<McpServerStatus>> {
-    let cfg = crate::bot::config::io::load_config(&app);
+    // 读配置会水合 MCP 机密 → 读钥匙串（可能弹授权框）——同样挪到 blocking
+    // 线程，别占住 tokio 工作线程等弹窗。
+    let cfg =
+        tauri::async_runtime::spawn_blocking(move || crate::bot::config::io::load_config(&app))
+            .await
+            .map_err(|e| {
+                CommandError::Internal(format!("读取 MCP 配置失败（后台线程异常）：{e}"))
+            })?;
     let manager = shared();
     // 资源采样可能要拍一张全机 ps（~50ms）——挪到 blocking 线程，别卡主线程
     let children = manager.connected_children();
@@ -367,8 +419,20 @@ pub async fn mcp_status(app: AppHandle) -> CommandResult<Vec<McpServerStatus>> {
 ///
 /// 前端拿不到明文（`skip_serializing`），但用户要看得见「哪些变量已设置」
 /// 并能逐项增删——于是下发脱敏视图，保存时掩码值原样回传即表示「保留原值」。
+///
+/// **整段跑在 blocking 线程**：读钥匙串同样会弹授权框，主线程上
+/// 等弹窗 = 界面冻住（读路径的爆点与写路径同源，只是触发面窄一点）。
 #[tauri::command]
-pub(crate) fn mcp_server_secrets_masked(
+pub(crate) async fn mcp_server_secrets_masked(
+    app: AppHandle,
+    id: String,
+) -> CommandResult<crate::bot::mcp::secrets::McpSecretsMasked> {
+    tauri::async_runtime::spawn_blocking(move || mcp_server_secrets_masked_blocking(app, id))
+        .await
+        .map_err(join_backend_error)?
+}
+
+fn mcp_server_secrets_masked_blocking(
     app: AppHandle,
     id: String,
 ) -> CommandResult<crate::bot::mcp::secrets::McpSecretsMasked> {
@@ -433,6 +497,9 @@ pub(crate) fn mcp_secret_backup_delete(app: AppHandle) -> CommandResult<bool> {
     );
     Ok(true)
 }
+
+#[cfg(test)]
+mod keychain_offmain_tests;
 
 #[cfg(test)]
 mod tests {

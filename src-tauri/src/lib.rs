@@ -549,7 +549,17 @@ pub fn run() {
             // 用户改过的条目原样保留。必须在上面那批迁移之后——明文 env/headers
             // 未迁进凭据存储就写回配置，会被 skip_serializing 剥掉等于丢数据。
             // 条目默认停用，写盘不触发连接。
-            bot::mcp::builtin::materialize_at_startup(app.handle());
+            //
+            // **整段跑在 blocking 线程**：补写前要迁 MCP 机密
+            // （写钥匙串）+ 持 CONFIG_WRITE_LOCK 写盘——主线程上等授权弹窗
+            // 或等另一条迁移线程释放锁 = 启动即白屏。补写只落配置盘，
+            // 不触发连接，下一轮读配置自然看到（MCP 工具按需挂载）。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    bot::mcp::builtin::materialize_at_startup(&handle);
+                });
+            }
 
             // 记忆 v2：嵌入引擎后台预热；定时记忆整理调度器
             //（bot_scheduler 同模式，10 分钟检查一次配置到点；旧 v1 记忆系统
