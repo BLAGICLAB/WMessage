@@ -890,6 +890,21 @@ V235/V241/V244/V248/V250）是本轮修复的主防线，回退即主症状复�
 | V257 | `mark_down` 槽位缺失不插回 Down 残影（附已有槽位对照用例） | 红→绿 |
 | D-10 | pack 覆盖确认守卫加**条件真值**断言 | 红→绿 |
 
+### 补漏（同 P0 家族的其余主线程面，cb124511）
+
+上一笔只修了 boot 读路径，同一家族还有三面在主线程等授权弹窗，已补：
+- **保存 API Key**（`bot_set_config` 改 async）：写主键/厂商键/搜索键 + 配置
+  视图的 `has_vendor_key` 全走 `*_off_main` 包装；
+- **探活**（`bot_test_connection`）：读厂商键/全局键走 blocking；
+- **启动期明文迁移**（`lib.rs` setup）：schema → legacy key → 搜索 key → MCP
+  机密四步整段搬进 `spawn_blocking`（顺序不变，失败只记日志故不等完成）；
+- **清厂商 Key**（`bot_clear_vendor_key`）改 async + off_main。
+- keyring.rs 新增统一包装层；命令层守卫测试：生产代码段不得直调同步版钥匙串 API。
+
+**已知限制（D-11）**：MCP 机密**写**路径（配 env/headers 时）仍在主线程——
+牵连「同步持锁的迁移路径 + async 命令」两侧，改造风险大于收益；读路径已随
+`load_config` 进 blocking。
+
 ### 流程项（非产品缺陷）
 
 「直启 `cargo build` 产物 → 白屏」是**开发期**陷阱，不是出包缺陷：

@@ -51,6 +51,8 @@
 
 | P0-钥匙串 | **boot 期钥匙串读阻塞主线程 → 应用白屏零提示**（2026-11-28 实机发现，同轮已修） | 现象：重编二进制后签名变化 → 钥匙串条目 ACL 失效 → boot 首帧 `bot_get_config`（同步 tauri:// URL-scheme IPC）内读钥匙串 → `SecKeychainFindGenericPassword` 在**主线程**同步阻塞等授权弹窗 → 主线程 run loop 停 → WebKit 提交不了首帧 → **画面全白、0% CPU、DOM 实际有内容、零错误面、零提示**（sample 栈逐帧实证）。同源点：MCP 机密水合（`mcp/secrets.rs`）也直读钥匙串。 | ✅ **2026-11-29 已修（15c22a62）**：`bot_get_config` 改 async，明文 key 迁移 + 四个 slot 存在性查询 + 读盘（含 MCP 机密水合）整段搬进 `spawn_blocking`——主线程不再等弹窗；钥匙串查询抽成 `read_key_status_blocking`（注明必须在 blocking 线程上跑）；连带 6 处调用点改 await。**实机复验通过**：重编后钥匙串弹窗照弹，但**界面完整渲染**（修复前同一场景全白）。锚点：命令体不裸调钥匙串查询 + 读盘与查询都在 spawn_blocking 闭包内（有效回退变异实测红） | |
 
+| D-11 | **MCP 机密写路径仍在主线程**（2026-11-29 补漏时登记）：给 MCP 服务器配 env/headers 时（`mcp/secrets.rs` 的 `store_server_secrets` → `write_backend` → keyring 写），钥匙串若需重新授权会弹窗并**冻住界面**（同一 P0 家族）。**读路径已不受影响**（MCP 面板读取随 `load_config` 进 blocking 线程）。**未修理由**：改造牵连两侧——`io.rs` 的迁移路径是**同步持锁**函数（持 `CONFIG_WRITE_LOCK`），而 MCP 命令是 async，两者边界难切（同步函数里调 async 会 panic/死锁），风险大于收益 | **待修（专项）**：①把 `store_server_secrets` 的写操作抽成 blocking 包装；②迁移路径（同步持锁）与命令路径（async）分用两个入口；③配一条守卫测试（命令层不得直调 `write_backend`/`delete_backend`）。**触发面窄**：只在用户给 MCP 服务器配机密时 |
+
 ### C. 待实机（验证面）
 
 | # | 事项 | 出处与现状证据 |
