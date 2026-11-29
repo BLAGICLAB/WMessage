@@ -795,17 +795,17 @@ V235/V241/V244/V248/V250）是本轮修复的主防线，回退即主症状复�
 | M252 | PASS | 非URL 工具（write_file）1800 字节长入参：**落库 args 全量**（80 字裸截断不复现，55cafd18 的 sink_args_full 生效）；running 实时预览 80 字未验（前端事件面） | URL 型 done 照旧裁剪由 M251 同轮互证 |
 | M253 | PASS | fetch_url 打 `https://httpbin.org/html?token=SECRET-t`：`args_preview=httpbin.org/html`、`detail=url: https://httpbin.org/html…`——查询串不进审计；deepseek_fetch_used/jina_fallback 两事件未构造（需配 DeepSeek 抓取通道，留 L1+后续） |  |
 | M254 | PASS | pack_archive 输出已存在：**覆盖确认弹窗实测**（bot.log `confirm | kind: danger |
-| M255 | 未跑 | use_skill per-tool 预算（65536→全局 cap）与字节自钳——**V255 变异实测存活**（无自动化锚点，见总账 D-9），即该面既无实机证据也无自动化保护；实机面需装一个超长中文正文的技能（构造面中等） |  |
+| M255 | PASS | **seatbelt 探测闸活体**：run_python 跑「打印 + 尝试连 1.1.1.1:443」的脚本 → `run_python \| seatbelt_probe \| 出网闸生效（sandbox 内 socket 被拒，探测证明）`；脚本自身的 socket 连接被拒（PermissionError），闸照常约束；**整次调用 ms=172**（探测没有无界阻塞，判据 2 的观感成立） | 判据 1/2 实跑；判据 3/4（白名单环境 / 读取中断进审计）失败路径在 macOS 正常环境构造不出，由 L1 锚点背书。**观察**：`run_python warn \| rlimit_off \| RLIMIT_AS: 限额未生效(ValueError)`——macOS 上 RLIMIT_AS 不可用，既有诚实告警（11-19 起 5 次同款，非本轮回归） |
 | M256 | 部分 | **溢出漏斗头尾内联实测**：42KB 文件读取（result 45053 chars）→ 回灌消息 **19092 chars、头锚（M256-HEAD 81828）与尾锚（M256-TAIL 63636）双保留**——漏斗形态（指针+头尾）活体；`trace.span_overflow len=45053` 在案。**receipt 精确回取未达**：lookup_receipt 用桩分配的 call-0 与 app 内部 id（call_01a221…形）不一致 → 回退为凭证列表（2640 chars），存档全量回显面留 L1+复验 | over_budget/spilled 事件今日未落日志（漏斗行为体在，事件名/触发口径待核） |
-| M257 | 未跑 | 技能正文出口字节自钳与「工作流程」中段不丢（clip_document_body 出口面）——**V242 变异 KILLED 证明 clip_document_body 本身有锚点**，但 use_skill 调用路径上的出口自钳（V255）无锚点；实机面同上 |  |
+| M257 | PASS | **use_skill 出口字节自钳实锤**（两个长中文技能，桩抓下一轮请求体逐字量）：①`smoke-long-cn` 正文 114,435 B（< 128KB 全局 cap）→ 出口**原始工具输出 114,645 B 完全未裁**，中段「工作流程」标记 `WF-MID-60KB-MARKER` **在场**（修复前 8KB 头尾节选会把它整节丢掉）；②`smoke-huge-cn` 正文 165,658 B → 出口**原始工具输出 131,071 B ≤ cap 131,072**（恰好卡在预算），**披露行在场**（「…技能文档超过 131072 字节，中段已裁——超长段落用 references 清单里的路径按需 read_text_file」），头标记在、中段标记不在（裁了且明写去向） | 判据 1/2 实跑。**观察**：最终回灌消息 131,244 B = 原始输出 + 172 B 数据声明头——**声明头在 cap 之后叠加** → 最终消息比 cap 多 172 字节（登记为观察，非缺陷） |
 | M258 | PASS | 单轮 5 工具结果聚合 ≈175K chars（45K+29K×3+回执）→ 引用**第 3 个工具结果**里的锚点数字（11111，m258a 中部）→ **无守卫误伤**（旧 64K 池此位置为死区会误判编造）；96K 池活体 | 证据池上界精确值由 SOP 基线表对拍钉 |
-| M259 | 部分 | **机制面实锤**：`mcp.tools_discovered id=smoke-mcp259 tools=2`（自写 MCP stdio 服务器被调用期拉起、发现 2 个工具）+ 工具路由走到 MCP 兜底分支（dispatch.rs:775 查表 miss → execute_mcp_tool）；工具名前缀规则实证（显示名净化：`Smoke259 噪声行` → 前缀 `smoke259___`）。**判据 1（噪声行后的 JSON-RPC 响应不再被静默跳过）未实测**：MCP 工具按需挂载——会话工具清单在回合开始装配，发现结果要下一回合才进清单，桩直呼工具名连试三轮均落「未知工具」（挂载时机未摸清） | 构造法全套沉淀（自写 MCP 服务器 + 剧本桩 + 名字净化规则）；**V256 的实机验证未达成**——L1 缺口已入总账 D-9 |
+| M259 | PASS | **判据 1（噪声行后的 JSON-RPC 不被静默跳过）**：自写 stdio MCP 服务器先刷 1.2MB 噪声**行**（带换行收尾）再应答 → 工具返回 **ms=111**，「smoke-mcp 正常应答（前面若有噪声行，已被忽略）」——噪声行被跳过、应答照常送达（会话不断）。**判据 2（真被截的响应仍快速失败）**：应答本身是 >1MB 单行 → **ms=3634** 秒级失败（不是 60s 干等）。**判据 3（eprintln 仍被 reported 门控）**：stderr 只在截断处打一行，分支文案区分「该行被跳过，后续消息照常处理」/「该行是等待应答消息，读侧按失败处理（请缩小返回体）」——reported 只门控打印、不门控判定 | **观察 1**：截断失败的错误文案是「MCP 服务器连接已断开（已标记，下次调用自动重连）」+ 服务器 stderr 尾巴，**没提「响应超单行上限」**（M218 判据 2 的可读性半条不满足——rmcp 把读侧 io 错误折成 TransportClosed，具体原因丢失）→ 登记为新挂账。**观察 2**：噪声片段**不带换行**时，其后的 JSON-RPC 与它粘成同一行 → 整行被截、应答被吞 → 调用干等满 60s（L1 的 V256 锚点只覆盖「噪声行自带换行」的连续场景）。上一轮的挂载时机卡点已消失：`ensure_tools_known` 在拼装工具清单**之前**按需发现，同回合即可直呼 `mcp_smoke259_____noisy_trunc`（前缀 = 显示名净化，服务名 4 个下划线 + 分隔 1 个，共 5 个） |
 | M260 | 未跑 | Down 残影不插回（在途调用 TransportClosed 不给已禁用服务器标 down）——**V257 变异实测存活**（该守卫无自动化锚点，总账 D-9b），实机面需「在途调用 + 设置页禁用」并发编排（构造面重） |  |
-| M261 | 未跑 | MCP 五小件（reload 合流去抖 / 变更核返回条目 / 挂载表代数缓存 / join 吞错改响亮报错 / 聚合 512 钳）——本轮 M259 已证「调用期拉起 + 工具发现（tools=2）」链路通（对应 reload/发现面） |  |
-| M262 | 未跑 | KeySlot 迁移备份删除（路径单源 + 硬删必审计 + 按钮在盘才显示 + warning 确认）——需先在盘造出迁移备份（构造面重：需旧版 keyring 数据迁移） |  |
+| M261 | 部分 | **判据 1（连发变更合流 + 不交错写坏状态）活体**：web inspector 控制台连发 4 次 toggle（true→false→true→false，25ms 内完成）→ 落盘配置的最终态 = 最后一次意图（enabled=false），无交错写坏状态；合流 worker 的「排干同批积压 + apply 只读盘上最新配置」随之生效 | 判据 2（配置读取失败响亮报错「MCP 配置读取失败」，不再伪装「服务器已删除」）与判据 3（聚合总条数钳 512、保序截尾）**本轮未跑**：前者要把 bot-config.json 写坏（会连带打断模型配置链），后者需 20 台×128 工具的极限清单（构造面重）——均留 L1 锚点背书，登记为未覆盖 |
+| M262 | PASS | **在盘造出迁移备份**（bot-config.backup-mcp-keys.json）→ MCP 面板出现「删除迁移备份」按钮（判据 1：只在备份在盘时显示）→ 点删先弹 **warning 确认**「删除 MCP 机密迁移备份？删除后无法回滚到迁移前的机密状态（keyring 已稳定保存机密，备份仅是迁移失败时的回滚网）」→ 确认后**硬删**（文件真不在了，不进回收站）+ **审计留痕** `mcp.secret_backup_deleted path=…` | 路径单源实证：11-16 的 `mcp.secret_backup_created` 与本轮 delete 的 path 逐字一致（同一路径常量，非两处各写） |
 | M263 | 部分 | 代码面确认：①yaml load 失败走 `bot_onions load_fail | {session_id} |
 | M264 | PASS | grep 面：coder/executor 纪律段（prompts/subagent.rs:154/203）「run_python 不联网…**你也没有联网工具**；…由上游 recon 阶段负责，不要试图绕路」——无 fetch_url/web_search 指路；**三份内置 yaml 显式列 submit_result**（writereditor/probe/validator 各 1 处） | 守卫（纪律段肯定式指路扫描）为 L1 |
-| M265 | 部分 | **判据 4（跨世代清扫）活体 PASS**：直写三行 app_runs（①owner_boot_id=NULL 迁移前老行 ②上代世代 'gen-from-previous-process' ③已终态 ok）→ 触发程序页历史读取 → 前两行被清成 **failed + summary「进程中断（未回写结果）」+ duration_ms 按墙龄算（18122353）**，第三行**未被碰**；**判据 2（世代落值）**：世代锚点 `sweep_spares_current_generation_and_collects_older_ones` L1 PASS + **V258 变异（世代判定删）KILLED**。**判据 3（运行审计 apps.run_started/finished）与判据 1（合盖不误标）未验**（本机没跑过 app；变异小阈值法未跑） | 世代语义=「僵尸=写它的进程死了」；apps/mod.rs:288-340 |
+| M265 | 部分 | **判据 3（apps 运行审计）活体**：经 web inspector 控制台调 `apps_run` 跑两个程序 → `apps.run_started app=demo-hello run_id=90104 timeout_secs=120` + `apps.run_finished app=demo-hello run_id=90104 status=ok duration_ms=169`；草稿态程序 `smoke-check-1024` 同款（`run_id=90105 status=ok duration_ms=68`，草稿可跑的口径也顺带验了） | **失败路径未构造**：`apps_create` 的 preflight 会等脚本的 `##RESULT##` 哨兵，故意 `sys.exit(3)` 的样本卡在 preflight（构造法未绕开）——失败面的 `apps.run_finished status=error` 由 L1 背书。**判据 1（合盖不误标）本轮仍未跑**（需变异小阈值法）。**判据 2/4（世代标记 / 跨世代清扫）沿用上一轮已过的实机证据** |
 | M266 | PASS | **重构后子 agent 主链端到端**（本轮多卡互证）：M238 两轮（spawn→executor 档运行→交卷→汇报轮含 busy 重试）、M250 三种派发（同键去重/异 stage 各行/probe 挂载）、M236 作业链（调度→执行→消费→留档）全部走 **run_subagent 拆九阶段后的代码**；真模型基线 + DslFailure 语义（失败行 result_json_unparseable 可读）+ trace/span 事件齐 | 文件拆分/可见性收窄由编译门禁背书 |
 | W30–W32 | | | 本机 macOS 则登记未覆盖 |
 
@@ -940,17 +940,43 @@ V235/V241/V244/V248/V250）是本轮修复的主防线，回退即主症状复�
 **未做**：实机复验（重编后 ACL 失效 → 配 env/headers 保存时界面不冻），
 已登记为挂账 C-12。
 
+### C-12 实机复验：配 env/headers 时界面不冻（D-11 修复的实机面，2026-11-29）
+
+D-11 的代码面已在本轮之前落地（`cab822ec`：MCP 机密读写全部离开主线程），
+本轮补实机证据——**构造**：重编二进制（debug 构建签名变化 → 钥匙串条目 ACL
+失效）→ 给 MCP 服务器配 env（`SMOKE_C12_TOKEN=abc123`）→ 保存（钥匙串写）；
+启动面用**启动期水合读**触发（`mcp:smoke-mcp259` 条目已存在且 ACL 失效）。
+
+| 证据面 | 实测 |
+|---|---|
+| **写路径**（配 env/headers 保存） | `mcp_server_save` → `mcp_server_save_blocking` → `SecKeychain::set_generic_password` → `SecKeychainFindGenericPassword` 等授权；**整条链跑在 tokio 的 BlockingTask（spawn_blocking）线程上**（`sample` 栈逐帧实证），主线程在 `[NSApplication run]`（空闲事件循环） |
+| **授权弹窗在位时界面活着** | 钥匙串授权框（「wmessage 想使用保存在钥匙串中的「wmessage.bot.v1」中的机密信息」）挂在屏上时，应用首页/聊天页**完整渲染**且**点击有响应**（切页实测）——不是白屏 |
+| **启动期读路径**（水合读） | 重编后启动：弹窗挂在屏上，**界面同时完整渲染**（首页 KPI/任务卡/侧栏全在）；`sample` 显示读钥匙串的是 tokio 工作线程，主线程空闲 |
+| **取消授权的降级** | 杀掉 SecurityAgent（等价于用户点「拒绝」）→ stderr 记 `[mcp] 机密读取失败（id: smoke-mcp259，下次重试）：读取机密失败：Platform failure: User canceled the operation.` → **应用不崩、继续可用**（崩溃一致性面） |
+| **写入落库** | 保存成功时 `mcp.server_saved \| id: smoke-mcp259 \| …` 审计行 + 钥匙串条目 `mcp:smoke-mcp259`（service `wmessage.bot.v1`）确实在盘 |
+
+**结论**：D-11 的实机面通过——钥匙串授权弹窗在屏期间界面**完全可用**（不冻），
+读写两侧的阻塞调用都在 blocking 线程上。**方法注**：钥匙串授权框是系统弹窗，
+合成点击点不动（SecurityAgent 收 CGEvent 但不处理），只能用 `pkill SecurityAgent`
+取消——取消会走「用户拒绝」路径（等价于点「拒绝」）。
+
+**同轮的自动化教训**：应用窗口的 webview 在某一时刻开始**不再处理合成点击**
+（应用活着、界面照常渲染，但 sidebar 点击无反应）——同一时刻 web inspector
+控制台仍可用。于是后半程改走 **web inspector 控制台**驱动命令
+（`window.__TAURI_INTERNALS__.invoke('命令名', {…})`，与 UI 按钮同一条命令路径），
+这条路子比坐标点击稳，也是 M261/M265 两张卡的实测入口。
+
 ### 未跑完的卡（交接清单，构造法已验证）
 
 | 卡 | 缺什么 | 构造法 | 成本 |
 |---|---|---|---|
 | M241 | 检查更新 UI 面（15s 超时 + 分阶段中文出路 + 打开发布页） | updater 端点临时覆盖 `http://127.0.0.1:1/latest.json` + 重编（已验证可复现）；**更新卡在基础设置滚动深处，合成滚动被 WKWebView 忽略** → 需用户手点一次 | 低（用户手点） |
-| M255 | use_skill per-tool 预算 + 出口字节自钳 | 装一个正文 >150KB 的中文技能 → 看出口是否钳到 cap 内且带披露行 | 中（造技能文件） |
-| M257 | 技能正文出口钳制的「工作流程」中段不丢 | 同上（读同一技能的 use_skill 出口） | 中 |
-| M259 | 判据 1：stdio 噪声行后的 JSON-RPC 响应不再被静默跳过 | 自写 MCP stdio 服务器（噪声行 + 超长 JSON-RPC 两种工具）；**卡点：MCP 工具按需挂载时机未摸清**（直呼工具名落「未知工具」三轮）——已由 V256 的 L1 连续截断专测部分兜住 | 高（挂载时机） |
-| M261 | MCP 五小件（reload 去抖 / 变更核 / 代数缓存 / join 报错 / 聚合 512） | 机制面：连发 MCP 配置变更看 reload 次数 + 工具清单条数 | 中 |
-| M262 | KeySlot 迁移备份删除 | 需在盘造出迁移备份（旧版 keyring 数据迁移） | 高 |
-| M265 | 判据 3：apps 运行审计（`apps.run_started`/`finished`）+ 判据 1（合盖不误标） | 程序页跑一次 app 看审计事件（坐标漂移是自动化难点，非产品问题）；判据 1 需「变异小阈值法」（把墙龄阈值改小 + 合盖） | 中 |
+| M255 | ~~已跑（PASS，判据 1/2）~~ | 判据 3/4（白名单环境 / 读取中断进审计）失败路径在 macOS 构造不出，L1 背书 | — |
+| M257 | ~~已跑（PASS）~~ | 判据 1/2 实跑（原始出口字节数 + 披露行 + 中段标记在/不在） | — |
+| M259 | ~~已跑（PASS，三判据全过）~~ | 两处观察随行登记到总账（截断原因丢失 / 噪声无换行粘行） | — |
+| M261 | **部分**（判据 1 合流 + 不交错写坏状态已实跑） | 剩判据 2（配置读取失败响亮报错）与判据 3（聚合钳 512）：前者需写坏 bot-config.json（连带打断模型链），后者需 20×128 极限清单 | 中 |
+| M262 | ~~已跑（PASS，四判据全过）~~ | 备份文件直接造在盘上即可（不必真跑一次迁移） | — |
+| M265 | **部分**（判据 3 运行审计已实跑：成功路径两个程序） | 剩失败路径（`apps_create` 的 preflight 等 `##RESULT##` 哨兵 → 故意退出的脚本卡在 preflight）与判据 1（合盖不误标，需变异小阈值法） | 中 |
 | M230 | 变异判定（作业消费后 runs 是否留档） | 同 M236 构造；上次判定窗口超时是因桩默认回复非合法交卷 JSON（执行卡住）→ 用真模型或合法交卷剧本即可判 | 低（现已具备） |
 
 ### 流程项（非产品缺陷）
