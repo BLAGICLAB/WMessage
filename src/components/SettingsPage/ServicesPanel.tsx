@@ -5,11 +5,12 @@
 // 面板只做「看 + 停」：起服务是机器人的活，用户在这里看着它、随时叫停。
 // 资源告警（RSS / CPU）只出声不自动杀——杀正在构建的 dev server 比让它跑飞更糟。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Server, Square } from "lucide-react";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
 import { formatUptime } from "../../lib/uptime";
+import { useRaceSeq } from "../../lib/useRaceSeq";
 import { EmptyState } from "../EmptyState";
 
 /** 服务状态（后端 ServiceState 的小写形态） */
@@ -102,13 +103,39 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
   const [snapshot, setSnapshot] = useState<ServicesSnapshot | null>(null);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+  // 竞态令牌：5s 轮询与手动刷新可能并发，慢的旧响应后到会覆盖新快照——
+  // 面板是「看 + 停」的控制面，对着一份过期的 pid 点「停止」会误伤。
+  const race = useRaceSeq();
+  // 在飞标记（ref）：render 之间不变，闸与按钮态都读它
+  const inFlightRef = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const refresh = async () => {
+  /** 拉一次服务快照。
+   *
+   * force=true（手动刷新 / 停止后刷新）：不等在飞的那次，直接发起——用户
+   * 刚点了「停止」，等 5s 轮询才反映出来是不能接受的。
+   * force=false（轮询）：在飞时跳过——5s 一轮的服务列表接口不慢，堆积
+   * 只会让每一拍都被下一拍作废（慢响应永远盖不掉）。
+   */
+  const refresh = async (force = false) => {
+    if (!force && inFlightRef.current) return;
+    const seq = race.next();
+    inFlightRef.current = true;
+    setRefreshing(true);
     try {
-      setSnapshot(await invoke<ServicesSnapshot>("services_list"));
+      const snap = await invoke<ServicesSnapshot>("services_list");
+      if (!race.isCurrent(seq)) return; // 已有更新的一拍在飞，丢弃过期结果
+      setSnapshot(snap);
+      setError(""); // 成功即清错误行（失败过一次后错误行常驻是缺陷）
     } catch (e) {
+      if (!race.isCurrent(seq)) return;
       handleCommandError(e, "services_list", { silent: true });
       setError(formatCommandError(e));
+    } finally {
+      if (race.isCurrent(seq)) {
+        inFlightRef.current = false;
+        setRefreshing(false);
+      }
     }
   };
 
@@ -116,9 +143,9 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
     if (!active) return;
     // 挂载即拉一次（外部数据同步既有模式）
     // oxlint-disable-next-line react/set-state-in-effect
-    refresh();
+    void refresh();
     // 服务在跑时状态一直在变（pid / 运行时长 / 资源占用）→ 定时刷新
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(() => void refresh(), 5000);
     return () => clearInterval(timer);
   }, [active]);
 
@@ -128,7 +155,7 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
     setError("");
     try {
       await invoke("services_stop", { serviceId: id });
-      await refresh();
+      await refresh(true);
     } catch (e) {
       handleCommandError(e, "services_stop", { silent: true });
       setError(formatCommandError(e));
@@ -154,10 +181,11 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
         </div>
         <button
           className="nm-btn shrink-0 px-3 py-1.5 text-xs text-[var(--t3)] inline-flex items-center gap-1"
-          onClick={refresh}
+          onClick={() => void refresh(true)}
+          disabled={refreshing}
           aria-label="刷新服务列表"
         >
-          <RefreshCw size={12} aria-hidden /> 刷新
+          <RefreshCw size={12} aria-hidden /> {refreshing ? "刷新中…" : "刷新"}
         </button>
       </div>
 

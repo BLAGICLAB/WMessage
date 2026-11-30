@@ -736,7 +736,12 @@ export function UsageStatsCard() {
   const [error, setError] = useState<string | null>(null);
 
   // 防御归一：mock/异常路径可能给 null（null.map 的 uncaught 会炸掉整个设置页测试宿主）
+  // 竞态令牌：与 loadModelDays 同口径——连点刷新时两次取数并发，慢的旧响应
+  // 后到会覆盖新数据。**两个取数面各用各的令牌**（共用一个会互相作废：
+  // 一方 next() 就把另一方在途的号判旧）。
+  const overviewRace = useRaceSeq();
   const loadOverview = useCallback(() => {
+    const seq = overviewRace.next();
     setLoading(true);
     setError(null);
     Promise.all([
@@ -747,12 +752,18 @@ export function UsageStatsCard() {
       invoke<UsageModelRow[]>("usage_stats_by_model", { days: null }),
     ])
       .then(([d, m]) => {
+        if (!overviewRace.isCurrent(seq)) return;
         setDays(Array.isArray(d) ? d : []);
         setModels(Array.isArray(m) ? m : []);
       })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-  }, []);
+      .catch((e) => {
+        if (!overviewRace.isCurrent(seq)) return;
+        setError(String(e));
+      })
+      .finally(() => {
+        if (overviewRace.isCurrent(seq)) setLoading(false);
+      });
+  }, [overviewRace]);
 
   // 竞态令牌：快速切 7↔30（或连点刷新）时，慢的旧档位响应不得覆盖新档位数据
   const race = useRaceSeq();

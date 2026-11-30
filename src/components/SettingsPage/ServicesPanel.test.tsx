@@ -153,6 +153,79 @@ describe("ServicesPanel", () => {
   });
 });
 
+describe("ServicesPanel 并发与错误清除", () => {
+  it("慢的旧响应不得覆盖新快照（竞态令牌）", async () => {
+    // 第一次立刻返回旧快照；第二次（手动刷新）挂起成慢响应；
+    // 第三次（停止后的强制刷新）立刻返回新快照
+    let resolveSlow: (v: unknown) => void = () => {};
+    const slow = new Promise((res) => {
+      resolveSlow = res;
+    });
+    let call = 0;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "services_stop") return { serviceId: "svc_aaa11111", stopped: true };
+      if (cmd !== "services_list") return null;
+      call += 1;
+      if (call === 2) return slow as never;
+      if (call >= 3) {
+        return {
+          ...structuredClone(SNAPSHOT),
+          services: [{ ...SNAPSHOT.services[0], name: "新快照" }],
+        } as never;
+      }
+      return structuredClone(SNAPSHOT) as never;
+    });
+    render(<ServicesPanel />);
+    await flush();
+    expect(screen.getByText("前端 dev server")).toBeInTheDocument();
+    // 手动刷新 → 第二次调用挂起（慢响应）
+    fireEvent.click(screen.getByLabelText("刷新服务列表"));
+    await flush();
+    // 停止服务 → 触发一次强制刷新（第三次调用，立刻返回新快照）
+    fireEvent.click(screen.getByLabelText("停止服务 前端 dev server"));
+    await flush();
+    expect(screen.getByText("新快照")).toBeInTheDocument();
+    // 慢的旧响应这时才到——不得把新快照覆盖回去
+    resolveSlow(structuredClone(SNAPSHOT));
+    await flush();
+    expect(screen.getByText("新快照")).toBeInTheDocument();
+    expect(screen.queryByText("前端 dev server")).toBeNull();
+  });
+
+  it("刷新在飞时刷新按钮禁用（防连点并发）", async () => {
+    let resolveSlow: (v: unknown) => void = () => {};
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd !== "services_list") return null;
+      return new Promise((res) => {
+        resolveSlow = res;
+      }) as never;
+    });
+    render(<ServicesPanel />);
+    await flush();
+    expect(screen.getByLabelText("刷新服务列表")).toBeDisabled();
+    resolveSlow(structuredClone(SNAPSHOT));
+    await flush();
+    expect(screen.getByLabelText("刷新服务列表")).not.toBeDisabled();
+  });
+
+  it("刷新成功后错误行消失（失败过一次不再常驻）", async () => {
+    let call = 0;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd !== "services_list") return null;
+      call += 1;
+      if (call === 1) throw new Error("boom");
+      return structuredClone(SNAPSHOT);
+    });
+    render(<ServicesPanel />);
+    await flush();
+    expect(screen.getByText(/boom/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("刷新服务列表"));
+    await flush();
+    expect(screen.queryByText(/boom/)).toBeNull();
+    expect(screen.getByText("前端 dev server")).toBeInTheDocument();
+  });
+});
+
 describe("ServicesPanel 违规与平台降级", () => {
   it("违规徽章：显示档位 + tooltip 带地址与处置", async () => {
     const snap = structuredClone(SNAPSHOT) as unknown as Record<string, unknown>;

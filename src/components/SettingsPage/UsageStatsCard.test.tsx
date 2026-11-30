@@ -2,6 +2,7 @@
 // usage_stats_daily_by_model，覆盖汇总行（含连续天数）/热力图（模式切换、月份标签）/
 // 时间范围切换/按模型趋势图/模型用量 3D 饼图/空态/刷新。
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -138,6 +139,70 @@ describe("UsageStatsCard", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     mockOk();
+  });
+
+  it("并发刷新时慢的旧响应不得覆盖新数据（竞态令牌）", async () => {
+    // 挂起的那一拍（慢响应）与立刻返回的新数据对撞：
+    // 慢的旧响应后到 → 不得把新数据覆盖回去
+    const OLD_DAYS = [
+      {
+        day: "2026-10-01",
+        model: "kimi-k3",
+        promptTokens: 500,
+        completionTokens: 500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    ];
+    let resolveSlowDays: (v: unknown) => void = () => {};
+    const slowDays = new Promise((res) => {
+      resolveSlowDays = res;
+    });
+    let resolveSlowModels: (v: unknown) => void = () => {};
+    const slowModels = new Promise((res) => {
+      resolveSlowModels = res;
+    });
+    // 批次计数挂在 usage_stats_daily 上（它是一批里发出的第一个命令）
+    let batch = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "usage_stats_daily_by_model") return Promise.resolve(MODEL_DAYS);
+      if (cmd === "usage_stats_daily") {
+        batch += 1;
+        // 第 1 批（挂载）立刻返回旧数据；第 2 批（第一次点刷新）挂起成慢响应；
+        // 第 3 批（第二次点刷新）立刻返回新数据
+        if (batch === 2) return slowDays as never;
+        if (batch === 1) return Promise.resolve(OLD_DAYS) as never;
+        return Promise.resolve(DAYS) as never;
+      }
+      if (cmd === "usage_stats_by_model") {
+        if (batch === 2) return slowModels as never;
+        if (batch === 1) return Promise.resolve([]) as never;
+        return Promise.resolve(MODELS) as never;
+      }
+      return Promise.reject(new Error(`unexpected command: ${cmd}`));
+    });
+    render(<UsageStatsCard />);
+    // 挂载那一批：旧数据（累计 1.0K；汇总行与热力图格各一处 → 用长度断言）
+    await waitFor(() =>
+      expect(screen.getAllByText("1.0K").length).toBeGreaterThan(0),
+    );
+    // 连点两次刷新（同一批次内：按钮的禁用态还没生效，两次都发出去）
+    const btn = screen.getByRole("button", { name: /刷新|读取中/ });
+    await act(async () => {
+      fireEvent.click(btn);
+      fireEvent.click(btn);
+    });
+    // 新的一批先到 → 界面用新数据（累计 9.0K，旧值退场）
+    await waitFor(() =>
+      expect(screen.getAllByText("9.0K").length).toBeGreaterThan(0),
+    );
+    expect(screen.queryAllByText("1.0K")).toHaveLength(0);
+    // 慢的旧响应这时才到 → 不得覆盖
+    resolveSlowDays(OLD_DAYS);
+    resolveSlowModels([]);
+    await act(async () => {});
+    expect(screen.getAllByText("9.0K").length).toBeGreaterThan(0);
+    expect(screen.queryAllByText("1.0K")).toHaveLength(0);
   });
 
   it("汇总行聚合累计/峰值/执行/连续天数，热力图与按模型趋势图渲染", async () => {
