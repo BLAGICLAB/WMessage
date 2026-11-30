@@ -245,6 +245,29 @@ pub(crate) fn find_mounted(func_name: &str) -> Option<McpToolRef> {
 
 // 阶段 4：dispatch 路由桥
 
+/// MCP 工具面的配置严格读取（路径注入，纯 IO 可单测）。
+///
+/// 「配置读取失败」不得伪装成「服务器已被删除」：`load_config` 按仓库惯例把
+/// 解析失败**当空**返回（with_config 的判别式约定），只看它的返回值分不清
+/// 「真删了」和「文件坏了」。这里做严格解析探针：
+/// - 文件不存在 / 空文件 → `Ok(vec![])`（首次安装 = 无配置，空语义正确）；
+/// - 解析失败 → `Err`（坏文件响亮上报，模型拿到可行动的错误而不是误导）；
+/// - 解析成功 → 解析出的服务器列表（直接解析 BotConfig，不走会吞错的
+///   `load_config`——水合缺失对 dispatch 面无害：stdio 连接参数不依赖它）。
+pub(crate) fn load_mcp_servers_strict(
+    path: std::path::PathBuf,
+) -> Result<Vec<crate::bot::mcp::config::McpServerConfig>, String> {
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Ok(Vec::new()); // 无文件 = 无配置（首次安装）
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<crate::bot::BotConfig>(&raw)
+        .map(|cfg| cfg.mcp_servers.unwrap_or_default())
+        .map_err(|e| format!("配置解析失败（文件损坏？）：{e}"))
+}
+
 /// dispatch 查表 miss 时的 MCP 兜底路由。
 /// 边界（全部由上游保证，此处不重复）：
 /// - 子 agent 会话到不了这里——dispatch 的白名单闸在查表前已拒（MCP 工具不在任何 profile 白名单）；
@@ -266,17 +289,17 @@ pub(crate) async fn execute_mcp_tool(
     // load_config 是同步文件读（ 评审 HIGH）：挪 spawn_blocking，不阻塞
     // tokio worker——dispatch 的工具调用全在 runtime 线程上 await 这里
     let app_cfg = app.clone();
-    let servers = match tauri::async_runtime::spawn_blocking(move || {
-        crate::bot::config::io::load_config(&app_cfg)
-            .mcp_servers
-            .unwrap_or_default()
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        load_mcp_servers_strict(crate::bot::config::io::config_path(&app_cfg))
     })
     .await
-    {
-        Ok(servers) => servers,
-        // join 失败（读配置任务被 abort/panic）不得伪装成「配置为空」——
-        // 那会把「服务器已被删除」的错误发给模型，误导它放弃合法工具
-        Err(e) => {
+    .map_err(|e| e.to_string());
+    let servers = match joined {
+        Ok(Ok(servers)) => servers,
+        // 读/解析失败（或 join 失败）必须响亮：伪装成「配置为空」会把
+        // 「服务器已被删除」的错误发给模型，误导它放弃合法工具
+        // （M261 判据 2 的实机缺陷形态）
+        Ok(Err(e)) | Err(e) => {
             return crate::bot::registry::ToolResult::error(
                 format!("MCP 配置读取失败（{e}），请重试；重试仍失败请检查设置页"),
                 Vec::new(),
@@ -487,6 +510,39 @@ pub(crate) fn build_tools_json_body(servers: &[(String, String, Vec<Tool>)]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 配置严格读取探针三态：坏文件响亮 Err（不得伪装成「服务器已删除」）、
+    /// 无文件/空文件当无配置（首次安装语义）、好文件解出服务器列表。
+    /// 这是 M261 判据 2 的防线（实机抓到过伪装形态）。
+    #[test]
+    fn load_mcp_servers_strict_three_states() {
+        let dir = tempfile::tempdir().unwrap();
+        // 坏文件 → Err（响亮）
+        let bad = dir.path().join("cfg.json");
+        std::fs::write(&bad, "{ broken").unwrap();
+        let err = load_mcp_servers_strict(bad).unwrap_err();
+        assert!(
+            err.contains("配置解析失败"),
+            "坏文件必须报配置读取失败而不是当空：{err}"
+        );
+        // 无文件 → Ok 空（首次安装）
+        assert!(
+            load_mcp_servers_strict(dir.path().join("missing.json"))
+                .unwrap()
+                .is_empty(),
+            "无文件 = 无配置（首次安装语义）"
+        );
+        // 好文件（带一台服务器）→ 解出列表
+        let good = dir.path().join("good.json");
+        std::fs::write(
+            &good,
+            r#"{"schemaVersion":2,"mcpServers":[{"id":"s1","name":"fs","transport":"stdio","enabled":true}]}"#,
+        )
+        .unwrap();
+        let servers = load_mcp_servers_strict(good).unwrap();
+        assert_eq!(servers.len(), 1, "好文件应解出服务器列表");
+        assert_eq!(servers[0].id, "s1");
+    }
 
     fn tool(name: &str, desc: &str) -> Tool {
         serde_json::from_value(json!({

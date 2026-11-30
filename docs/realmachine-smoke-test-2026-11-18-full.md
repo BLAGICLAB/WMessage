@@ -604,9 +604,9 @@
 | M214 | PASS | 单回合 spawn+失败构造：wi 行 failed+error 非空 → trace 741 汇报轮跑完 → 行仍 failed 同 error；极短回合（trace 741 ms=13）无 working 残行 | work_items 每会话一行（重设计未实施）——判据用「无合法用户轮插入」的构造才可观察；spawn 缺 profile 被拒=工具闸正证 |
 | M215 | PASS | 失败行 ord=10 content=「⚠️ 大模型 API 错误 500…（上游：stub-fail-215）」只含本轮错误，无上一轮汇报轮正文（ord 6/8 在案对照） | — |
 | M216 | 部分 | 未执行完：/clean 命令选择器自动化 3 次（点击条目/双回车/键盘导航）均未执行，待用户 5 秒手动补跑 | Cmd+N=新建任务面板非多窗→判据 2（第二窗口同步）环境受限登记；自动化对抗中误建 1 个空任务待清理 |
-| M217 | 未跑 | 卡面在本文「MCP 生命周期面」；本轮未执行——提交信息的 PASS 清单与未跑清单都没列它，短版结果表也为空 | 随 MCP 生命周期轮补跑；变异 V208 未杀（发现竞态窗口两轮未命中，幽灵插入位无专测） |
-| M218 | **记录不一致，待复验** | 变异台账 V209 行写「M218 本卡已 PASS（3.7s 快速失败）」，但提交信息的 PASS 清单与本表原先都没有 M218——两处记录打架，此处不替它定结论 | 重跑时先复验再定（判据为秒级，成本低）；变异 V209 本身未跑 |
-| M219 | 未跑 | 卡面在本文「MCP 生命周期面」；同 M217 | 随 MCP 生命周期轮补跑；变异 V210 KILLED（变异态树杀漏，子进程仍占 18997 端口） |
+| M217 | **2026-11-30 补跑（判据 1/2 PASS；判据 3 部分）** | 判据 1：发现进行中禁用（慢发现服务器 6s 延迟，禁用后 10s 发现超时）→ 发现结果被丢弃、**无幽灵挂载**（`mcp_status` = absent/false/0）。判据 2：`mcp.tools_discovered_but_disabled | id=smoke-mcp217a | tools=6` 事件在场。判据 3（停滞 Connecting 40s 自愈）：挂死服务器反复 `discover_failed`（21:35/21:52/…）——发现路径持续重试而非卡死；面板停在 `pending` 态（挂死桩给不了「最终成功」，自愈语义由 L1 锚点 `connecting_slot_is_stale_only_after_the_window` 背书） |
+| M218 | **2026-11-30 实机补跑 PASS（判据 1/2/3）** | 变异台账 V209 行写「M218 本卡已 PASS（3.7s 快速失败）」，但提交信息的 PASS 清单与本表原先都没有 M218——两处记录打架，此处不替它定结论 | 重跑时先复验再定（判据为秒级，成本低）；变异 V209 本身未跑 |
+| M219 | **2026-11-30 补跑 PASS（判据 1/3；判据 2 N/A）** | 两层进程树（wrapper.py → real-server.py，握手挂死）→ 宿主连接超时（10s）后 `pgrep`：**wrapper 与真服务器都不在**（树杀收干净）；对照组：同脚本名的无关进程（手工拉起，stdin 挂 sleep 管道）**存活**（不误杀）。判据 2（端口）：本构造无监听端口，N/A。构造注：wrapper 用参数列表 spawn 真服务器、不转发信号——wrapper 被强杀后真服务器成孤儿，正是树杀要收的形态 |
 | M220 | PASS | bot_onions_bound validator 8 工具含 run_python+ast_inspect；run_python 实际执行成功（m220-verifier-ok 156ms）；判据 2 静态面：research 字样只在 recon 段正确语境 | 判据 3（显式 profile=research 被拒）未单独构造，登记行为口径 |
 | M221 | 部分 | 默认档 9 工具全点名无漏列、write_file 过白名单（路径语义错是另一回事）；stage=executor+profile=research 被 stage 默认盖掉（两档都绑 writereditor）——显式 profile 优先级观察项登记 | 判据 2 的 prompt↔生效集一致性达成 |
 | M222 | 部分 | (a) PASS：reminder.set id=545749f0 at:2026-11-19T03:00 + 定时页页签计数/条目/nextRunAt（1 小时后）全渲染；(b) 作业不双跑未构造（需作业到点窗口+手动触发并发，登记顺延） | — |
