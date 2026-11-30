@@ -11,7 +11,18 @@ import type { FileChangeLite, Msg, Session, TaskRef, ToolCall } from "./types";
 import * as streamState from "./streamState";
 import * as askStore from "./askStore";
 import { parseTurnStatus } from "./parse";
+import { readLastSessionId } from "./lastSession";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+
+/** 终稿等待预算（毫秒）。
+ *
+ *  后端终稿落库恒在终态事件之后（bot_chat.rs 的落库顺序注释），前端读历史
+ *  可能先读到「只有用户消息、没有 assistant 终稿」的半截。预算按时间而不是
+ *  固定次数：旧的 6 次 × 300ms = 1.8s 在后端写锁被别的写者占用超过 1.8s
+ *  时就放弃 → 用户看到「我刚问的那句话，机器人答的内容不见了」。
+ *  事件兜底（bot-msg-upserted → 整段 reload）是另一层，两层都在。
+ */
+const FINAL_TEXT_WAIT_MS = 10_000;
 
 export type ChatHistoryParams = {
   enabled: boolean;
@@ -34,7 +45,7 @@ export function useChatHistory(params: ChatHistoryParams) {
     streamHandlersRef,
   } = params;
 
-  const parseHistoryJson = <T,>(
+  const parseHistoryJson = <T>(
     raw: string | null | undefined,
     field: string,
     rowIdx: number,
@@ -73,7 +84,12 @@ export function useChatHistory(params: ChatHistoryParams) {
       content: r.content,
       refs: parseHistoryJson<TaskRef>(r.refsJson, "refsJson", i, sid ?? null),
       thinking: r.thinking ?? undefined,
-      tools: parseHistoryJson<ToolCall>(r.toolsJson, "toolsJson", i, sid ?? null),
+      tools: parseHistoryJson<ToolCall>(
+        r.toolsJson,
+        "toolsJson",
+        i,
+        sid ?? null,
+      ),
       turnStatus: parseTurnStatus(r.turnStatus),
       fileChanges: parseHistoryJson<FileChangeLite>(
         r.fileChangesJson,
@@ -83,31 +99,44 @@ export function useChatHistory(params: ChatHistoryParams) {
       ),
       traceId: r.traceId ?? undefined,
     }));
-  const loadFinalText = useCallback(async (sid: string, attempt = 0) => {
-    try {
-      const rows = await invoke<
-        {
-          msgId?: string | null;
-          role: string;
-          content: string;
-          refsJson?: string | null;
-          thinking?: string | null;
-          toolsJson?: string | null;
-          fileChangesJson?: string | null;
-          traceId?: number | null;
-        }[]
-      >("bot_history_load", { sessionId: sid });
-      const msgs = rowsToMsgs(rows ?? [], sid);
-      const last = msgs[msgs.length - 1];
-      if (last?.role === "user" && attempt < 6) {
-        window.setTimeout(() => void loadFinalText(sid, attempt + 1), 300);
-        return;
+  const loadFinalText = useCallback(
+    async (sid: string, attempt = 0, startedAt = Date.now()) => {
+      try {
+        const rows = await invoke<
+          {
+            msgId?: string | null;
+            role: string;
+            content: string;
+            refsJson?: string | null;
+            thinking?: string | null;
+            toolsJson?: string | null;
+            fileChangesJson?: string | null;
+            traceId?: number | null;
+          }[]
+        >("bot_history_load", { sessionId: sid });
+        const msgs = rowsToMsgs(rows ?? [], sid);
+        const last = msgs[msgs.length - 1];
+        if (
+          last?.role === "user" &&
+          Date.now() - startedAt < FINAL_TEXT_WAIT_MS
+        ) {
+          // 已切走：不必再等这个会话的终稿
+          if (sessionIdRef.current !== sid) return;
+          // 退避：头几拍快（终稿通常马上就落库），之后放慢
+          const delay = attempt < 3 ? 300 : 1000;
+          window.setTimeout(
+            () => void loadFinalText(sid, attempt + 1, startedAt),
+            delay,
+          );
+          return;
+        }
+        if (sessionIdRef.current === sid) setMessages(msgs);
+      } catch (e) {
+        handleCommandError(e, "bot_history_load", { silent: true });
       }
-      if (sessionIdRef.current === sid) setMessages(msgs);
-    } catch (e) {
-      handleCommandError(e, "bot_history_load", { silent: true });
-    }
-  }, []);
+    },
+    [],
+  );
   const resumeInflight = useCallback(
     async (sid: string) => {
       if (!enabled) return;
@@ -231,7 +260,11 @@ export function useChatHistory(params: ChatHistoryParams) {
           list = [s];
         }
         setSessions(list);
-        const cur = list[0]; // 按 updated_at 倒序，第一个即最近会话
+        // 落点：优先「上次停留的会话」（刷新后回到离开时的地方）；它已不在
+        // 列表里（删过 / 换设备）才回退「最近更新的会话」（list[0]）
+        const lastId = readLastSessionId();
+        const cur =
+          (lastId ? list.find((s) => s.id === lastId) : undefined) ?? list[0];
         setSessionId(cur.id);
         // 镜像同步落（同 openExecSession/switchSession/deleteSession）：
         // 流式事件过滤与过期守卫读的是 ref，不能等渲染后的 effect 补
@@ -253,6 +286,12 @@ export function useChatHistory(params: ChatHistoryParams) {
         const msgs = mergeInflight(rowsToMsgs(rows ?? [], cur.id), cur.id);
         if (rows?.length || msgs.length) {
           setMessages(msgs);
+        }
+        // 尾行是用户消息 = 这一轮的终稿还没落库（后端终稿落库恒在终态事件
+        // 之后，刷新完全可能读在落库之前）→ 继续等它，别把半截历史当最终
+        // 结果摆在那里（这一轮没等，旧实现直接显示「有问无答」）
+        if (msgs[msgs.length - 1]?.role === "user") {
+          void loadFinalText(cur.id);
         }
         // 历史到位后再回灌：回放出来的气泡要接在历史后面（顺序反了会被历史盖掉）
         void resumeInflight(cur.id);

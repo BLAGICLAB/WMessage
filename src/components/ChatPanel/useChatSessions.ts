@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Msg, Session, TaskRef } from "./types";
 import { EMPTY_DRAFT, readChatDrafts, writeChatDrafts, type ChatDraft } from "./chatDrafts";
+import { rememberLastSessionId } from "./lastSession";
 
 export function useChatSessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -41,6 +42,15 @@ export function useChatSessions() {
   useEffect(() => {
     writeChatDrafts(drafts);
   }, [drafts]);
+  // 会话落点持久化：刷新后回到上次停留的会话（而不是「最近更新的会话」——
+  // 另一条链路更新了别的会话时，落点会跳走，把用户丢进陌生上下文）。
+  // 写在这里 = 单一入口：所有 setSessionId 的路径（切换 / 新建 / 删除后
+  // 切换 / 落点 / 执行会话聚焦）都经过这个 state，effect 一次不漏。
+  useEffect(() => {
+    // null = 还没选定会话（挂载初值），不是「忘掉上次那一个」——
+    // 这个区分要紧：挂载时若无脑写 null，落点持久化会被自己抹掉
+    if (sessionId) rememberLastSessionId(sessionId);
+  }, [sessionId]);
   const sessionIdRef = useRef<string | null>(null);
   const streamHandlersRef = useRef<Record<string, (p: unknown) => void>>({});
   const messagesRef = useRef<Msg[]>([]);
