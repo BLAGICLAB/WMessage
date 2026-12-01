@@ -12,6 +12,29 @@
 
 ## §一 当前批次专项（最近一轮新产生、尚未消化的）
 
+### Mimosa 全项目深扫（2026-12-01，首个完整结论）
+
+此前所有实机/冒烟轮的 pre-commit 钩子均报 `scanner_enobufs`（从未有完整扫描
+结论）。本轮用户明确要求全项目审计，跑通并出正式结论：
+
+- **scanId**：`scan-2026-12-01T01-01-56.531Z-972aa99c7ca7`；深度 deep；
+  **封印** `sha256:10818f000092de26da301960aaf2a381c7ad9a31f184ae34a7bb8dcb497c4c11`；
+  依赖面 1155 包（离线 advisory 匹配 0）。扫描目录
+  `~/.mimosa/security-scans/project-35c8c4f5947b2bbdf573b390/scan-…-972aa99c7ca7`。
+- **24 条发现 = 三条已知误报族，零真问题**（逐条人工分诊）：
+  1. **4×「代码注入」（high）** —— `playwright-mcp/browsers{,-win}/` 下的
+     Chromium 二进制：**vendored 运行时资产不是源码**，静态扫描二进制属误报；
+  2. **3×「硬编码凭据」（high）** —— `bot/config/io.rs:1030/1059/1084`：
+     测试夹具假 key `sk-on-disk`（验证「写盘必抹明文」不变式的反例 fixture，
+     同 11-08 已录的「test-key 判硬编码凭据」误报族）；
+  3. **17×「path-traversal / 跨文件污点」（high 8 + medium 9）** —— 
+     `py/env.rs:185`、`py/runtime.rs:220`（写入 `py_runs_root()/uuid` 固定名
+     文件——uuid 为 app 生成，**无用户路径成分**，且 py 沙箱另有资源闸）+
+     6 处测试夹具的 tempdir 写入。
+- **处置**：零修复项。三条族都属扫描器已知误报形态；若 Mimosa 支持 ignore
+  配置，建议把 `playwright-mcp/`（vendored 资产）与 `src-tauri/src/**/tests*.rs`
+  加入排除面（登记为待办，非阻断）。
+
 无——2026-11-21 四盲区审计的修复 10 笔已全部落地（见 §三），登记项全部并入 §二。
 
 ## §二 未完成挂账（逐条验证过现状，按处置方式分组）
