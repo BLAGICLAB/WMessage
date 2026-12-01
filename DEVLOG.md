@@ -6,6 +6,38 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-01（周一）v0.5.0 出包记录：Windows 安装版（tag 前移 + 更新签名）
+
+**tag 前移**：v0.5.0 tag 原指 11-28 冻结点（2b56a5fe），冻结后 17 提交（6 笔
+真修复：boot 白屏 P0 / 钥匙串主线程三面 / MCP 机密读写离主线程 / 截断原因
+可读 / 粘行快速失败 / 刷新面五缺陷）从未作为 Release 发布——删 tag 重打至
+d41bad0f（Mimosa 全项目深扫结论提交）并 force-push。无用户消费过旧 tag。
+
+**产物**（构建机 macOS，commit d41bad0f）：
+- `wmessage_0.5.0_x64-setup.exe` 91,593,189 B，SHA256
+  `8b10429e84edadd20d4867c4212f304cfa1814bdce69ae5bbbb53b1d74fc644d`
+  （GitHub 资产摘要逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json` 941 B（updater 清单，version 0.5.0 → 固定资产 URL）
+- Release v0.5.0 已建并标 Latest（v0.4.0 用户自动更新可达）
+
+**签名坑两连**（密钥形态是 rsign 加密 + 文档姿势是「内容直传」）：
+- 构建时只传路径（`TAURI_SIGNING_PRIVATE_KEY=~/.tauri/…`）→ 解码失败回退
+  交互提示 → 无 TTY 即「Device not configured」——**必须 `$(cat …)` 传内容**；
+- signer 子命令 `-k <路径>` 同样会把路径当密钥内容（Invalid symbol 46）。
+正确姿势（UPDATE-CHECK-DESIGN 早已写明，本次照做即成）：
+`TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/wmessage-updater.key)"` +
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""`。11-19 的「空口令」注记易误读为
+「不用设口令变量」——**口令变量恒要设（空串）**。
+
+**流程全脚本化**：stage-windows-bundle.sh（dotnet 侧车 + NuGet onnx + Windows
+目标类型检查 fail-closed）→ build（--target x86_64-pc-windows-gnu --bundles
+nsis）→ make-update-manifest.sh 0.5.0 → gh release create。出包门禁同批绿
+（nextest 2499 + vitest 1291 + pytest 58）；Mimosa 全项目深扫 24 条全误报
+（封印在台账 §一）。
+
+**发布待做（B5/C-10）**：Windows 实机装机冒烟（B5，一直未做）；装完官方版
+后钥匙串条目由官方二进制重录（C-10，烟测期已把烟测条目清空）。
+
 ## 2026-11-19（周四）v0.4.0 出包记录：Windows 安装版（带更新签名）
 
 **产物三件**（构建机 macOS，基线 commit 6e6a2034）：
