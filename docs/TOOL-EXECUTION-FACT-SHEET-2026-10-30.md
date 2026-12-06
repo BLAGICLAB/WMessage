@@ -40,11 +40,19 @@
 | 0 | `tool.call` 记账 | `dispatch.rs:565` | — | — | `tool.call` |
 | 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:569` `run_pre_tool_layer` | 外部注册的钩子只读拦截 | **钩子返 Err / panic → fail-open 放行**（只记审计）；只有 `Interrupt` 才拒 | `pre_tool.hook_failed` / `pre_tool.hook_interrupt` |
 | 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
+| 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 分组挂载时休眠工具（桌面系统 / 受管服务 / 程序）未激活即拒；开关关 / 已激活 / 非休眠工具直通，`use_skill` 豁免 | 硬拒（`denied` 构造在 `bot/registry/groups.rs:238`，dispatch 侧只 `return denied`；文案带 `activate_tools` 自愈指引） | `pre_execute.deny` + `tool.return`（reason=`deferred_group`） |
 | 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
 | 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
 | 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
 | 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 参数合法 | 硬拒 | — |
 | 4 | **工具本体的闸** | 各工具自己 | 路径 / 目的地 / 开关 / 确认弹窗 | 拒 | 各工具自记 |
+
+**级数与早退的口径**（SOP 与 AGENTS.md 按同一套数）：dispatch 闸序 **8 级**——上表序 0 ~ 3，
+含 0 `tool.call` 记账与 0.57 休眠组兜底闸。**工具本体闸在 dispatch 之后、各工具自己实现，
+不计入这 8 级**（末行只为交代全链形状）。早退 **9 条** = `dispatch.rs` 生产段 8 个
+`ToolResult::denied(` 构造处（363 / 401 / 429 / 473 / 597 / 647 / 682 / 746）+ 跨文件 1 处
+（0.57 的 `bot/registry/groups.rs:238`）；`dispatch/pre_tool_hook_tests.rs` 的计数断言锁的
+是前者那个 8。
 
 **两条必须记住的结构事实：**
 
@@ -222,8 +230,9 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 
 - 工具清单以 `bot::registry::TOOLS_TABLE` 为准（69 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
   共用一行闸与边界。
-- 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退点数 8 由
-  `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住。
+- 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退**构造处 8**（dispatch 生产段
+  `ToolResult::denied(`）由 `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住，早退**路径
+  9 条**——多出的 1 条是 0.57 在 `bot/registry/groups.rs:238` 跨文件构造。
 - **已对齐（2026-10-31）**：MCP http 端点 host 与 provider base_url 已并入目的地闸的
   统一判定源（`bot_web/destination.rs::user_configured_hosts`）——用户配的出口天然属
   信任域，不再另立第二套账。

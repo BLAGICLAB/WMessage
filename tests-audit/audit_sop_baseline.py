@@ -22,6 +22,10 @@
 3. **事件名对拍**
    - SOP 正文里引用成 `code` 的审计事件名必须在源码里真存在
    （与 `audit_doc_claims.py` 同思路，但那份管的是实机卡片）
+4. **§3.1 模块地图行数对拍**
+   - 行数列写数字的行，数字必须等于该行路径列**第一个**反引号路径那个文件的
+     实际行数（多文件行只算主文件；写 `—` 的行不参与）
+   - 数字过期 = 审计者按旧规模估工作量与优先级，地图与代码分家
 
 **为什么值比对用「表达式」而不是「数值」**：constants.rs 里写 `128 * 1024`
 而 SOP 表里写 `128 * 1024` 是同一份约定；写成 `131072` 也是同一个数。
@@ -63,6 +67,8 @@ COUNTS_END = "<!-- sop-counts:end -->"
 SOP_CONST_ROW = re.compile(r"^\|\s*`([A-Z_][A-Z0-9_]*)`\s*\|\s*`([^`]+)`\s*\|", re.M)
 # SOP 计数块：`键 = 数字`
 SOP_COUNT_ROW = re.compile(r"^([^\n=]+?)\s*=\s*(\d+)\s*$", re.M)
+# SOP §3.1 模块地图表头：`| 关注面 | 真实路径 | 行数 | 看什么 |`
+SOP_MODMAP_HEADER = re.compile(r"^\|\s*关注面\s*\|\s*真实路径\s*\|\s*行数\s*\|")
 
 # constants.rs：pub const NAME: TYPE = EXPR;
 CONST_DECL = re.compile(
@@ -271,4 +277,71 @@ def test_sop_event_names_exist_in_source():
             "SOP 引用的审计事件名在源码里不存在：\n"
             + "\n".join(missing)
             + "\n（要么代码改了名——改 SOP；要么 SOP 写了从未存在的事件——核对来源）"
+        )
+
+
+def module_map_rows() -> list[tuple[str, str, str]]:
+    """SOP §3.1 模块地图的 (关注面, 路径单元格, 行数单元格)。
+
+    靠表头定位而不是靠「### 3.1」标题：标题改名不该让这道对拍落空。
+    """
+    lines = sop_text().splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if SOP_MODMAP_HEADER.match(line)), None
+    )
+    if start is None:
+        pytest.fail(
+            "SOP 里找不到 §3.1 模块地图的表头（`| 关注面 | 真实路径 | 行数 | …`）——"
+            "表头改了名或整张表被删，行数对拍就落空了"
+        )
+    rows: list[tuple[str, str, str]] = []
+    for line in lines[start + 2 :]:  # 跳过表头与分隔行
+        if not line.startswith("|"):
+            break
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3:
+            rows.append((cells[0], cells[1], cells[2]))
+    return rows
+
+
+def test_sop_module_map_line_counts_match_files():
+    """§3.1 的行数列必须等于实际文件行数。
+
+    口径：行数 = 该行路径列**第一个**反引号路径那个文件的行数——多文件行
+    （`bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs`）只算主文件，子文件另算会
+    让这张表失去「一眼看出规模」的意义。写 `—` 的行不参与对拍。
+    """
+    bad: list[str] = []
+    checked = 0
+    for face, path_cell, count_cell in module_map_rows():
+        if not count_cell.isdigit():
+            continue
+        spans = re.findall(r"`([^`]+)`", path_cell)
+        if not spans:
+            bad.append(f"  {face}：行数写了 {count_cell}，路径列却没有反引号路径")
+            continue
+        first = spans[0]
+        if "{" in first:
+            bad.append(
+                f"  {face}：行数写了 {count_cell}，但第一个路径 `{first}` 是花括号多文件——"
+                "多文件行请填 `—` 或拆成多行，别让门禁猜口径"
+            )
+            continue
+        path = ROOT / first
+        if not path.is_file():
+            bad.append(f"  {face}：`{first}` 不存在（文档漂移），行数 {count_cell} 无从对拍")
+            continue
+        actual = len(path.read_text().splitlines())
+        if actual != int(count_cell):
+            bad.append(f"  {face}：`{first}` SOP 写 {count_cell} 行，实际 {actual} 行")
+        checked += 1
+    assert checked >= 20, (
+        f"§3.1 只对拍到 {checked} 行行数——表结构或路径列写法变了，"
+        "这道对拍会悄悄退化成什么都不查"
+    )
+    if bad:
+        pytest.fail(
+            "SOP §3.1 模块地图的行数列与实际文件不一致：\n"
+            + "\n".join(bad)
+            + "\n（改文件后行数会变：同步 SOP 的行数列，或把该行改成 `—`）"
         )
