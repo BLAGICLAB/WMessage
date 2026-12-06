@@ -37,13 +37,13 @@
 
 | 序 | 闸 | 位置 | 判定 | 失败方向 | 审计事件 |
 |---|---|---|---|---|---|
-| 0 | `tool.call` 记账 | `dispatch.rs:538` | — | — | `tool.call` |
-| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:542` `run_pre_tool_layer` | 外部注册的钩子只读拦截 | **钩子返 Err / panic → fail-open 放行**（只记审计）；只有 `Interrupt` 才拒 | `pre_tool.hook_failed` / `pre_tool.hook_interrupt` |
-| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:570` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
-| 0.6 | per-tool 规则表 | `dispatch.rs:580` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
-| 2 | Skill 步骤钩子 | `dispatch.rs:587` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
-| 1.6 | 子 agent 会话白名单 | `dispatch.rs:636` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
-| 3 | 入参 JSON 闸 | `dispatch.rs:681` | 参数合法 | 硬拒 | — |
+| 0 | `tool.call` 记账 | `dispatch.rs:565` | — | — | `tool.call` |
+| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:569` `run_pre_tool_layer` | 外部注册的钩子只读拦截 | **钩子返 Err / panic → fail-open 放行**（只记审计）；只有 `Interrupt` 才拒 | `pre_tool.hook_failed` / `pre_tool.hook_interrupt` |
+| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
+| 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
+| 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
+| 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
+| 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 参数合法 | 硬拒 | — |
 | 4 | **工具本体的闸** | 各工具自己 | 路径 / 目的地 / 开关 / 确认弹窗 | 拒 | 各工具自记 |
 
 **两条必须记住的结构事实：**

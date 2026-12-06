@@ -165,33 +165,33 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 
 | 关注面 | 真实路径 | 行数 | 看什么 |
 |---|---|---|---|
-| 风控常量 | `src-tauri/src/bot/constants.rs` | 264 | 单一真相源；所有限额 |
-| 参数注册表 | `src-tauri/src/bot/params.rs` | 181 | 已缩表到三行；**不再**是风控来源 |
-| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 984 | 9 级闸序、9 条早退路径（8 个构造处）、审计事件 |
+| 风控常量 | `src-tauri/src/bot/constants.rs` | 328 | 单一真相源；所有限额 |
+| 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
+| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1103 | 9 级闸序、9 条早退路径（8 个构造处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
-| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1226+ | 69 个工具（含 activate_tools）、profile 白名单、claims_patterns |
+| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1312 | 69 个工具（含 activate_tools）、profile 白名单、claims_patterns |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
-| Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1058 | L4/L5/L6；层序不可配；L4 只读 |
-| per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1021 | `effective_tools` 交集收窄；配置档落盘 |
+| Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1071 | L4/L5/L6；层序不可配；L4 只读 |
+| per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1051 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1159 | 轮次推进、工具循环 |
-| 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 707 | 自检、证据收集、判决 |
-| 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 95 | `number_sourced` 数值溯源 |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1312 | 轮次推进、工具循环 |
+| 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 725 | 自检、证据收集、判决 |
+| 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |
-| 回灌漏斗 | `src-tauri/src/bot_model_loop/output.rs` | 170 | per-tool 预算 × 全局 cap 取小；转存指针 |
-| 上下文装配 | `src-tauri/src/bot_model_loop/context.rs` | 255 | 超限判定、历史裁剪、轮内工具结果滑动窗（压缩阶梯接线在 `bot_model_loop/request.rs`） |
-| 历史压缩 | `src-tauri/src/bot/compaction.rs` | 486 | 软压 70% / 硬压 85% 两档 |
+| 回灌漏斗 | `src-tauri/src/bot_model_loop/output.rs` | 236 | per-tool 预算 × 全局 cap 取小；转存指针 |
+| 上下文装配 | `src-tauri/src/bot_model_loop/context.rs` | 260 | 超限判定、历史裁剪、轮内工具结果滑动窗（压缩阶梯接线在 `bot_model_loop/request.rs`） |
+| 历史压缩 | `src-tauri/src/bot/compaction.rs` | 490 | 软压 70% / 硬压 85% 两档 |
 | 溢出转存 | `src-tauri/src/overflow.rs` | — | 转存、指针文案、保留期清扫 |
-| 子 agent 派发 | `src-tauri/src/bot/subagent_spawn.rs` | 425 | profile 解析顺序、并发闸、去重 |
-| 子 agent 执行 | `src-tauri/src/bot/subagent_runner.rs` | 1026 | 停滞看门狗、工具 in-flight 标记 |
+| 子 agent 派发 | `src-tauri/src/bot/subagent_spawn.rs` | 453 | profile 解析顺序、并发闸、去重 |
+| 子 agent 执行 | `src-tauri/src/bot/subagent_runner.rs` | 1337 | 停滞看门狗、工具 in-flight 标记 |
 | 子 agent 摘要 | `src-tauri/src/bot/subagent_digest.rs` | — | 交接摘要渲染 |
-| 子 agent 修复 | `src-tauri/src/bot/subagent_repair.rs` | 449 | 失败重试路径 |
-| 子 agent 工具面 | `src-tauri/src/bot/subagent_tools.rs` | 424 | 递归禁用、工具白名单、stage 自动挂载配置档 |
+| 子 agent 修复 | `src-tauri/src/bot/subagent_repair.rs` | 1011 | 失败重试路径 |
+| 子 agent 工具面 | `src-tauri/src/bot/subagent_tools.rs` | 619 | 递归禁用、工具白名单、stage 自动挂载配置档 |
 | 工具级闸 | `src-tauri/src/tool_guard.rs` | — | 任务卡执行流、子 agent 会话上下文 |
-| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 528 | 路径闸、读写上限、变更凭证 |
+| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 551 | 路径闸、读写上限、变更凭证 |
 | 联网工具 | `src-tauri/src/bot_web/{destination,http,fetch,search}.rs` | — | 公网闸、目的地闸、SSRF 防护 |
-| Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1485 | rlimit、探测、进程组连坐杀 |
-| Python 出网闸 | `src-tauri/src/py/seatbelt.rs` | 175 | macOS `deny network*`、自证探测、fail-closed |
+| Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1107 | rlimit、探测、进程组连坐杀 |
+| Python 出网闸 | `src-tauri/src/py/seatbelt.rs` | 271 | macOS `deny network*`、自证探测、fail-closed |
 | Python 并发闸 | `src-tauri/src/py/gate.rs` | 121 | 有界并发信号量（许可 2）+ EXITING 复查 |
 | AST 探查 | `src-tauri/src/py/ast.rs` | 954 | **仅 Python**；只解析不执行 |
 | 提示词 | `src-tauri/src/prompts/{system,subagent,execute,planner,selfcheck}.rs` | — | 三处覆盖硬要求（见 §5.1 F 组） |
@@ -301,16 +301,19 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 
 | 序 | 闸 | 位置 | 失败方向 |
 |---|---|---|---|
-| 0 | `tool.call` 记账 | `dispatch.rs:538` | — |
-| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:542` `run_pre_tool_layer` | 钩子返 Err/panic → **fail-open 放行**；只有 `Interrupt` 才拒 |
-| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:570` | 硬拒 |
-| 0.57 | 休眠组兜底闸 | `dispatch.rs:586` `groups::deferred_gate` | 硬拒（构造在 `bot/registry/groups.rs`，dispatch 侧只 `return denied`） |
-| 0.6 | per-tool 规则表 | `dispatch.rs:580` `tool_rule_gate` | `deny` 硬拒；`ask` 弹确认，被拒则拒 |
-| 2 | Skill 步骤钩子 | `dispatch.rs:587` `skill_on_step` | 熔断 = **Denied**（不是 Warn） |
-| 1.6 | 子 agent 会话白名单 | `dispatch.rs:636` | 硬拒 |
-| 3 | 入参 JSON 闸 | `dispatch.rs:681` `invalid_args_message` | 硬拒 |
+| 0 | `tool.call` 记账 | `dispatch.rs:565` | — |
+| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:569` `run_pre_tool_layer` | 钩子返 Err/panic → **fail-open 放行**；只有 `Interrupt` 才拒 |
+| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 硬拒 |
+| 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 硬拒（构造在 `bot/registry/groups.rs`，dispatch 侧只 `return denied`） |
+| 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` | `deny` 硬拒；`ask` 弹确认，被拒则拒 |
+| 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 熔断 = **Denied**（不是 Warn） |
+| 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 硬拒 |
+| 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 硬拒 |
 
-- [ ] 上表 9 级闸在**当前代码**里顺序是否一致？有没有某级被挪位或被跳过？
+「序」列是历史编号（1.6 是后插入的，所以排在 2 之后），**行序才是执行序**；工具本体闸
+（路径 / 目的地 / 开关 / 确认弹窗）在各工具自己实现，不在本表。
+
+- [ ] 上表 8 级闸在**当前代码**里顺序是否一致？有没有某级被挪位或被跳过？
 - [ ] **早退点恰好 8 处**——注意口径：`dispatch.rs` 生产段
       `ToolResult::denied(` 出现 8 次 = **8 个构造处**，而**早退路径是 9 条**
       （0.57 那条的 `denied` 在 `bot/registry/groups.rs` 构造，dispatch 只

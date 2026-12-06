@@ -37,6 +37,10 @@ scripts/install-hooks.sh   # 首次 clone 后跑一次（幂等）：git 指向�
 
 - **machete 的正确用法是位置参数** `cargo machete src-tauri`（不支持 `--manifest-path`，
   这个坑是 fail 路径注入验证时抓到的）。
+- 上面两个数是**源码扫描口径**（测试属性 / `it(`·`test(` 调用行），不是运行口径；精确
+  例数以命令输出为准（`docs/realmachine-smoke-test-2026-11-28.md:56-57` 记的 v0.5.0
+  冻结点是 nextest 2692 passed / lib 2476 + vitest 1280，两者口径不同别互相对拍）。
+  每次提交都会漂，别当门禁基线。
 - knip 在 devDependencies（`^6.35.1`），门禁走本地安装：`npx --no-install knip --no-progress`。
 - 工单号防线对 `.rs/.ts/.tsx` **新增行**三源扫描——staged（无 staged 时看 unstaged）+ untracked 新文件全文；存量历史注释不会误炸。
 
@@ -49,8 +53,8 @@ bash scripts/test-all.sh   # pre-push 自动跑：nextest 全量 + vitest + 一�
 分项：
 
 ```bash
-cd src-tauri && cargo test --lib          # Rust lib 单测（当前 2476 例）
-npm test                                  # 前端 vitest（当前 1268 例，125 文件）
+cd src-tauri && cargo test --lib          # Rust lib 单测（测试属性 2519 个：2402 #[test] + 117 #[tokio::test]）
+npm test                                  # 前端 vitest（128 文件 / 1288 个 it(/test( 调用行）
 cargo test --test llm_integration         # 集成：mock LLM 全链路
 cargo test --test task_chat_exec          # 集成：任务卡执行聊天化
 cargo test --test skill_e2e               # 集成：Skill DSL 端到端
@@ -85,7 +89,9 @@ bash scripts/run-eval.sh --memory # 末尾追加记忆黄金集 recall@1/@5（�
 1. **测试全量**：`cargo nextest`（或 `cargo test`）跑一遍——平台相关用例按既有
    `#[cfg]` / skip 语义跳过是预期，**不许出现红的**（Windows 上没判 ≠ 没事，
    见 procs 的 Unsupported 口径）。
-2. **冒烟子集**：realmachine 方案的 Windows 专章（当前 W04–W06）逐卡跑；上一版
+2. **冒烟子集**：realmachine 方案的 Windows 专章逐卡跑——**最新一批是 W30–W32**
+   （`docs/realmachine-smoke-test-2026-11-28.md`；W04–W06 是 2026-10 最早那批，中间
+   各轮另有 W10–W12 / W13–W15 / W16–W18 / W19–W21 / W22–W24 / W25–W29）；上一版
    修过 Windows 专属行为的，先跑复验手册点名的卡再跑其余。
 3. 不设 CI：单人项目无自托管 Windows runner，不为验证口径上云；口径本身只约束
    「出包前」，不出包不触发。
@@ -94,7 +100,8 @@ bash scripts/run-eval.sh --memory # 末尾追加记忆黄金集 recall@1/@5（�
 ## 一致性对拍（tests-audit/，已在 test-all.sh 门禁内）
 
 源码文本断言式检查（不跑业务代码，读源码断言结构/协议），`scripts/test-all.sh` 第 3 步会跑，
-pre-push 自动触发。前七个是 pytest 用例，末一个是独立守卫脚本，两种形态分开跑：
+pre-push 自动触发。门禁里点名的**九个**是 pytest 用例，末一个 `audit_no_eval.py` 是独立守卫
+脚本，两种形态分开跑：
 
 ```bash
 python3 -m pytest tests-audit/audit_error_codes.py tests-audit/audit_module_map.py \
@@ -110,6 +117,10 @@ python3 tests-audit/audit_no_eval.py                     # 独立守卫脚本：
   任何用例，退出码 5 `no tests ran`——逐个点名文件才会真的跑。
 - 独立守卫脚本不能交给 pytest 跑：它一 tests 没收集到就是退出码 5，脚本体压根没执行，
   却会被同批其他用例的通过掩盖成绿。
+- **`tests-audit/audit_config_write_migration.py` 不在门禁里**：`scripts/test-all.sh` 没点名
+  它，要单独跑 `python3 -m pytest tests-audit/audit_config_write_migration.py -q`。它守的是
+  MCP 机密明文 → keyring 迁移的不变式——本节标题说的「已在门禁内」对它不成立。新增对拍
+  脚本时记得接进 `test-all.sh`，别只落文件。
 
 对拍内容：
 
@@ -146,8 +157,9 @@ python3 tests-audit/audit_no_eval.py                     # 独立守卫脚本：
   深层路径，跨族引用必须走 `crate::bot::` 门面；族内互引豁免——豁免的边界是
   「文件在族内」不是「路径在族内」）。同一条目只留一条合法路径，新代码不必猜
   该走哪条；缺门面 re-export 时先补门面，不许回退到深层路径
-- `audit_file_size.py`：源码文件行数门禁（扫描 `src-tauri/{src,tests,examples}/**/*.rs`，
-  `vendor/` 不在内）。**新文件 ≤ 1500 行**；**存量超限文件的 `WHITELIST` 已清空
+- `audit_file_size.py`：源码文件行数门禁，**前后端统一口径**——扫 `src-tauri/{src,tests,examples}/**/*.rs`
+  （`vendor/` 不在内）与仓库根 `src/` 的 `.ts` / `.tsx`（含测试文件）。**新文件 ≤ 1500 行**；
+  **存量超限文件的 `WHITELIST` 已清空
   （2026-10-25 拆分计划 18 条全部销掉）——现在任何文件超 1500 行都当场 fail**。
   机制仍在：真出现存量超限文件时登记一条，带登记时的行数上限，只许变小不许变大——
   变小了更新清单里的行数（棘轮收紧），拆到 1500 以内就把整条销掉。
