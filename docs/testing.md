@@ -38,7 +38,7 @@ scripts/install-hooks.sh   # 首次 clone 后跑一次（幂等）：git 指向�
 - **machete 的正确用法是位置参数** `cargo machete src-tauri`（不支持 `--manifest-path`，
   这个坑是 fail 路径注入验证时抓到的）。
 - 上面两个数是**源码扫描口径**（测试属性 / `it(`·`test(` 调用行），不是运行口径；精确
-  例数以命令输出为准（`docs/realmachine-smoke-test-2026-11-28.md:56-57` 记的 v0.5.0
+  例数以命令输出为准（`docs/realmachine-smoke-test-2026-11-28.md:63-64` 记的 v0.5.0
   冻结点是 nextest 2692 passed / lib 2476 + vitest 1280，两者口径不同别互相对拍）。
   每次提交都会漂，别当门禁基线。
 - knip 在 devDependencies（`^6.35.1`），门禁走本地安装：`npx --no-install knip --no-progress`。
