@@ -54,7 +54,7 @@ bash scripts/test-all.sh   # pre-push 自动跑：nextest 全量 + vitest + 一�
 
 ```bash
 cd src-tauri && cargo test --lib          # Rust lib 单测（测试属性 2519 个：2402 #[test] + 117 #[tokio::test]）
-npm test                                  # 前端 vitest（128 文件 / 1288 个 it(/test( 调用行）
+npm test                                  # 前端 vitest（128 文件 / 1303 个 it(/test( 调用行）
 cargo test --test llm_integration         # 集成：mock LLM 全链路
 cargo test --test task_chat_exec          # 集成：任务卡执行聊天化
 cargo test --test skill_e2e               # 集成：Skill DSL 端到端

@@ -290,7 +290,7 @@ async fn run_case(case: &EvalCase, http: &LlmHttp, system: &str, usage: &UsageCo
     CaseOut { text, calls }
 }
 
-// ───────────────────────── 12 个用例 ─────────────────────────
+// ───────────────────────── 13 个用例 ─────────────────────────
 
 fn ok(text: &str) -> ToolResult {
     ToolResult::ok(text, Vec::new())
