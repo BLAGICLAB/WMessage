@@ -385,8 +385,9 @@ impl PreToolHook for BuiltinObserver {
 /// L5 内置观察钩子：只计数 + 一行日志，**不改写**。
 ///
 /// 它存在的意义与 L4 那个一样：让 seam 在生产日志里可观察（日志里出现
-/// `post_tool hook hit` 即接线生效）。v1 不装任何清洗/脱敏逻辑——那属于
-/// 用户配置的钩子（onion yaml），编造默认行为等于替用户做了没授权的决定。
+/// `post_tool hook hit` 即接线生效）。这里不装任何清洗/脱敏逻辑：本仓没有用户
+/// 钩子的注册入口（`register_post_tool` 的调用点全在本文件内），onion 配置档的
+/// `hooks` 字段只能按层关停、装不上钩子——编造默认改写等于替用户做了没授权的决定。
 struct BuiltinPostToolObserver;
 
 static POST_TOOL_CALLS: AtomicU64 = AtomicU64::new(0);

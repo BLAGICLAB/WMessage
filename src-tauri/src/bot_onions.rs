@@ -100,8 +100,12 @@ pub const DESIGN_HOOK_LAYERS: &[&str] = &["pre_ingest", "pre_tool", "post_tool",
 /// `pre_ingest: ""` 关不掉它——只记 `layer_not_wired` 审计。
 ///
 /// 为什么不进注册表：注册表层的意义是「用户配置能关、能扩展」，而 L0 作用于
-/// 主会话输入，per-onion 配置目前只绑得到子 agent（主会话无绑定入口），
-/// 加进去也只是多一个谁也关不掉的层。等主会话也能绑配置时再谈（见 §十）。
+/// 主会话输入，per-onion 配置目前只绑得到子 agent（`bot_session_set_onion` 的
+/// 生产调用点只有子 agent 建会话那一处，主会话无绑定入口），加进去也只是多一个
+/// 谁也关不掉的层。等主会话也能绑配置时再谈（见 §十）。
+/// `tools_json_for` 里 `(None, Some(p))` 那条兜底分支与此不矛盾：它覆盖的是
+/// 「会话绑了配置档、但 `subagent_ctx` 内存表里还没登记」的状态（重启后 /
+/// 续跑装载前），不是主会话绑配置。
 pub const NOT_YET_WIRED_LAYERS: &[&str] = &["pre_ingest"];
 
 /// 配置校验：工具名必须能在 `TOOLS_TABLE` 查到、profile 名要认识、层名要在白名单里。
