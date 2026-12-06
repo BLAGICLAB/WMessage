@@ -308,8 +308,26 @@ export function TaskDetailPanel({
   return (
     <aside
       aria-label="任务详情"
-      className="glass h-full w-full overflow-y-auto px-4 pt-6 pb-4"
+      className="glass h-full w-full overflow-y-auto px-4 pt-4 pb-4"
     >
+      {/* 顶行：保存拨杆 + 关闭键单独占一行（缩小版），不与标题抢宽度——
+          标题行因此拿得到整行宽度，长标题少换行。文案直接写在关闭键上，
+          模式一眼可见，不靠 tooltip 解释 */}
+      <div className="mb-1.5 flex items-center justify-end gap-1">
+        <Toggle
+          checked={saveOnClose}
+          onChange={setSaveOnClose}
+          size="xs"
+          ariaLabel="关闭时保存改动"
+        />
+        <button
+          type="button"
+          onClick={handleClose}
+          className="nm-btn shrink-0 whitespace-nowrap px-1 py-0 text-[10px] leading-4 text-[var(--t3)]"
+        >
+          {saveOnClose ? "保存关闭" : "不保存关闭"}
+        </button>
+      </div>
       <div className="flex items-start gap-2">
         <ActorAvatar bot={!!task.botAssigned} />
         <textarea
@@ -341,23 +359,6 @@ export function TaskDetailPanel({
           }}
           aria-label="任务标题"
         />
-        {/* 关闭键 + 左侧的保存拨杆：拨杆开 = 保存关闭，关 = 不保存关闭。
-            文案直接写在关闭键上，模式一眼可见，不靠 tooltip 解释 */}
-        <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
-          <Toggle
-            checked={saveOnClose}
-            onChange={setSaveOnClose}
-            size="sm"
-            ariaLabel="关闭时保存改动"
-          />
-          <button
-            type="button"
-            onClick={handleClose}
-            className="nm-btn shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[11px] text-[var(--t3)]"
-          >
-            {saveOnClose ? "保存关闭" : "不保存关闭"}
-          </button>
-        </div>
       </div>
       <p className="mt-1 pl-8 text-[10px] text-[var(--t5)]">
         {/* 完成态按完成列判（isTaskCompleted 单源）；completedAt 只管时间文案 */}

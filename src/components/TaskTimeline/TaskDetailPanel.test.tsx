@@ -402,6 +402,22 @@ describe("TaskDetailPanel", () => {
 
 // 关闭拨杆：开 = 保存关闭，关 = 不保存关闭；每次打开都是「开」，不记上次状态
 describe("TaskDetailPanel 关闭拨杆", () => {
+  it("拨杆与关闭键缩小并上移到标题上方一行：标题行独占宽度", () => {
+    setup();
+    const title = screen.getByLabelText("任务标题");
+    const toggle = screen.getByRole("switch");
+    const closeBtn = screen.getByText("保存关闭");
+    // 控件行排在标题之前（DOM 序），且不在标题那一行的容器里
+    expect(
+      title.compareDocumentPosition(closeBtn) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+    expect(title.parentElement).not.toContain(closeBtn);
+    expect(title.parentElement).not.toContain(toggle);
+    // 缩小版拨杆（xs 档）
+    expect(toggle.className).toContain("w-7 h-4");
+  });
+
   it("默认拨杆是开的：关闭键读「保存关闭」", () => {
     setup();
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "true");

@@ -42,4 +42,11 @@ describe("Toggle", () => {
     render(<Toggle checked={false} onChange={() => {}} size="sm" />);
     expect(screen.getByRole("switch").className).toContain("w-9 h-5");
   });
+
+  it("size=xs 切换尺寸：轨道与滑块同步缩小", () => {
+    render(<Toggle checked onChange={() => {}} size="xs" />);
+    const btn = screen.getByRole("switch");
+    expect(btn.className).toContain("w-7 h-4");
+    expect(btn.firstElementChild?.className).toContain("h-3 w-3");
+  });
 });

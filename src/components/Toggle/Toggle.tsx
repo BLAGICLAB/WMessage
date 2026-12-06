@@ -14,9 +14,17 @@ type Props = {
   ariaLabel?: string;
   /** 悬停说明（原生 tooltip）：开关旁边不跟文字解释时，解释放这里 */
   title?: string;
-  /** 尺寸：sm=24px，md=28px（默认） */
-  size?: "sm" | "md";
+  /** 尺寸：xs=28×16，sm=36×20，md=44×24（默认） */
+  size?: "xs" | "sm" | "md";
 };
+
+/** 三档尺寸：轨道 / 滑块 / 开态位移。开态位移 = 轨道宽 − 滑块宽 − 2px 内边距，
+ *  改任一档的宽高都要同步算一次，否则滑块会顶出轨道。 */
+const SIZES = {
+  xs: { dims: "w-7 h-4", knob: "h-3 w-3", on: "translate-x-[14px]" },
+  sm: { dims: "w-9 h-5", knob: "h-4 w-4", on: "translate-x-[18px]" },
+  md: { dims: "w-11 h-6", knob: "h-5 w-5", on: "translate-x-[22px]" },
+} as const;
 
 export function Toggle({
   checked,
@@ -27,10 +35,7 @@ export function Toggle({
   size = "md",
 }: Props) {
   const id = useId();
-  // md: w-11 h-6 (44x24px)；sm: w-9 h-5 (36x20px)
-  const dims = size === "sm" ? "w-9 h-5" : "w-11 h-6";
-  const knobChecked =
-    size === "sm" ? "translate-x-[18px]" : "translate-x-[22px]";
+  const { dims, knob, on } = SIZES[size];
 
   return (
     <button
@@ -54,8 +59,8 @@ export function Toggle({
         aria-hidden
         className={[
           "inline-block transform rounded-full bg-white shadow transition-transform duration-[var(--dur-chip)] ease-[var(--ease-out)] active:scale-[0.97]",
-          size === "sm" ? "h-4 w-4" : "h-5 w-5",
-          checked ? knobChecked : "translate-x-0.5",
+          knob,
+          checked ? on : "translate-x-0.5",
         ].join(" ")}
       />
     </button>
