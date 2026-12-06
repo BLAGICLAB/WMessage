@@ -6,11 +6,13 @@ import { getArchiveAfterDays } from "../lib/archiveRule";
 import { isArchived } from "../lib/taskScope";
 import { TodoCard } from "./TodoCard";
 import { EmptyState } from "./EmptyState";
+import { FoldAllButton } from "./FoldAllButton";
 import { TagConsolidateModal } from "./TagConsolidateModal";
 
 /**
  * 归档页：搜索 → 标签计数（点击筛选，与搜索 AND 叠加）→ 三列卡片网格。
  * 归档任务按 order 从左列到右列依次排布，卡片默认折叠（展开后保持展开）。
+ * 搜索行右侧的「全部折叠/全部展开」只作用于当前筛选结果里的卡。
  * 标签行默认折叠（「标签不常看」——展开需要点 details）；
  * 「整理标签」按钮始终显示，单击开 TagConsolidateModal 弹窗。
  */
@@ -107,6 +109,14 @@ export function ArchivePage({
   const displayTask = (t: Task): Task =>
     t.collapsed !== undefined ? t : { ...t, collapsed: true };
 
+  // 全部折叠/展开只作用于当前可见（筛选后）的卡；已是目标态的卡不发补丁
+  const allCollapsed = filtered.every((t) => t.collapsed !== false);
+  const setAllCollapsed = (collapsed: boolean) => {
+    for (const t of filtered) {
+      if ((t.collapsed !== false) !== collapsed) onUpdate(t.id, { collapsed });
+    }
+  };
+
   return (
     <div>
       {/* 搜索 + 整理标签按钮（同一行） */}
@@ -121,6 +131,7 @@ export function ArchivePage({
             placeholder="搜索归档内容…"
             className="nm-inset flex-1 rounded-xl px-4 py-2.5 text-sm text-[var(--t2)] outline-none"
           />
+          <FoldAllButton allCollapsed={allCollapsed} onSet={setAllCollapsed} />
           <button
             type="button"
             onClick={() => setConsolidateOpen(true)}

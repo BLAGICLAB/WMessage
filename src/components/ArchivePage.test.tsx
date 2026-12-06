@@ -151,6 +151,45 @@ describe("ArchivePage 过滤", () => {
   });
 });
 
+// 全部折叠/展开：单个按钮按当前是否全折叠翻转，只给需要改的卡发补丁
+describe("ArchivePage 全部折叠/展开", () => {
+  it("有卡展开时按钮显示「全部折叠」，点击后只给展开态的卡发 collapsed:true", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    // a/b 默认折叠，e 显式展开
+    renderPage(tasks, { onUpdate });
+    const btn = screen.getByRole("button", { name: "全部折叠" });
+    await user.click(btn);
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith("e", { collapsed: true });
+  });
+
+  it("全折叠时按钮显示「全部展开」，点击后给每张卡发 collapsed:false", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    const allFolded: Task[] = [
+      archivedTask({ id: "a", title: "买牛奶", order: 0 }),
+      archivedTask({ id: "b", title: "Weekly Report", order: 1, collapsed: true }),
+    ];
+    renderPage(allFolded, { onUpdate });
+    await user.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(onUpdate).toHaveBeenCalledTimes(2);
+    expect(onUpdate).toHaveBeenCalledWith("a", { collapsed: false });
+    expect(onUpdate).toHaveBeenCalledWith("b", { collapsed: false });
+  });
+
+  it("只作用于当前筛选结果里的卡", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    renderPage(tasks, { onUpdate });
+    await user.click(screen.getByRole("button", { name: /# 生活/ }));
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    // 生活标签下 a（默认折叠）+ e（展开）→ 只有 e 需要改
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith("e", { collapsed: true });
+  });
+});
+
 // 时间泳道双击归档卡跳转过来：滚动定位 + 紫边框（归档区不盖章；定位态保留到下一次交互）
 describe("ArchivePage 跳转定位", () => {
   beforeEach(() => {

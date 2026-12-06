@@ -2,6 +2,7 @@ import { Trash2 } from "lucide-react";
 import type { Task } from "../types";
 import { TodoCard } from "./TodoCard";
 import { EmptyState } from "./EmptyState";
+import { FoldAllButton } from "./FoldAllButton";
 import { isTrashed } from "../lib/taskScope";
 
 export function TrashPage({
@@ -22,6 +23,14 @@ export function TrashPage({
     .filter(isTrashed)
     .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
 
+  // 回收站卡默认展开（collapsed 未设即展开）；已是目标态的卡不发补丁
+  const allCollapsed = trashed.every((t) => t.collapsed === true);
+  const setAllCollapsed = (collapsed: boolean) => {
+    for (const t of trashed) {
+      if ((t.collapsed === true) !== collapsed) onUpdate(t.id, { collapsed });
+    }
+  };
+
   return (
     <div>
       {trashed.length === 0 ? (
@@ -31,18 +40,23 @@ export function TrashPage({
           description="软删除的任务会进回收站，可恢复或彻底删除"
         />
       ) : (
-        <div className="mt-3 grid grid-cols-3 gap-4 items-start">
-          {trashed.map((t) => (
-            <TodoCard
-              key={t.id}
-              task={t}
-              onUpdate={onUpdate}
-              onDelete={onDelete}
-              onOpenSubtaskCard={onOpenSubtaskCard}
-              trashed
-            />
-          ))}
-        </div>
+        <>
+          <div className="flex items-center justify-end gap-2">
+            <FoldAllButton allCollapsed={allCollapsed} onSet={setAllCollapsed} />
+          </div>
+          <div className="mt-3 grid grid-cols-3 gap-4 items-start">
+            {trashed.map((t) => (
+              <TodoCard
+                key={t.id}
+                task={t}
+                onUpdate={onUpdate}
+                onDelete={onDelete}
+                onOpenSubtaskCard={onOpenSubtaskCard}
+                trashed
+              />
+            ))}
+          </div>
+        </>
       )}
     </div>
   );
