@@ -29,4 +29,18 @@ describe("FoldToggle 可达性与表单安全", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
     expect(onOuter).not.toHaveBeenCalled();
   });
+
+  it("折叠与展开两态都是悬停才显现（不强制可见）", () => {
+    const { rerender } = render(
+      <FoldToggle collapsed={false} onToggle={() => {}} />,
+    );
+    const expanded = screen.getByRole("button", { name: "收起" });
+    expect(expanded.className).toContain("opacity-0");
+    expect(expanded.className).toContain("group-hover:opacity-100");
+    rerender(<FoldToggle collapsed={true} onToggle={() => {}} />);
+    const collapsed = screen.getByRole("button", { name: "展开" });
+    expect(collapsed.className).toContain("opacity-0");
+    expect(collapsed.className).toContain("group-hover:opacity-100");
+    expect(collapsed.className).not.toMatch(/(^|\s)opacity-100(\s|$)/);
+  });
 });
