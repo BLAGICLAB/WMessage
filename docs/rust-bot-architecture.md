@@ -402,7 +402,7 @@ src-tauri/src/
 │   ├── bot/tools/tool_web_search_arg_tests.rs (45) 搜索 count 钳制单测
 │   ├── bot/tools/sync_syscall_off_runtime_tests.rs (98) 同步 syscall 不得裸跑的源码守卫
 │   ├── bot/tools/tool_due_format_tests.rs (35)      due 参数闸单测
-│   ├── bot/tools/edit_task_plan_tests.rs (234)   edit_task 排期（planStart/planEnd）读写纯函数单测
+│   ├── bot/tools/edit_task_plan_tests.rs (281)   edit_task 排期（planStart/planEnd）读写纯函数单测
 │   ├── bot/tools/phase4_facts_tests.rs (24)         时间/事实类单测
 │   ├── bot/tools/trace_tests.rs (251)             凭证召回工具单测（查回一致/查不到/只读无副作用）
 │   ├── bot/tools/tool_run_python_tests.rs (55)   run_python 代码来源 / 退出码判定纯函数单测

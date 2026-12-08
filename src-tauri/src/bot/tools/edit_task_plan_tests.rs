@@ -232,3 +232,50 @@ fn edit_task_schema_exposes_plan_params() {
         "工具描述要点明只读查询排期：{desc}"
     );
 }
+
+/// 接线层源码守卫：`tool_edit_task` 是 `AppHandle<Wry>` 专用签名，测试里的
+/// `MockRuntime` 句柄进不去，真实工具跑不起来（要跑得把 7 个工具签名泛型化，
+/// 超出本次改动范围）。纯函数层已由上面各条覆盖，这里锁住那几行接线不被摘掉：
+/// 排期应用器必须在「没有可修改的字段」判空**之前**调用，且只读分支必须走 denied。
+#[test]
+fn tool_edit_task_wiring_is_intact() {
+    let src = include_str!("task.rs");
+    let start = src
+        .find("pub(crate) async fn tool_edit_task(")
+        .expect("task.rs 里有 tool_edit_task");
+    let end = src[start..]
+        .find("pub(crate) async fn tool_add_subtask(")
+        .map(|i| start + i)
+        .expect("tool_edit_task 之后是 tool_add_subtask");
+    let body = &src[start..end];
+
+    let apply = body
+        .find("apply_plan_args(&mut next, &v)")
+        .expect("tool_edit_task 必须调用 apply_plan_args——排期参数否则被静默丢弃");
+    let empty_check = body
+        .find("if changed.is_empty()")
+        .expect("tool_edit_task 必须保留「没有可修改的字段」判空");
+    assert!(
+        apply < empty_check,
+        "排期应用器要在判空之前调用：晚于判空则「只传排期」会被当成没改任何字段"
+    );
+
+    // 只读分支（判空 → prepare_for_upsert 之间）必须是 denied，不能是 ok：
+    // ok 会让幻觉守卫记成「动过手」，模型随后可谎称已排期。
+    let readonly = &body[empty_check..];
+    let readonly = &readonly[..readonly
+        .find("prepare_for_upsert")
+        .expect("判空之后应接 prepare_for_upsert")];
+    assert!(
+        readonly.contains("ToolResult::denied("),
+        "只读分支必须走 denied：{readonly}"
+    );
+    assert!(
+        !readonly.contains("ToolResult::ok("),
+        "只读分支不得走 ok（幻觉守卫会记成动过手）：{readonly}"
+    );
+    assert!(
+        readonly.contains("plan_status_text(&task)"),
+        "只读回执要带上当前排期，且读的是定位到的原卡 task"
+    );
+}
