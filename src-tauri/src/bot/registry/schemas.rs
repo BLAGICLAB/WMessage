@@ -29,7 +29,7 @@ pub const SCHEMA_DELETE_TASK: &str = r##"{"type":"function","function":{"name":"
     "taskId":{"type":"string","description":"任务 id，可选，优先于 title"},
     "title":{"type":"string","description":"标题关键词，无 taskId 时使用"}
   },"required":[]}}}"##;
-pub const SCHEMA_EDIT_TASK: &str = r##"{"type":"function","function":{"name":"edit_task","description":"编辑任务（taskId 精确匹配优先；无 taskId 时按标题关键词匹配；改标题/备注/截止时间/标签/状态列/执行模型/归属人，空串清字段）","parameters":{"type":"object","properties":{
+pub const SCHEMA_EDIT_TASK: &str = r##"{"type":"function","function":{"name":"edit_task","description":"编辑任务（taskId 精确匹配优先；无 taskId 时按标题关键词匹配；改标题/备注/截止时间/标签/状态列/执行模型/归属人/计划排期，空串清字段；不传任何修改字段 = 只读查询该卡当前排期，不改卡）","parameters":{"type":"object","properties":{
     "taskId":{"type":"string","description":"任务 id，可选，优先于 title"},
     "title":{"type":"string","description":"标题关键词，无 taskId 时用于定位任务"},
     "newTitle":{"type":"string","description":"新标题，可选"},
@@ -39,7 +39,9 @@ pub const SCHEMA_EDIT_TASK: &str = r##"{"type":"function","function":{"name":"ed
     "tags":{"type":"array","items":{"type":"string"},"description":"新标签列表，可选；空数组清除"},
     "files":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"isDir":{"type":"boolean"}}},"description":"追加绑定文件/文件夹（可选，追加不覆盖已有绑定；最多 10 个，每卡一个文件夹，绑新文件夹替换旧的；空数组 = 无操作，本工具不能清空绑定；安全约束：仅允许 AI_Gen_Files 目录内的已存在文件，其余会被丢弃）"},
     "model":{"type":"string","description":"每卡执行模型（执行这张卡时覆盖全局激活模型），可选；空串清除=恢复跟随全局"},
-    "owner":{"type":"string","description":"归属成员名或 personId（任务图谱按成员过滤用），可选；空串=归属本人；名字歧义时会返回候选名单，先向用户确认再重试"}
+    "owner":{"type":"string","description":"归属成员名或 personId（任务图谱按成员过滤用），可选；空串=归属本人；名字歧义时会返回候选名单，先向用户确认再重试"},
+    "planStart":{"type":"string","description":"计划开始（周时间网格排期）；写入排期必填——只有 planEnd 没有 planStart 会被拒，请先向用户确认开始时间。示例：只认 2026-12-08T09:00 这种 YYYY-MM-DDTHH:mm（T 分隔，分钟两位），写 2026-12-08 09:00 或 2026-12-08 都会被拒；不给 planEnd 时结束按默认 60 分钟自动计算；清除排期与 planEnd 都传空串"},
+    "planEnd":{"type":"string","description":"计划结束（周时间网格排期），可选；不传或传空串 = 按默认 60 分钟从 planStart 自动计算；传了就照写，格式同 planStart（YYYY-MM-DDTHH:mm，示例 2026-12-08T10:00）且必须晚于 planStart；清除排期与 planStart 都传空串"}
   },"required":[]}}}"##;
 pub const SCHEMA_ADD_SUBTASK: &str = r##"{"type":"function","function":{"name":"add_subtask","description":"给任务添加子任务（taskId 精确匹配优先；无 taskId 时按标题关键词匹配）","parameters":{"type":"object","properties":{
     "taskId":{"type":"string","description":"任务 id，可选，优先于 title"},

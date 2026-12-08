@@ -71,12 +71,14 @@ use doc::{
 };
 #[cfg(test)]
 use task::{
-    due_param_denied, keyword_hit, locate_subtask, parse_limit, parse_view, render_task_line,
-    resolve_task_key, tag_keep, view_keep, TaskView,
+    apply_plan_args, due_param_denied, keyword_hit, locate_subtask, parse_limit, parse_view,
+    plan_status_text, render_task_line, resolve_task_key, tag_keep, view_keep, TaskView,
 };
 
 #[cfg(test)]
 mod background_dialog_tests;
+#[cfg(test)]
+mod edit_task_plan_tests;
 #[cfg(test)]
 mod n3_toolpolish_tests;
 #[cfg(test)]

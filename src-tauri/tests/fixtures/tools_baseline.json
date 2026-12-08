@@ -147,7 +147,7 @@ const TOOLS: &str = r#"[
   },
   {
     "function": {
-      "description": "编辑任务（taskId 精确匹配优先；无 taskId 时按标题关键词匹配；改标题/备注/截止时间/标签/状态列/执行模型/归属人，空串清字段）",
+      "description": "编辑任务（taskId 精确匹配优先；无 taskId 时按标题关键词匹配；改标题/备注/截止时间/标签/状态列/执行模型/归属人/计划排期，空串清字段；不传任何修改字段 = 只读查询该卡当前排期，不改卡）",
       "name": "edit_task",
       "parameters": {
         "properties": {
@@ -193,6 +193,14 @@ const TOOLS: &str = r#"[
           },
           "owner": {
             "description": "归属成员名或 personId（任务图谱按成员过滤用），可选；空串=归属本人；名字歧义时会返回候选名单，先向用户确认再重试",
+            "type": "string"
+          },
+          "planEnd": {
+            "description": "计划结束（周时间网格排期），可选；不传或传空串 = 按默认 60 分钟从 planStart 自动计算；传了就照写，格式同 planStart（YYYY-MM-DDTHH:mm，示例 2026-12-08T10:00）且必须晚于 planStart；清除排期与 planStart 都传空串",
+            "type": "string"
+          },
+          "planStart": {
+            "description": "计划开始（周时间网格排期）；写入排期必填——只有 planEnd 没有 planStart 会被拒，请先向用户确认开始时间。示例：只认 2026-12-08T09:00 这种 YYYY-MM-DDTHH:mm（T 分隔，分钟两位），写 2026-12-08 09:00 或 2026-12-08 都会被拒；不给 planEnd 时结束按默认 60 分钟自动计算；清除排期与 planEnd 都传空串",
             "type": "string"
           },
           "tags": {

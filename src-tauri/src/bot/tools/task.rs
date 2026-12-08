@@ -613,6 +613,110 @@ fn resolve_owner(list: &[crate::db::PeopleEntry], input: &str) -> Result<String,
     }
 }
 
+/// 排期参数取值：键不存在 = 不动；非字符串（null / 数字 / 对象）响亮拒——
+/// 静默当「没传」会把模型的类型错误变成「什么都没改」，而它以为改成了。
+fn plan_arg<'a>(v: &'a serde_json::Value, key: &str) -> Result<Option<&'a str>, String> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.as_str())),
+        Some(other) => Err(format!(
+            "{key} 必须是字符串（收到 {other}）；清除排期请给 planStart 与 planEnd 都传空串"
+        )),
+    }
+}
+
+/// 只给开始时间时的默认时长（分钟）——与前端 `TaskTimeline/week.ts` 的
+/// `DEFAULT_DURATION_MIN` 镜像（改一处必须同步另一处，否则用户拖出来的块与
+/// 机器人排的块时长不一致）。
+const DEFAULT_PLAN_DURATION_MIN: i64 = 60;
+
+/// 默认结束时间 = 开始 + `DEFAULT_PLAN_DURATION_MIN`。跨午夜照实算（网格会把
+/// 溢出 18:00 的部分折进次日渲染），不做窗口夹制——夹制会悄悄改掉用户给的时间。
+fn default_plan_end(start: &str) -> Result<String, String> {
+    let dt = chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M")
+        .map_err(|e| format!("planStart 解析失败：{e}"))?;
+    Ok((dt + chrono::Duration::minutes(DEFAULT_PLAN_DURATION_MIN))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string())
+}
+
+/// edit_task 的排期参数应用器（纯逻辑，单测锚点）。
+///
+/// 返回 `Ok(Some(标签))` = 本次改了排期（标签进「已更新」回执）；`Ok(None)` =
+/// 没传排期参数（卡上原值原样保留，RMW 不会顺手清掉）；`Err` = 拒因，调用方走
+/// denied 通道。
+///
+/// 四条规则：
+/// 1. **写入必须有开始时间**：只有 planEnd 无法定位排期，拒因直接让模型去问用户；
+/// 2. **只给开始** = 按默认 60 分钟自动算结束（卡上原有结束被覆盖，不做合并——
+///    用户说的是「排到 9 点」，旧结束是上一次排期的残留）；
+/// 3. **两个都给** = 照写，仍要求结束晚于开始；
+/// 4. **清除** = 两个键都传空串；只传一个空串拒（否则模型漏一个键就静默清了排期）。
+/// 格式一律走 `db::tasks::plan_time_format_error`（与 task_patch 同一口径）。
+pub(super) fn apply_plan_args(
+    task: &mut crate::db::Task,
+    v: &serde_json::Value,
+) -> Result<Option<&'static str>, String> {
+    let start = plan_arg(v, "planStart")?;
+    let end = plan_arg(v, "planEnd")?;
+    if start.is_none() && end.is_none() {
+        return Ok(None);
+    }
+    let s = start.map(str::trim).filter(|s| !s.is_empty());
+    let e = end.map(str::trim).filter(|s| !s.is_empty());
+    match (s, e) {
+        (None, None) => {
+            if start.is_some() && end.is_some() {
+                task.plan_start = None;
+                task.plan_end = None;
+                return Ok(Some("排期"));
+            }
+            Err("清除排期请给 planStart 与 planEnd 都传空串；写入排期必须提供 planStart（开始时间）".to_string())
+        }
+        (None, Some(end_raw)) => Err(format!(
+            "只有计划结束 {end_raw}、缺计划开始：写入排期必须提供 planStart，请先向用户确认开始时间再调用"
+        )),
+        (Some(s), e_opt) => {
+            if let Some(reason) = crate::db::tasks::plan_time_format_error(s) {
+                return Err(format!("planStart 被拒：{reason}（收到「{s}」）"));
+            }
+            let end_val = match e_opt {
+                Some(e) => {
+                    if let Some(reason) = crate::db::tasks::plan_time_format_error(e) {
+                        return Err(format!("planEnd 被拒：{reason}（收到「{e}」）"));
+                    }
+                    // 定长格式 ⇒ 字典序即时间序，不必再解析一次
+                    if e <= s {
+                        return Err(format!(
+                            "排期结束必须晚于开始（planStart={s}，planEnd={e}）；请同时给出正确的起止时间"
+                        ));
+                    }
+                    e.to_string()
+                }
+                None => default_plan_end(s)?,
+            };
+            task.plan_start = Some(s.to_string());
+            task.plan_end = Some(end_val);
+            Ok(Some(if e_opt.is_some() {
+                "排期"
+            } else {
+                "排期（结束时间按默认 60 分钟计算）"
+            }))
+        }
+    }
+}
+
+/// 排期现状文案（只读回执与写后回执共用）。三态：未排期 / 完整窗口 / 半边残缺
+/// （task_patch 允许单边清空，库里可能存着半边排期——照实说，不替它补齐）。
+pub(super) fn plan_status_text(t: &crate::db::Task) -> String {
+    match (&t.plan_start, &t.plan_end) {
+        (None, None) => "未排期".to_string(),
+        (Some(s), Some(e)) => format!("{s} ~ {e}"),
+        (Some(s), None) => format!("不完整（只有开始 {s}，缺结束）"),
+        (None, Some(e)) => format!("不完整（只有结束 {e}，缺开始）"),
+    }
+}
+
 pub(crate) async fn tool_edit_task(
     app: &AppHandle,
     args: &str,
@@ -747,8 +851,21 @@ pub(crate) async fn tool_edit_task(
             }
         }
     }
+    match apply_plan_args(&mut next, &v) {
+        Ok(Some(label)) => changed.push(label),
+        Ok(None) => {}
+        Err(msg) => return ToolResult::denied(msg),
+    }
     if changed.is_empty() {
-        return ToolResult::denied("没有可修改的字段");
+        // 不传任何修改字段 = 只读查当前排期。走 denied 而非 ok：ok 会让幻觉守卫
+        // （mutation_succeeded = 变更工具 ∧ status 成功）记成「动过手」，模型随后
+        // 可以谎称已排期；denied 的语义正是「工具没动手」。
+        return ToolResult::denied(format!(
+            "没有可修改的字段，本次未修改任务「{}」；当前排期：{}（id={}）",
+            task.title,
+            plan_status_text(&task),
+            task.id
+        ));
     }
     prepare_for_upsert(&mut next);
     commit_and_report(
@@ -756,9 +873,10 @@ pub(crate) async fn tool_edit_task(
         &next,
         || {
             format!(
-                "已更新任务「{}」（{}）{files_warn}",
+                "已更新任务「{}」（{}）{files_warn}；当前排期：{}",
                 next.title,
-                changed.join("、")
+                changed.join("、"),
+                plan_status_text(&next)
             )
         },
         || {
