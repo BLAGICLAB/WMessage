@@ -765,6 +765,20 @@ pub(crate) fn due_format_error(s: &str) -> Option<&'static str> {
     }
 }
 
+/// 计划时间格式校验（task_patch / bot edit_task 两写口共用）：
+/// 恒定长 "%Y-%m-%dT%H:%M"——半截值（"2026-10"）、越界日期（2026-02-31）、
+/// 越界时分（25:00）、空格分隔一律拒。
+///
+/// 不 trim：调用方各自决定是否先 trim（bot 工具会），校验器只认严格形态——
+/// 带空白的值放进来会原样落库，周网格解析时又是另一种失败。
+pub(crate) fn plan_time_format_error(s: &str) -> Option<&'static str> {
+    if chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok() {
+        None
+    } else {
+        Some("计划时间格式必须是 YYYY-MM-DDTHH:mm")
+    }
+}
+
 /// TP-2：单任务定向补丁（通用状态变更：软删/恢复/归档/编辑/折叠/日程……）。
 /// 与 task_set_column 同架构：**同一把写锁内**读现值 → 白名单逐键应用（null=清空，
 /// 缺键=不动）→ 基线 = 锁内现读 → 写 → 广播。前端快照不参与。

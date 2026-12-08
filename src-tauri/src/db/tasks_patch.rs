@@ -5,7 +5,7 @@
 
 use crate::error::{CommandError, CommandResult};
 
-use super::tasks::{due_format_error, load_task, upsert_tasks, TaskStatus};
+use super::tasks::{due_format_error, load_task, plan_time_format_error, upsert_tasks, TaskStatus};
 
 /// task_set_column 的锁内段（纯 DB 逻辑，单测锚点）：**同一把写锁内**读现值 →
 /// 应用列语义 → 打新基线（= 锁内现读 updated_at）→ 写。基线在锁内现读，
@@ -87,8 +87,8 @@ pub(crate) fn apply_task_patch(
         })?;
         Ok(())
     }
-    /// 计划时间格式校验：chrono 按定长 "%Y-%m-%dT%H:%M" 解析（月份/日期/时分越界
-    /// 一并拒绝）；None（null 清空）直接放行
+    /// 计划时间格式校验：口径见 [`super::tasks::plan_time_format_error`]
+    /// （task_patch 与 bot edit_task 两写口共用）；None（null 清空）直接放行
     fn validate_plan_time(
         v: Option<&str>,
         field: &str,
@@ -97,11 +97,11 @@ pub(crate) fn apply_task_patch(
         let Some(s) = v else {
             return Ok(());
         };
-        if chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_err() {
+        if let Some(reason) = plan_time_format_error(s) {
             return Err(CommandError::InvalidArgument {
                 field: field.into(),
                 value: raw.to_string(),
-                reason: "计划时间格式必须是 YYYY-MM-DDTHH:mm".into(),
+                reason: reason.into(),
             });
         }
         Ok(())
