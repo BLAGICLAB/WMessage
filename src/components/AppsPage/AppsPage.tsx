@@ -5,12 +5,14 @@ import {
   Boxes,
   Check,
   CircleX,
+  Download,
   FolderOpen,
   History,
   Loader2,
   Play,
   Plus,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -35,6 +37,7 @@ import {
   runApp,
   unarchiveApp,
 } from "../../lib/apps";
+import { ExportAppDialog, ImportAppDialog } from "./AppPackageDialogs";
 import { useConfirm } from "../../lib/useConfirm";
 import { formatMonthDayTime, relativeTime } from "../../format";
 // 程序图标砖与时间网格计划块共用一套 --plan-* 色板 + 稳定哈希：
@@ -59,6 +62,9 @@ export function AppsPage() {
   const [loaded, setLoaded] = useState(false);
   const [lastRuns, setLastRuns] = useState<Record<string, AppRun | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
+  /** 导出弹窗的目标程序（null = 不开）；导入弹窗独立一个开关 */
+  const [exportTarget, setExportTarget] = useState<App | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   /** 运行前清空 input/ 后用户取消选文件：input/ 已空、没运行，必须说清 */
   const [notice, setNotice] = useState<string | null>(null);
@@ -195,6 +201,13 @@ export function AppsPage() {
           </button>
         )}
         <button
+          className="nm-btn flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-xs"
+          onClick={() => setImportOpen(true)}
+          title="把同事发来的程序包（zip）装进来"
+        >
+          <Upload size={13} aria-hidden /> 导入程序
+        </button>
+        <button
           className="nm-btn-brand flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-sm"
           onClick={() => setCreateOpen(true)}
         >
@@ -263,6 +276,7 @@ export function AppsPage() {
               running={running === a.id}
               onRun={() => void handleRun(a)}
               onArchive={() => handleArchive(a)}
+              onExport={() => setExportTarget(a)}
               onChanged={reload}
             />
           ))}
@@ -278,6 +292,30 @@ export function AppsPage() {
           }}
         />
       )}
+
+      {exportTarget && (
+        <ExportAppDialog
+          app={exportTarget}
+          onClose={() => setExportTarget(null)}
+          onExported={(fileName) => {
+            setExportTarget(null);
+            setNotice(`已导出「${fileName}」，可以直接发给同事`);
+          }}
+        />
+      )}
+
+      {importOpen && (
+        <ImportAppDialog
+          onClose={() => setImportOpen(false)}
+          onImported={(app) => {
+            setImportOpen(false);
+            setNotice(
+              `「${app.name}」已导入为草稿：放好输入后点「运行」试跑，满意再上架`,
+            );
+            reload();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -289,6 +327,7 @@ function AppCard({
   archived,
   onRun,
   onArchive,
+  onExport,
   onRestore,
   onDelete,
   onChanged,
@@ -301,6 +340,8 @@ function AppCard({
   onRun?: () => void;
   /** 程序页的垃圾桶 = 归档（脚本与数据保留，可在「已归档」里恢复） */
   onArchive?: () => void;
+  /** 导出成 zip 包（发给同事） */
+  onExport?: () => void;
   onRestore?: () => void;
   /** 归档视图的垃圾桶 = 彻底删除（不可逆，只此一处入口） */
   onDelete?: () => void;
@@ -383,6 +424,16 @@ function AppCard({
             onClick={() => setHistoryOpen((v) => !v)}
           >
             <History size={13} aria-hidden />
+          </button>
+        )}
+        {!archived && onExport && (
+          <button
+            className="nm-icon-btn h-7 w-7"
+            title="导出成 zip 包（发给同事）"
+            aria-label={`导出程序：${app.name}`}
+            onClick={onExport}
+          >
+            <Download size={13} aria-hidden />
           </button>
         )}
         {/* 程序页用 Archive 图标、归档页用 Trash2：两个垃圾桶图标摆在一处而含义

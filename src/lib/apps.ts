@@ -184,6 +184,102 @@ export function openAppOutput(appId: string): Promise<string> {
   return invoke<string>("apps_open_output", { id: appId });
 }
 
+// ── 程序包（导出 / 导入）──────────────────────────────────────────────────
+
+/** 包清单里的程序元数据（与 Rust `apps::package::PackagedApp` 对应） */
+interface PackagedApp {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  inputSchema: string;
+  scriptPath: string;
+  manual: string;
+  timeoutSecs: number | null;
+  /** 导出时的程序版本号 */
+  version: number;
+}
+
+interface PackagedFile {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+interface PackageDeps {
+  /** 需要的 pip 包名 */
+  python: string[];
+  /** 映射不到已知 pip 包的 import 模块名（本地模块或未登记的包） */
+  unknownImports: string[];
+  /** false = 依赖扫描没跑成（本机无 Python / 沙箱开关关闭） */
+  scanned: boolean;
+}
+
+interface AppPackageManifest {
+  format: string;
+  formatVersion: number;
+  exportedAt: number;
+  exportedBy: { appVersion: string; platform: string };
+  app: PackagedApp;
+  includesData: boolean;
+  files: PackagedFile[];
+  deps: PackageDeps;
+}
+
+/** 导出结果（包本身已落盘） */
+export interface ExportReport {
+  path: string;
+  fileName: string;
+  version: number;
+  includesData: boolean;
+  entries: number;
+  totalBytes: number;
+}
+
+/** 导入预览（第一段：不落任何盘） */
+export interface PackagePreview {
+  manifest: AppPackageManifest;
+  /** 脚本全文——装之前必须看得见要跑的是什么 */
+  script: string;
+  dataFiles: PackagedFile[];
+  totalBytes: number;
+  idConflict: boolean;
+  suggestedId: string | null;
+  deps: PackageDeps;
+  missingDeps: string[];
+  installHint: string | null;
+  pythonAvailable: boolean;
+  platformMismatch: boolean;
+}
+
+/** 导出程序为 zip 包。`includeData` 默认应由调用方传 false——
+ *  data/ 是常驻敏感数据（人员对照表这类），进包必须由用户显式勾选。 */
+export function exportAppPackage(
+  id: string,
+  includeData: boolean,
+  targetPath: string,
+): Promise<ExportReport> {
+  return invoke<ExportReport>("apps_export_package", {
+    id,
+    includeData,
+    targetPath,
+  });
+}
+
+/** 预览程序包（不落盘） */
+export function inspectAppPackage(path: string): Promise<PackagePreview> {
+  return invoke<PackagePreview>("apps_inspect_package", { path });
+}
+
+/** 导入程序包 → **草稿**（不上架、不自动运行）。
+ *  `idOverride` 用于同 id 冲突时的改名导入。 */
+export function importAppPackage(
+  path: string,
+  idOverride?: string | null,
+): Promise<App> {
+  return invoke<App>("apps_import_package", { path, idOverride: idOverride ?? null });
+}
+
 /** 解析 inputSchema JSON 串为对象（解析失败 = null，让 UI 走文件夹模式兜底） */
 export function parseInputSchema(
   raw: string,
