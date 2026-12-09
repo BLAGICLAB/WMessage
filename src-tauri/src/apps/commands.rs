@@ -379,9 +379,9 @@ fn build_app_from_create(app: &AppHandle, args: &CreateArgs) -> Result<App, Comm
             reason,
         }
     })?;
-    // 顺带建 app 目录（让上架=可试跑原子化）
+    // 顺带建 app 目录与 data/ input/ output/ 契约目录（让上架=可试跑原子化）
     let dir: PathBuf = apps_runner::app_dir(app, &args.id);
-    std::fs::create_dir_all(&dir).map_err(|e| CommandError::DbError(e.to_string()))?;
+    apps_runner::ensure_contract_dirs(&dir).map_err(|e| CommandError::DbError(e.to_string()))?;
     Ok(App {
         id: args.id.clone(),
         name: args.name.clone(),

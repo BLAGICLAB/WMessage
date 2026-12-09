@@ -45,6 +45,18 @@ pub fn app_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>, app_id: &str) -> st
     db::paths::app_dir_of(app, app_id)
 }
 
+/// 目录契约三件套：`data/`（AI 预置）、`input/`（用户放输入）、`output/`（产物）。
+/// 幂等：已存在就什么都不动，用户放进去的文件原样保留。
+///
+/// 「把数据放进程序的文件夹、点一下出结果」是用户直觉，目录不存在时这句话
+/// 没有落点——脚本按 argv[1] 找 `input/` 必失败，用户也不知道该放哪儿。
+pub fn ensure_contract_dirs(dir: &std::path::Path) -> Result<(), std::io::Error> {
+    for sub in ["data", "input", "output"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    Ok(())
+}
+
 /// 哨兵行匹配：stdout/stderr 中形如 `##RESULT## {...}` 的最后一行 JSON
 const RESULT_SENTINEL: &str = "##RESULT## ";
 
@@ -99,6 +111,9 @@ pub fn run(
             dir.display()
         ));
     }
+    // 目录契约兜底：早于补齐逻辑上架的老程序可能压根没有 input/，
+    // 运行前幂等补齐（已有内容不动），用户不必为一次误删重走上架
+    ensure_contract_dirs(&dir).map_err(|e| format!("建程序目录失败：{e}"))?;
     // 新运行开始前先扫陈旧行：上一轮崩在写回之前的运行行会永远停在 running
     sweep_stale_runs(app_handle);
     let run_id = {
@@ -405,6 +420,33 @@ pub fn preflight_script<R: tauri::Runtime>(
 mod tests {
     use super::*;
     use crate::py::runtime::{PyFailKind, PyRunError};
+
+    /// 契约目录：三个子目录都建出来；重复调用幂等且不动用户已放的文件；
+    /// 同名位置被文件占位时上抛（目录契约被破坏要响亮失败，不静默跳过）
+    #[test]
+    fn ensure_contract_dirs_is_idempotent_and_spares_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("wage");
+        ensure_contract_dirs(&dir).unwrap();
+        for sub in ["data", "input", "output"] {
+            assert!(dir.join(sub).is_dir(), "必须建出 {sub}/");
+        }
+        std::fs::write(dir.join("input").join("本月.xlsx"), b"x").unwrap();
+        ensure_contract_dirs(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("input").join("本月.xlsx")).unwrap(),
+            b"x",
+            "补齐目录不得动用户已放的输入"
+        );
+
+        let blocked = tmp.path().join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(blocked.join("input"), "占位文件").unwrap();
+        assert!(
+            ensure_contract_dirs(&blocked).is_err(),
+            "input 被文件占位时必须上抛"
+        );
+    }
 
     #[test]
     fn parse_result_sentinel_basic() {

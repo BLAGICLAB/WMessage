@@ -446,7 +446,8 @@ pub fn create_app_core(
     validate_input_schema(input_schema).map_err(reason_to_invalid())?;
     validate_script(script)?;
     let extra = validate_extra_files(files)?;
-    std::fs::create_dir_all(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
+    // 建目录契约（data/ input/ output/ 一并建好，幂等）——顺带建出程序目录本身
+    super::ensure_contract_dirs(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
     write_file_set(dir, Some(script), &extra)?;
     let app = App {
         id: id.to_string(),
@@ -531,7 +532,8 @@ pub fn restore_version_core(
             reason: "已归档程序不开放回滚；请先在程序页恢复".into(),
         });
     }
-    std::fs::create_dir_all(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
+    // 建目录契约（data/ input/ output/ 一并建好，幂等）——顺带建出程序目录本身
+    super::ensure_contract_dirs(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
     write_file_set(dir, Some(&snap.script), &[])?;
     let next = App {
         id: cur.id.clone(),
@@ -639,7 +641,8 @@ pub fn update_app_core(
         validate_script(s)?;
     }
     let extra = validate_extra_files(files)?;
-    std::fs::create_dir_all(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
+    // 建目录契约（data/ input/ output/ 一并建好，幂等）——顺带建出程序目录本身
+    super::ensure_contract_dirs(dir).map_err(|e| CommandError::IoError(e.to_string()))?;
     write_file_set(dir, script, &extra)?;
     // enabled_at：首次上架（非 enabled → enabled）写当前时刻；回草稿保留原值
     let enabled_at = if cur.status != mc::STATUS_ENABLED && next_status == mc::STATUS_ENABLED {

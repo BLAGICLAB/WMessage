@@ -24,9 +24,9 @@
 `##RESULT##` 哨兵仅写 stdout（运行器只扫 stdout）。
 
 `data_dir` 在 macOS 是 `~/Library/Application Support/wmessage/`、Windows 绿色版跟随
-exe 根（便携模式）。app 目录由 `apps_create` 命令**原子化建好**——AI 写代码时
-不要手工 `mkdir`，命令会建。
-
+exe 根（便携模式）。app 目录与 `data/ input/ output/` 三个契约子目录由 `apps_create`
+命令**原子化建好**——AI 写代码时不要手工 `mkdir`，命令会建；`apps_update_files`、
+版本回滚与每次运行前都会幂等补齐（已存在的目录与用户放进去的文件原样不动）。
 ## 2. manifest 字段（apps 表的契约）
 
 字段名（camelCase）即后端 `db::apps::App` 字段名（serde camelCase 直出）：

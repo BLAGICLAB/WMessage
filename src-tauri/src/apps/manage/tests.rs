@@ -73,6 +73,55 @@ fn create_writes_draft_with_script_and_meta() {
     assert!(db_apps::get_app(&conn, "wage").unwrap().is_some());
 }
 
+/// 目录即契约：上架后 data/ input/ output/ 三目录必须都在。
+/// 缺 input/ 时用户没有「把输入放哪儿」的落点，脚本按 argv[1] 找 input/ 也必失败
+#[test]
+fn create_builds_contract_dirs() {
+    let (tmp, conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let (id, name, desc, icon, schema, script, files, manual) = create_args("wage");
+    create_app_core(
+        &dir, &conn, &id, &name, &desc, &icon, &schema, &script, &files, &manual, None, 1,
+    )
+    .unwrap();
+    for sub in ["data", "input", "output"] {
+        assert!(dir.join(sub).is_dir(), "上架后必须建出 {sub}/");
+    }
+}
+
+/// 更新与回滚同样补齐契约目录：目录被用户误删后，下一次写盘就要恢复
+#[test]
+fn update_and_restore_rebuild_missing_contract_dirs() {
+    let (tmp, conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let (id, name, desc, icon, schema, script, files, manual) = create_args("wage");
+    create_app_core(
+        &dir, &conn, &id, &name, &desc, &icon, &schema, &script, &files, &manual, None, 1,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(dir.join("input")).unwrap();
+    update_app_core(
+        &dir,
+        &conn,
+        "wage",
+        Some("print('v2')"),
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        2,
+    )
+    .unwrap();
+    assert!(dir.join("input").is_dir(), "更新要补回被删的 input/");
+    std::fs::remove_dir_all(dir.join("input")).unwrap();
+    restore_version_core(&dir, &conn, "wage", 1, 3).unwrap();
+    assert!(dir.join("input").is_dir(), "回滚要补回被删的 input/");
+}
+
 #[test]
 fn app_id_rejects_non_component_values() {
     // `apps_root.join(id)` 必须恰好落在 `apps/<id>/`：单个 "." 会把目录折叠回
