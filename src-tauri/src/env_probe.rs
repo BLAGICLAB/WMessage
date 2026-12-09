@@ -461,6 +461,25 @@ fn python_install(pkgs: &[PyPackage]) -> Option<String> {
     Some(format!("{PIP_CMD} -m pip install {}", missing.join(" ")))
 }
 
+/// import 模块名 → pip 包名（程序包依赖核对用）。
+///
+/// 未登记的模块返回 None：可能是本地模块、也可能是清单没收录的包，
+/// 调用方如实列进「未识别」而不是猜一个包名让用户去装。
+pub fn pip_name_for_import(module: &str) -> Option<&'static str> {
+    PY_PACKAGES
+        .iter()
+        .find(|(_, imports, _, _)| imports.contains(&module))
+        .map(|(pip, _, _, _)| *pip)
+}
+
+/// 指定 pip 包名的安装命令（一条装齐）；空清单 → None。
+pub fn pip_install_command(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!("{PIP_CMD} -m pip install {}", names.join(" ")))
+}
+
 /// 缺失全局 npm 包的安装命令（一条装齐）。
 fn node_install(pkgs: &[NodePackage]) -> Option<String> {
     let missing: Vec<&str> = pkgs

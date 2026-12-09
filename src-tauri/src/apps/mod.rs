@@ -22,6 +22,7 @@ use crate::py::runtime::{self, PyRunResult};
 
 pub mod commands;
 pub mod manage;
+pub mod package;
 
 /// runner 结果（含哨兵解析 + 产物路径）。serde camelCase 出给前端
 #[derive(Serialize, Debug, Clone)]

@@ -390,7 +390,7 @@ fn write_file_set(
 }
 
 /// 目标已存在且是符号链接（含断链）→ 拒绝写。普通文件/目录/不存在都放行。
-fn reject_symlink_target(target: &Path) -> Result<(), CommandError> {
+pub(crate) fn reject_symlink_target(target: &Path) -> Result<(), CommandError> {
     let is_symlink = std::fs::symlink_metadata(target)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false);
