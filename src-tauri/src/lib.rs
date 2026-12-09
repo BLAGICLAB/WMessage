@@ -831,6 +831,8 @@ pub fn run() {
             crate::apps::commands::apps_versions_list,
             crate::apps::commands::apps_version_restore,
             crate::apps::commands::apps_open_output,
+            crate::apps::commands::apps_clear_input,
+            crate::apps::commands::apps_import_inputs,
             crate::bot::schedule_overview,
             crate::bot::schedule_set_enabled,
             crate::bot::scheduled_job_fire,

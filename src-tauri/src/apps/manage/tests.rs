@@ -122,6 +122,202 @@ fn update_and_restore_rebuild_missing_contract_dirs() {
     assert!(dir.join("input").is_dir(), "回滚要补回被删的 input/");
 }
 
+/// 单测替身：普通删除。生产走 `trash::delete`（回收站），测试不能往用户
+/// 真实废纸篓里扔垃圾，所以删除动作由 `clear_input_with` 注入。
+fn test_remove(p: &Path) -> Result<(), String> {
+    if p.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// 清空 input/：条目全移走，目录本身留着，data/ 不碰
+#[test]
+fn clear_input_removes_every_entry_and_keeps_the_dir() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    std::fs::create_dir_all(dir.join("input").join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("input").join("本月.xlsx"), b"x").unwrap();
+    std::fs::write(dir.join("input").join("sub").join("旧.txt"), b"y").unwrap();
+    std::fs::write(dir.join("data").join("roster.csv"), b"z").unwrap();
+    let removed = clear_input_with(&dir, &test_remove).unwrap();
+    assert_eq!(removed, 2, "文件与子目录都算条目");
+    assert!(dir.join("input").is_dir(), "目录本身必须留着");
+    assert_eq!(std::fs::read_dir(dir.join("input")).unwrap().count(), 0);
+    assert!(
+        dir.join("data").join("roster.csv").is_file(),
+        "data/ 是常驻数据，清 input/ 不该碰它"
+    );
+}
+
+/// input/ 不存在（老程序 / 被误删）时补建；空目录是幂等空操作
+#[test]
+fn clear_input_creates_missing_dir_and_is_noop_when_empty() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    assert_eq!(clear_input_with(&dir, &test_remove).unwrap(), 0);
+    assert!(dir.join("input").is_dir());
+    assert_eq!(clear_input_with(&dir, &test_remove).unwrap(), 0);
+}
+
+/// 删不掉要上抛，不静默留一半
+#[test]
+fn clear_input_propagates_remove_failure() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input").join("a.txt"), b"x").unwrap();
+    let err = clear_input_with(&dir, &|_| Err("回收站不可用".to_string())).unwrap_err();
+    assert!(matches!(err, CommandError::IoError(_)), "{err}");
+    assert!(err.to_string().contains("清空 input/ 失败"), "{err}");
+}
+
+/// 导入 = 复制：副本落进 input/，原件不动
+#[test]
+fn import_copies_files_into_input_and_leaves_sources() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let picked = tmp.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let a = picked.join("本月.xlsx");
+    let b = picked.join("流水.csv");
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    let mut audit = |_: &str| {};
+    let imported = import_inputs_core(
+        &dir,
+        &[
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+        ],
+        &mut audit,
+    )
+    .unwrap();
+    assert_eq!(
+        imported,
+        vec!["本月.xlsx".to_string(), "流水.csv".to_string()]
+    );
+    assert_eq!(
+        std::fs::read(dir.join("input").join("本月.xlsx")).unwrap(),
+        b"a"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("input").join("流水.csv")).unwrap(),
+        b"b"
+    );
+    assert!(a.is_file() && b.is_file(), "原件必须还在（复制不是搬运）");
+}
+
+/// 重名整批拒绝：input/ 已有同名、或本次选了同名的两个文件，都不导入、一个都不落
+#[test]
+fn import_rejects_duplicate_names_as_a_whole_batch() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input").join("本月.xlsx"), b"old").unwrap();
+    let picked = tmp.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let a = picked.join("本月.xlsx");
+    let b = picked.join("新.txt");
+    std::fs::write(&a, b"new").unwrap();
+    std::fs::write(&b, b"n").unwrap();
+    let mut audit = |_: &str| {};
+    let err = import_inputs_core(
+        &dir,
+        &[
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+        ],
+        &mut audit,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CommandError::InvalidArgument { .. }), "{err}");
+    assert!(err.to_string().contains("同名"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("input").join("本月.xlsx")).unwrap(),
+        b"old",
+        "重名不得覆盖已有输入"
+    );
+    assert!(
+        !dir.join("input").join("新.txt").exists(),
+        "整批拒绝：不留导了一半的状态"
+    );
+
+    // 批内重名（两个不同目录里的同名文件）
+    let dir2 = tmp.path().join("wage2");
+    let p1 = tmp.path().join("p1");
+    let p2 = tmp.path().join("p2");
+    std::fs::create_dir_all(&p1).unwrap();
+    std::fs::create_dir_all(&p2).unwrap();
+    std::fs::write(p1.join("同名.txt"), b"1").unwrap();
+    std::fs::write(p2.join("同名.txt"), b"2").unwrap();
+    let err = import_inputs_core(
+        &dir2,
+        &[
+            p1.join("同名.txt").to_string_lossy().to_string(),
+            p2.join("同名.txt").to_string_lossy().to_string(),
+        ],
+        &mut audit,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("同名"), "{err}");
+    assert!(!dir2.join("input").join("同名.txt").exists());
+}
+
+/// 源是符号链接 → 拒（跟随链接等于把程序目录外的内容带进来）；
+/// 目标位置被符号链接占位 → 拒（不写穿到链接指向处）
+#[cfg(unix)]
+#[test]
+fn import_rejects_symlink_source_and_symlink_target() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let picked = tmp.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let outside = tmp.path().join("secret.txt");
+    std::fs::write(&outside, b"secret").unwrap();
+    std::os::unix::fs::symlink(&outside, picked.join("link.txt")).unwrap();
+    let mut audit = |_: &str| {};
+    let err = import_inputs_core(
+        &dir,
+        &[picked.join("link.txt").to_string_lossy().to_string()],
+        &mut audit,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("符号链接"), "{err}");
+    assert!(!dir.join("input").join("link.txt").exists());
+
+    // 目标被占位：input/link.txt 是指向外部的软链，导入同名文件必须拒
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("input").join("trap.txt")).unwrap();
+    let real = picked.join("trap.txt");
+    std::fs::write(&real, b"payload").unwrap();
+    let err =
+        import_inputs_core(&dir, &[real.to_string_lossy().to_string()], &mut audit).unwrap_err();
+    assert!(err.to_string().contains("符号链接"), "{err}");
+    assert_eq!(
+        std::fs::read(&outside).unwrap(),
+        b"secret",
+        "不得写穿到链接指向的外部文件"
+    );
+}
+
+/// 只能导入文件：目录源拒
+#[test]
+fn import_rejects_directory_source() {
+    let (tmp, _conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let picked = tmp.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let mut audit = |_: &str| {};
+    let err =
+        import_inputs_core(&dir, &[picked.to_string_lossy().to_string()], &mut audit).unwrap_err();
+    assert!(err.to_string().contains("只能导入文件"), "{err}");
+    assert!(!dir.join("input").join("picked").exists());
+}
+
 #[test]
 fn app_id_rejects_non_component_values() {
     // `apps_root.join(id)` 必须恰好落在 `apps/<id>/`：单个 "." 会把目录折叠回

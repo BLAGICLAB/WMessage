@@ -150,6 +150,13 @@ function routeInvoke(cmd: string, args: Record<string, unknown>) {
       );
     case "apps_run":
       return Promise.resolve(RUN_RESULT);
+    // 文件夹模式的运行前两步：清空 input/ → 选文件 → 复制进去
+    case "apps_clear_input":
+      return Promise.resolve(2);
+    case "pick_files_dialog":
+      return Promise.resolve(["/Users/t/Desktop/本月.xlsx"]);
+    case "apps_import_inputs":
+      return Promise.resolve(["本月.xlsx"]);
     default:
       return Promise.resolve(null);
   }
@@ -189,6 +196,65 @@ describe("AppsPage", () => {
     expect(screen.getByText("「工资单匹配」运行完成")).toBeInTheDocument();
     expect(screen.getByText("1.2s")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("apps_run", expect.anything());
+  });
+
+  it("文件夹模式点运行：先清空 input/ → 选文件 → 导入 → 才运行", async () => {
+    render(<AppsPage />);
+    await screen.findByText("工资单匹配");
+    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
+    expect(await screen.findByText(/运行完成/)).toBeInTheDocument();
+    const order = invokeMock.mock.calls.map((c) => c[0] as string);
+    const at = (name: string) => order.indexOf(name);
+    expect(at("apps_clear_input")).toBeGreaterThanOrEqual(0);
+    expect(at("pick_files_dialog")).toBeGreaterThan(at("apps_clear_input"));
+    expect(at("apps_import_inputs")).toBeGreaterThan(at("pick_files_dialog"));
+    expect(at("apps_run")).toBeGreaterThan(at("apps_import_inputs"));
+    // 只选文件：不给文件夹入口
+    expect(invokeMock).toHaveBeenCalledWith("pick_files_dialog", {
+      directory: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("apps_import_inputs", {
+      args: { id: "wage-match", paths: ["/Users/t/Desktop/本月.xlsx"] },
+    });
+  });
+
+  it("取消选文件：input/ 已清空，不运行并把这件事说清", async () => {
+    invokeMock.mockImplementation((cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "pick_files_dialog") return Promise.resolve([]);
+      return routeInvoke(cmd, args);
+    });
+    render(<AppsPage />);
+    await screen.findByText("工资单匹配");
+    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
+    expect(
+      await screen.findByText(/没有选择文件，本次未运行/),
+    ).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith(
+      "apps_clear_input",
+      expect.anything(),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith("apps_run", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "apps_import_inputs",
+      expect.anything(),
+    );
+  });
+
+  it("表单模式不碰 input/：直接运行", async () => {
+    render(<AppsPage />);
+    await screen.findByText("日报汇总");
+    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[1]);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_run", expect.anything()),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "apps_clear_input",
+      expect.anything(),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "pick_files_dialog",
+      expect.anything(),
+    );
   });
 
   it("点「运行历史」展开历史面板列出记录", async () => {

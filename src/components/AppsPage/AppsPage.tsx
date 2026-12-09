@@ -19,8 +19,10 @@ import {
   AppRun,
   AppVersionMeta,
   archiveApp,
+  clearAppInput,
   createApp,
   deleteApp,
+  importAppInputs,
   listActiveApps,
   listArchivedApps,
   listAppRuns,
@@ -28,6 +30,7 @@ import {
   fmtTimeoutSecs,
   openAppOutput,
   parseInputSchema,
+  pickInputFiles,
   restoreAppVersion,
   runApp,
   unarchiveApp,
@@ -57,6 +60,8 @@ export function AppsPage() {
   const [lastRuns, setLastRuns] = useState<Record<string, AppRun | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
+  /** 运行前清空 input/ 后用户取消选文件：input/ 已空、没运行，必须说清 */
+  const [notice, setNotice] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<{
     appId: string;
     appName: string;
@@ -128,25 +133,38 @@ export function AppsPage() {
     }
   };
 
-  const handleRun = (a: App) => {
+  const handleRun = async (a: App) => {
     setRunning(a.id);
-    runApp(a.id, null, undefined)
-      .then((r) => {
-        // 后端对脚本失败（exit_code != 0）也返回 Ok——横幅必须自己分状态，
-        // 否则失败也弹绿色「运行完成」，与系统通知的「运行失败」打架
-        setLastResult({
-          appId: a.id,
-          appName: a.name,
-          durationMs: r.durationMs,
-          summary: r.summary,
-          failed: r.exitCode !== 0,
-        });
-        loadLastRun(a.id);
-      })
-      .catch((e) => {
-        handleCommandError(e, `运行 ${a.name}`);
-      })
-      .finally(() => setRunning(null));
+    setNotice(null);
+    try {
+      // 文件夹模式：每次运行先清空 input/，再让用户选本次输入（多选文件），
+      // 复制进去才跑——旧输入不再混进本次运行
+      if (parseInputSchema(a.inputSchema)?.kind !== "form") {
+        await clearAppInput(a.id);
+        const picked = await pickInputFiles();
+        if (picked.length === 0) {
+          // 取消 = 不运行：input/ 已经清空，这件事必须让用户看见
+          setNotice(`已清空「${a.name}」的 input/，没有选择文件，本次未运行。`);
+          return;
+        }
+        await importAppInputs(a.id, picked);
+      }
+      const r = await runApp(a.id, null, undefined);
+      // 后端对脚本失败（exit_code != 0）也返回 Ok——横幅必须自己分状态，
+      // 否则失败也弹绿色「运行完成」，与系统通知的「运行失败」打架
+      setLastResult({
+        appId: a.id,
+        appName: a.name,
+        durationMs: r.durationMs,
+        summary: r.summary,
+        failed: r.exitCode !== 0,
+      });
+      loadLastRun(a.id);
+    } catch (e) {
+      handleCommandError(e, `运行 ${a.name}`);
+    } finally {
+      setRunning(null);
+    }
   };
 
   return (
@@ -191,6 +209,20 @@ export function AppsPage() {
         />
       )}
 
+      {notice && (
+        <div className="flex shrink-0 items-center gap-2 rounded-[var(--r-md)] border border-[var(--edge)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--t3)]">
+          <span className="min-w-0 flex-1">{notice}</span>
+          <button
+            type="button"
+            className="nm-icon-btn h-6 w-6 shrink-0"
+            aria-label="关闭提示"
+            onClick={() => setNotice(null)}
+          >
+            <X size={13} aria-hidden />
+          </button>
+        </div>
+      )}
+
       {showArchived ? (
         archived.length === 0 ? (
           <EmptyState
@@ -229,7 +261,7 @@ export function AppsPage() {
               app={a}
               lastRun={lastRuns[a.id]}
               running={running === a.id}
-              onRun={() => handleRun(a)}
+              onRun={() => void handleRun(a)}
               onArchive={() => handleArchive(a)}
               onChanged={reload}
             />

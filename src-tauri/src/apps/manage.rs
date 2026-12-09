@@ -404,6 +404,113 @@ fn reject_symlink_target(target: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
+// ── 输入导入（程序页用户动作：清空 input/ + 把选中的文件复制进去）──
+
+/// 清空 `input/`：里面的条目逐个移入系统回收站（可恢复），目录本身保留。
+///
+/// 用回收站而不是硬删：`input/` 里可能是用户手工放进来的原件，清错了还能找回。
+/// `remove` 是删除动作的注入点——生产走 `trash::delete`，单测传普通删除，
+/// 免得测试往用户真实的废纸篓里扔垃圾。
+pub fn clear_input_with(
+    dir: &Path,
+    remove: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<usize, CommandError> {
+    let input = dir.join("input");
+    // 目录契约：input/ 不存在（老程序 / 被误删）就补出来，清空后目录必须在
+    std::fs::create_dir_all(&input).map_err(|e| CommandError::IoError(e.to_string()))?;
+    let entries = std::fs::read_dir(&input).map_err(|e| CommandError::IoError(e.to_string()))?;
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|e| CommandError::IoError(e.to_string()))?;
+        let path = entry.path();
+        remove(&path).map_err(|e| {
+            CommandError::IoError(format!("清空 input/ 失败（{}）：{e}", path.display()))
+        })?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// 生产口径：条目移入系统回收站（macOS 废纸篓 / Windows 回收站 / Linux gio trash）。
+pub fn clear_input_core(dir: &Path) -> Result<usize, CommandError> {
+    clear_input_with(dir, &|p| trash::delete(p).map_err(|e| e.to_string()))
+}
+
+/// 导入输入：把用户选中的文件**复制**进 `input/`（原件不动）。
+///
+/// 整批预检，任何一条不合法就整批拒绝——不留「导了一半」的状态：
+/// - 源必须是普通文件且不是符号链接（跟随链接等于把程序目录外的内容带进来）
+/// - 目标只取源的文件名，天然落在 `input/` 内；目标位置被符号链接占位同样拒
+/// - 重名（批内重复，或 `input/` 里已有同名）整批拒绝并点名，不静默覆盖
+///
+/// 复制走 `zone_id::copy_file`：文档/图片类副本顺带剥掉「来自互联网」标记
+/// （Windows 上 Office 会把带标记的副本当外来文件走受保护视图）。剥不掉只记
+/// 审计不中断——标记只影响打开路径，文件本身是好的。
+pub fn import_inputs_core(
+    dir: &Path,
+    sources: &[String],
+    audit: &mut dyn FnMut(&str),
+) -> Result<Vec<String>, CommandError> {
+    let input = dir.join("input");
+    std::fs::create_dir_all(&input).map_err(|e| CommandError::IoError(e.to_string()))?;
+    let mut plan: Vec<(std::path::PathBuf, std::path::PathBuf, String)> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    for src in sources {
+        let src_path = Path::new(src);
+        let meta =
+            std::fs::symlink_metadata(src_path).map_err(|e| CommandError::InvalidArgument {
+                field: "paths".into(),
+                value: src.clone(),
+                reason: format!("读不到这个文件：{e}"),
+            })?;
+        if meta.file_type().is_symlink() {
+            return Err(CommandError::InvalidArgument {
+                field: "paths".into(),
+                value: src.clone(),
+                reason: "不导入符号链接（跟随链接会把程序目录之外的内容带进来）".into(),
+            });
+        }
+        if !meta.is_file() {
+            return Err(CommandError::InvalidArgument {
+                field: "paths".into(),
+                value: src.clone(),
+                reason: "只能导入文件（文件夹、设备等不受理）".into(),
+            });
+        }
+        // 只取文件名：目标恒为 input/<name>，不接受任何路径分量，天然出不去
+        let Some(name) = src_path.file_name().and_then(|n| n.to_str()) else {
+            return Err(CommandError::InvalidArgument {
+                field: "paths".into(),
+                value: src.clone(),
+                reason: "取不到文件名".into(),
+            });
+        };
+        let dst = input.join(name);
+        reject_symlink_target(&dst)?;
+        let dup_in_batch = plan.iter().any(|(_, _, n)| n == name);
+        if dup_in_batch || dst.exists() {
+            conflicts.push(name.to_string());
+            continue;
+        }
+        plan.push((src_path.to_path_buf(), dst, name.to_string()));
+    }
+    if !conflicts.is_empty() {
+        return Err(CommandError::InvalidArgument {
+            field: "paths".into(),
+            value: conflicts.join("、"),
+            reason: "input/ 里已存在同名文件（或本次选了重名的两个文件）：整批未导入，请先处理重名"
+                .into(),
+        });
+    }
+    let mut imported = Vec::with_capacity(plan.len());
+    for (src, dst, name) in plan {
+        crate::platform::zone_id::copy_file(&src, &dst, audit)
+            .map_err(|e| CommandError::IoError(format!("复制「{name}」进 input/ 失败：{e}")))?;
+        imported.push(name);
+    }
+    Ok(imported)
+}
+
 // ── 创建（草稿）核 ──
 
 /// apps_create 领域核：防重名 → 校验 → 文件集落盘 → 落库草稿。

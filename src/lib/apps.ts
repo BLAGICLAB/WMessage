@@ -114,6 +114,24 @@ export function runApp(
   });
 }
 
+/** 清空程序的 `input/`：条目移入系统回收站（可恢复），目录本身保留。
+ *  程序页点「运行」的第一步——本次运行只带这次导入的输入。返回清掉的条目数。 */
+export function clearAppInput(id: string): Promise<number> {
+  return invoke<number>("apps_clear_input", { id });
+}
+
+/** 选本次运行的输入文件（Rust 原生对话框，多选文件；不受理文件夹）。
+ *  取消 = 空数组。 */
+export function pickInputFiles(): Promise<string[]> {
+  return invoke<string[]>("pick_files_dialog", { directory: false });
+}
+
+/** 把选中的文件**复制**进程序的 `input/`（原件不动）。返回导入的文件名。
+ *  整批预检：重名 / 符号链接 / 非文件任一命中就整批拒绝，不留导了一半的状态。 */
+export function importAppInputs(id: string, paths: string[]): Promise<string[]> {
+  return invoke<string[]>("apps_import_inputs", { args: { id, paths } });
+}
+
 /** 上架。`app.py` 等脚本必须已先落在 `{data_dir}/apps/<id>/` 下；
  *  命令只登记元数据 + 检查脚本可读。
  *  status 推荐传 'enabled'（M1 阶段用，不存在 draft 流程） */

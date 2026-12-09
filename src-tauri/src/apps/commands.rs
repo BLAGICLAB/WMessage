@@ -130,6 +130,91 @@ pub async fn apps_run(app: AppHandle, args: RunArgs) -> CommandResult<AppRunResu
     Ok(res)
 }
 
+/// 读一行**可操作**的程序：存在且未归档（清空 input/ 与导入输入共用）
+async fn load_active_app(app: &AppHandle, id: &str) -> CommandResult<App> {
+    let app2 = app.clone();
+    let id2 = id.to_string();
+    let a = tauri::async_runtime::spawn_blocking(move || {
+        db_apps::get_app(&open_db_or(&app2)?, &id2)
+            .map_err(CommandError::DbError)?
+            .ok_or_else(|| CommandError::TaskNotFound(id2.clone()))
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("程序读取线程 join 失败：{e}")))??;
+    if a.status == mc::STATUS_ARCHIVED {
+        return Err(CommandError::InvalidArgument {
+            field: "id".into(),
+            value: a.status.clone(),
+            reason: "已归档程序不可导入输入".into(),
+        });
+    }
+    Ok(a)
+}
+
+/// 清空程序的 `input/`：条目移入系统回收站（可恢复），目录本身保留。
+/// 程序页点「运行」的第一步——本次运行只带这次导入的输入。
+#[tauri::command]
+pub async fn apps_clear_input(app: AppHandle, id: String) -> CommandResult<usize> {
+    load_active_app(&app, &id).await?;
+    let dir = apps_runner::app_dir(&app, &id);
+    let cleared =
+        tauri::async_runtime::spawn_blocking(move || crate::apps::manage::clear_input_core(&dir))
+            .await
+            .map_err(|e| CommandError::Internal(format!("清空 input 线程 join 失败：{e}")))?;
+    let cleared = cleared?;
+    crate::audit_event!(
+        &app,
+        crate::audit::AuditLevel::Info,
+        "apps.input_cleared",
+        "app" => id,
+        "removed" => cleared.to_string(),
+    );
+    Ok(cleared)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportInputsArgs {
+    pub id: String,
+    pub paths: Vec<String>,
+}
+
+/// 把用户选中的文件**复制**进程序的 `input/`（原件不动）。
+/// 整批预检：重名 / 符号链接 / 非文件任一命中就整批拒绝，不留「导了一半」的状态。
+#[tauri::command]
+pub async fn apps_import_inputs(
+    app: AppHandle,
+    args: ImportInputsArgs,
+) -> CommandResult<Vec<String>> {
+    load_active_app(&app, &args.id).await?;
+    let dir = apps_runner::app_dir(&app, &args.id);
+    let paths = args.paths;
+    let id_for_audit = args.id.clone();
+    let app_for_audit = app.clone();
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        let mut audit = |msg: &str| {
+            crate::audit_event!(
+                &app_for_audit,
+                crate::audit::AuditLevel::Warn,
+                "apps.import_zone_strip_failed",
+                "detail" => crate::bot::truncate_for_log(msg, 200)
+            );
+        };
+        crate::apps::manage::import_inputs_core(&dir, &paths, &mut audit)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("导入输入线程 join 失败：{e}")))?;
+    let imported = imported?;
+    crate::audit_event!(
+        &app,
+        crate::audit::AuditLevel::Info,
+        "apps.inputs_imported",
+        "app" => id_for_audit,
+        "count" => imported.len().to_string(),
+    );
+    Ok(imported)
+}
+
 /// 上架（手工路径；M2 起 AI 走 bot 工具 apps_create 落草稿，不走本命令）。
 /// 脚本文件必须已落在 `{data_dir}/apps/<id>/` 下，命令只登记元数据 + 检查脚本可读
 #[derive(Deserialize)]
