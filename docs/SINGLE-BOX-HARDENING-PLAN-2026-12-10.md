@@ -5,7 +5,7 @@
 >
 > **基线**：取证基线 HEAD `00e10b09`；批 0 执行完 HEAD `11073326`（本地 `main`，未推送）。
 >
-> **状态**：批 0 四条 P0 **已全部执行完**（§三）；批 1–批 4 尚未开始。
+> **状态**：批 0 四条 P0 **已全部执行完**（§三）；批 1 八条 **已全部执行完**（§4.2）；批 2–批 4 尚未开始。
 >
 > **行号口径**：各条「证据」里的 `文件:行号` 是**取证当时**的行号。批 0 已改动其中若干文件
 > （`bot/mcp/mount.rs`、`db/paths.rs`、`ui/mod.rs`、`bot_ui.rs`、`bot/services/*`、`bot/procs.rs`），
@@ -70,6 +70,23 @@
 | 1-8 | journal_replay 太晚 | 只覆盖文件迁移，且在启动 60s 后首轮轮询才跑（`migration/run.rs:390-393`） | 提到 setup 的 blocking 线程，与其它启动清扫同批 |
 
 > 1-6 的行号已被 0-4 挪动（`db/paths.rs` 加了 `atomic_write_via_tmp` 内核），按现码复核。
+
+### 4.2 执行结果（2026-12-10，`963cfadf..da56b01a`）
+
+| # | 提交 | 实际改法 | 与原案的偏离 | 锚点 / 验证 |
+|---|---|---|---|---|
+| 1-6 | `963cfadf` | 删 `copy_legacy_db` + `remove_staging` + `wal_sidecar`（现码复核：`probe_dir` 除 cargo test 隔离分支外恒返回 `app_data`，生产恒同路径不可达；测试进程下该分支反而会把真实用户库拷进测试隔离目录）+ 删 `open_db` 的 legacy 拷贝分支 + 删 `db/tests/legacy_wal.rs` | 无 | 全量 cargo/vitest 绿；`grep copy_legacy_db` 零命中 |
+| 1-4 | `7fddcaa6` + `da56b01a` | `open_db` 拆 `open_db_inner`，schema 序列抽 `apply_schema` 包进单个 `unchecked_transaction`，提交前落 `PRAGMA user_version = SCHEMA_VERSION`（`SCHEMA_VERSION=1`，migrations.rs，仅诊断）；`ensure_task_id_nullable` 感知外层事务（事务内不再自带 BEGIN/COMMIT 与 FK 开关） | 原案没提的坑：版本戳**每次都写**会把稳态 open_db 变成写事务，并行打开互相顶锁（实测 bot_chat 轮询测试被顶挂）→ `da56b01a` 改为只在值不一致时写，稳态回到只读事务 | `db::tests::schema_tx` 3 例（版本戳 / 序列中途失败整体回滚 / 事务内表重建）+ subagents 既有 standalone 重建测试仍过 |
+| 1-5 | `ecc05073` | 新模块 `db/integrity.rs`：启动后台（照 ort_env 口径）open_db → quick_check；打开失败与 quick_check 异常各自 resolve+insert 服务告警（`db_integrity`，正文含数据目录）+ 审计 `db.open_failed` / `db.quick_check_failed`；干净收掉历史告警 | 原案只要求 quick_check；顺手把 1-7 的「启动期升格为一次性服务告警」一并落地（打开失败同一条自检线） | `db::integrity` 3 例（健康/损坏文件/汇总截 3 条） |
+| 1-7 | `da56b01a` 同批 + `db_open_data_dir` | `open_db` 失败文案统一包 `数据库打开失败（数据目录 <path>）：…`（所有 db 命令的打开失败都带目录）；设置页数据卡「打开数据目录」按钮（`db_open_data_dir` 命令走 opener 插件） | 文案方案从「前端拼接目录」改为「后端统一包」——前端拿不到目录且改一处即全链路生效 | tsc/oxlint/vitest 绿；实机观察入 ACC-P-28 |
+| 1-8 | `7310b09a` | 轮询线程的启动 replay 抽成 `replay_pending_at_startup`（守卫有界等待语义原样保留），setup 以 `spawn_blocking` 即跑；轮询线程只剩自动迁移 | 无 | `migration` 100 例全过 |
+| 1-1 | `e8a96758` + `d18f83df` + `e0e50430` | 新模块 `db/backup.rs`：备份 = rusqlite **backup feature**（Cargo 新开 rusqlite 自带 feature，非新外部依赖——在线快照防并发撕裂）→ 快照 quick_check → manifest（表行数动态枚举 + 覆盖面 7 项标注 + 密钥需重录清单）→ zip；恢复 = 预览（sha 对拍 + 临时目录 quick_check）→ 暂存（pending + flag 原子写）→ 启动顶端 `apply_pending_restore` 原子替换（旧库让位 `wmessage.db.pre-restore` 单代保底、旧边车随旧库走、崩溃窗口全覆盖、sha 闸 fail-closed）；前端 `DbBackupPanel` 卡（备份/预览弹窗/确认） | **恢复生效必须重启**（原案「原子替换」未说明时机：进程内多连接无法热替换库文件——旧连接继续写旧 inode，新库必然收不到写入分叉）；备份 staging 文件名缀 uuid（并发备份不互踩） | `db::tests::backup` 11 例（roundtrip/篡改拒收/暂存与标记/启动替换五态/导出内核 2 例）+ 前端 3 例 |
+| 1-2 | `e0e50430`（覆盖面）+ `cdc979cc`（导出） | manifest 覆盖面 7 项逐项「已含/未含」；聊天记录与作业/提醒 JSON 导出（`bot_history_export` / `scheduled_jobs_export`，与 tasks_export 同形：路径闸 + 写锁 + 原子落盘 + 审计），设置页数据卡加两个导出行 | 导出定为**单向留档**，无导入（聊天/作业恢复走整库备份恢复）——SPEC 已写明口径 | 导出内核 2 例 + 组件测试 |
+| 1-3 | `e8a96758` | manifest `secretsReentry`：主四 slot + 按配置枚举厂商 key（与 `bot_get_config` 的 vendor_keys 同口径）+ MCP 服务器机密（`mcp:{id}`）与 OAuth 令牌（`mcp-oauth:{id}`，oauth.rs 补 `oauth_has_token` 探测）的在场性；只记 slot 名与在场性、不读值；探测故障按「未配置」降级 | 无 | 随备份 roundtrip（注入桩）过；真钥匙串探测属实机欠账（ACC-P-25 缺口） |
+
+**验证汇总**（HEAD `da56b01a`）：`cargo test --lib` 2568 passed / 0 failed；前端 vitest 1315 passed（130 文件）；`audit_acceptance_matrix.py` 9 passed（SPEC 6-131~6-134 ↔ 矩阵 ↔ ACC-P-25~P-28 三方对拍）；clippy / fmt / tsc / oxlint / knip 全绿。新功能已登记 SPEC §6 四条（整库备份与恢复 / 聊天记录导出 / 定时作业与提醒导出 / 数据库完整性自检与打开失败告警）。
+
+**批 1 执行期间的四笔连带**：① 前端 knip 抓到 `getDataDirPath` 死导出 → 删（`db_open_data_dir` 返回值已含路径，`db_data_dir` 命令随之失去调用方一并删）；② 备份测试最初借 mock app 开共享测试库，backup API 快照与并行写者互踩（`database is locked`）→ `d18f83df` 改纯 `&Connection` 内核、测试自建库文件；③ schema_tx 测试暴露 `PRAGMA user_version` 每开必写的问题（见 1-4 行）；④ SPEC/矩阵/卡四条新功能同步（见验证汇总）。
 
 ## 五、批 2 · 能力面收敛
 

@@ -477,3 +477,72 @@
 - **证据**：已结束区截图（含展开的记录）+ scheduled_job_runs 查询输出 + 手动删除前后的对比查询
 - **失败处置**：先分「功能坏了」还是「数据没了」——查 `scheduled_job_runs` 有行但界面不显示 = 界面问题；表里没行 = 执行记录本就没落（查 bot.log 的 `sched_job_finalize_skip`）
 - **缺口补验**：实机未跑（一次性作业到点消费后的已结束区、失败重试的聚合展示、手动删除级联）；30 天保留期的到期清扫未实机验证
+
+### ACC-P-25 · 整库备份与恢复
+
+- **SPEC**：6-131
+- **层级**：L1（自动档 `src-tauri/src/db/backup.rs` + `src-tauri/src/db/tests/backup.rs` 11 例 + `src/components/SettingsPage/DbBackupPanel.test.tsx` 3 例）+ 实机观察
+- **前置**：应用已启动，设置页「数据管理」分区可见「数据备份与导出」卡
+- **步骤**：
+  1. 点「备份」→ 存盘对话框默认名 `wmessage-backup-YYYYMMDD.zip` → 保存。结果行报表数/总行数/包大小与「密钥 N/M 项在场」。
+  2. `unzip -l <备份包>` → 恰两个条目 `manifest.json` + `wmessage.db`；`jq '.tables | length' <(unzip -p 包 manifest.json)` ≥ 10，`jq .coverage` 里 `secrets` 项 `included=false`。
+  3. 点「恢复」→ 选刚导出的包 → 预览弹窗显示导出时间/版本/库大小/完整性「正常」/逐表行数/覆盖面清单/需重录清单。
+  4. 点「确认恢复（重启生效）」→ 结果行报「重启应用后生效」；查数据目录出现 `wmessage.db.pending-restore` 与 `runtime/flags/db-restore-pending.flag`。
+  5. 重启应用 → 启动后任务/聊天数据与备份时点一致；数据目录出现 `wmessage.db.pre-restore`（恢复前旧库保底）；flag 与 pending-restore 消失。
+  6. 插曲恢复：重启前往库里写一条新任务卡 → 恢复生效后这条卡消失（回到备份时点，SPEC 已写明口径）。
+- **判据**：
+  1. 【可核对】快照一致性走 SQLite 在线备份 API——`grep -n "rusqlite::backup::Backup" src-tauri/src/db/backup.rs` 命中（裸拷在并发写窗口会撕裂）。
+  2. 【可核对】暂存库过 quick_check 才写标记——`grep -n "quick_check_result" src-tauri/src/db/backup.rs` 在 restore_stage_in 内命中。
+  3. 【可核对】启动替换在一切 open_db 之前——`grep -n "apply_pending_restore" src-tauri/src/lib.rs` 命中 setup 首段；旧边车随旧库走（`for ext in ["-wal", "-shm"]`）。
+  4. 【可观测】审计留痕——`db.backup` / `db.backup_inspected` / `db.restore_staged` / `db.restore_applied` 在 bot.log 可查。
+  5. 【可核对】sha 闸 fail-closed——`grep -n "备份包已损坏" src-tauri/src/db/backup.rs` 命中拒收路径。
+- **证据**：备份包清单输出 + 预览弹窗截图 + 重启前后数据对比查询
+- **失败处置**：恢复没生效先查 flag 是否还在 flags/（SwapFailed 会保留待重试）；查 bot.log 的 `db.restore_*` 事件
+- **缺口补验**：实机未跑（真库 zip、重启替换、版本不匹配提示）；真钥匙串在场性探测单测走注入桩未验
+
+### ACC-P-26 · 聊天记录导出
+
+- **SPEC**：6-132
+- **层级**：L1（自动档 `src-tauri/src/db/tests/backup.rs` 1 例）+ 实机观察
+- **前置**：至少一个含数条消息的会话
+- **步骤**：
+  1. 设置页「数据备份与导出」卡 →「导出聊天记录」→ 存盘对话框默认名 `wmessage-chat-YYYYMMDD.json`。
+  2. 打开 JSON：`version`/`exportedAt`/`sessions`/`messages` 四键齐全；messages 按 `sessionId + ord` 排序，含 role/content/thinking/tools/turnStatus/msgId/traceId 全列。
+- **判据**：
+  1. 【可核对】与任务导出同口径（路径闸 + 写锁 + 原子落盘 + 审计）——`grep -n "check_export_path_gate" src-tauri/src/db/backup.rs` 命中。
+  2. 【可观测】审计 `bot_history_export` 在 bot.log 可查。
+  3. 【可核对】单向导出无导入——`grep -rn "bot_history_import" src-tauri/src` 零命中（恢复走整库备份恢复）。
+- **证据**：导出文件内容节选 + bot.log 审计行
+- **缺口补验**：实机未跑（save 对话框落盘、文件可读）
+
+### ACC-P-27 · 定时作业与提醒导出
+
+- **SPEC**：6-133
+- **层级**：L1（自动档 `src-tauri/src/db/tests/backup.rs` 1 例）+ 实机观察
+- **前置**：有一个定时作业与一条提醒（空表也行，信封 shape 是主要判据）
+- **步骤**：「导出定时作业与提醒」→ 存盘 → JSON 含 `version`/`exportedAt`/`jobs`/`reminders`，行内容与定时页可见条目一致。
+- **判据**：
+  1. 【可核对】信封与装载走既有单源加载器——`grep -n "load_scheduled_jobs\|load_reminders" src-tauri/src/db/backup.rs` 命中。
+  2. 【可观测】审计 `scheduled_jobs_export` 在 bot.log 可查。
+- **证据**：导出文件 + 定时页对照截图
+- **缺口补验**：实机未跑
+
+### ACC-P-28 · 数据库完整性自检与打开失败告警
+
+- **SPEC**：6-134
+- **层级**：L1（自动档 `src-tauri/src/db/integrity.rs` 3 例 + `src-tauri/src/db/tests/schema_tx.rs` 3 例）+ 实机观察
+- **前置**：应用已启动
+- **步骤**：
+  1. 正常启动：通知中心无 db_integrity 告警（quick_check 干净时收掉历史告警）。
+  2. 损坏注入：备份库后向 `wmessage.db` 中段写入垃圾字节 → 重启 → 通知中心出现「数据库完整性自检未通过」服务告警，正文含 quick_check 异常摘要与「建议用备份恢复」；bot.log 有 `db.quick_check_failed`。
+  3. 打开失败注入：把 `wmessage.db` 换成非 SQLite 文件 → 重启 → 「数据库打开失败」告警，正文含**数据目录**完整路径。
+  4. 设置页「数据备份与导出」→「打开」→ 系统文件管理器定位到数据目录。
+- **判据**：
+  1. 【可核对】自检照 ort_env 口径——`grep -n "insert_service_alert" src-tauri/src/db/integrity.rs` 命中，`SERVICE_ID = "db_integrity"`。
+  2. 【可核对】干净收掉历史告警——`grep -n "resolve_service_alert" src-tauri/src/db/integrity.rs` 命中成功分支。
+  3. 【可核对】open_db 失败文案带目录——`grep -n "数据库打开失败（数据目录" src-tauri/src/db/mod.rs` 命中。
+  4. 【可核对】schema 序列单事务——`grep -n "unchecked_transaction" src-tauri/src/db/mod.rs` 命中 open_db_inner；`grep -n "apply_schema_failure_rolls_back" src-tauri/src/db/tests/schema_tx.rs` 命中回滚锚点。
+  5. 【可核对】journal replay 提前——`grep -n "replay_pending_at_startup" src-tauri/src/lib.rs` 命中 setup 段。
+- **证据**：告警截图 + bot.log 事件行 + 损坏注入前后的备份对照
+- **失败处置**：告警没弹先查通知中心的 service_alert 过滤；损坏注入误伤真实库时用 ACC-P-25 的备份恢复
+- **缺口补验**：实机未跑（损坏注入/打开失败注入两条注入路径）
