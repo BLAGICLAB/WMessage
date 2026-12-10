@@ -190,6 +190,24 @@ fn registry() -> &'static Mutex<NameRegistry> {
 /// 字段每次保存都会被静默抹掉（抹掉 = 重新放开），等于给一个看似可配的开关。
 pub(crate) const BLOCKED_TOOL_NAMES: &[&str] = &["browser_run_code_unsafe"];
 
+/// 宿主是否拒绝挂载该工具（按服务器侧**原始**工具名）。屏蔽名单匹配的单一事实源：
+/// 挂载、设置页计数、「查看工具」的标注三处都走它，免得口径各写一份后漂移。
+pub(crate) fn is_blocked_tool_name(tool_name: &str) -> bool {
+    BLOCKED_TOOL_NAMES.contains(&tool_name)
+}
+
+/// 一台服务器的工具里，宿主会挂给模型的条数（设置页计数用）。
+///
+/// 与 `build_mounted_tools` 同口径，所以面板上的数字 = 模型真能调到的数量。
+/// 不含全局 `MAX_TOTAL_MOUNTED_TOOLS` 那一层：那是跨服务器保序截断，单台计数
+/// 反映不了（触顶时靠后的服务器整台被截掉，另行留痕）。
+pub(crate) fn mountable_tool_count(tools: &[Tool]) -> usize {
+    tools
+        .iter()
+        .filter(|t| !is_blocked_tool_name(t.name.as_ref()))
+        .count()
+}
+
 /// 构建挂载条目（纯函数内核，单测直打）。函数名全局唯一：
 /// 同 base 撞名加 `_2`/`_3`；后缀撞到**真实工具名**也继续递增
 ///（评审：A 服务器有 "read" 和 "read 2"、B 服务器（同前缀）有 "read" 时，
@@ -206,7 +224,7 @@ pub(crate) fn build_mounted_tools(
         for t in tools {
             let tool_name: &str = t.name.as_ref();
             // 屏蔽名单先于名字分配：被屏蔽的工具不进登记簿，dispatch 反查不到
-            if BLOCKED_TOOL_NAMES.contains(&tool_name) {
+            if is_blocked_tool_name(tool_name) {
                 continue;
             }
             if out.len() >= MAX_TOTAL_MOUNTED_TOOLS {
@@ -662,6 +680,30 @@ mod tests {
             body.contains("browser_navigate"),
             "其余工具照常挂载：{body}"
         );
+    }
+
+    /// 面板计数与挂载同口径：屏蔽名单里的工具不计入——设置页那个「N 个工具」
+    /// 必须等于模型真能调到的数量，否则面板显示 25、模型只看到 24。
+    #[test]
+    fn mountable_count_matches_what_gets_mounted() {
+        let tools = vec![
+            tool("browser_run_code_unsafe", "RCE"),
+            tool("browser_navigate", "导航"),
+            tool("browser_snapshot", "快照"),
+        ];
+        assert_eq!(mountable_tool_count(&tools), 2, "屏蔽名不计入面板计数");
+        let mounted = build_mounted_tools(
+            &[server("s1", "playwright", tools.clone())],
+            &mut NameRegistry::default(),
+        );
+        assert_eq!(
+            mountable_tool_count(&tools),
+            mounted.len(),
+            "计数口径必须与实际挂载条数一致（同一份清单，模型看到几个就是几个）"
+        );
+        assert!(is_blocked_tool_name("browser_run_code_unsafe"));
+        assert!(!is_blocked_tool_name("browser_navigate"));
+        assert_eq!(mountable_tool_count(&[]), 0, "空清单计数为 0");
     }
 
     #[test]

@@ -249,6 +249,28 @@ describe("McpPanel", () => {
     expect(screen.getByText(/读文件/)).toBeInTheDocument();
   });
 
+  it("工具展开：宿主屏蔽的工具要标出来（面板计数不含它，清单里仍看得见）", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_status") return SAMPLE_STATUS;
+      if (cmd === "mcp_server_tools")
+        return [
+          { name: "browser_navigate", description: "导航" },
+          {
+            name: "browser_run_code_unsafe",
+            description: "RCE",
+            blocked: true,
+          },
+        ];
+      return null;
+    });
+    render(<McpPanel />);
+    await flush();
+    fireEvent.click(screen.getAllByText("工具")[0]);
+    await flush();
+    expect(screen.getByText("browser_run_code_unsafe")).toBeInTheDocument();
+    expect(screen.getByText(/宿主已屏蔽/)).toBeInTheDocument();
+  });
+
   it("内置条目：标「内置」、不给删除按钮，开关照常可点", async () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) =>
       cmd === "mcp_status" ? BUILTIN_STATUS : [],

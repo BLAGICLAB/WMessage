@@ -180,6 +180,7 @@ pub struct McpSlotStatus {
     /// | "down"（失败）| "absent"（进程内无槽位：未启用或还没轮到）
     pub state: String,
     pub error: Option<String>,
+    /// 宿主会挂给模型的工具数（与挂载同口径，扣掉屏蔽名单）——不是服务器侧原始条数
     pub tool_count: usize,
 }
 
@@ -1206,14 +1207,14 @@ impl McpManager {
             Some(Slot::Connected { tools, .. }) => McpSlotStatus {
                 state: "connected".into(),
                 error: None,
-                tool_count: tools.len(),
+                tool_count: super::mount::mountable_tool_count(tools),
             },
             Some(Slot::Idle {
                 tools, discovered, ..
             }) => McpSlotStatus {
                 state: if *discovered { "idle" } else { "pending" }.into(),
                 error: None,
-                tool_count: tools.len(),
+                tool_count: super::mount::mountable_tool_count(tools),
             },
             Some(Slot::Down { error, .. }) => McpSlotStatus {
                 state: "down".into(),

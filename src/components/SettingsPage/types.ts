@@ -167,8 +167,12 @@ export type McpServerStatus = {
   resourceSupported?: boolean;
 };
 
-/** 服务器已发现的工具（名称 + 描述，设置页展示用） */
-export type McpToolBrief = { name: string; description?: string | null };
+/** 服务器已发现的工具（名称 + 描述，设置页展示用）；blocked = 宿主拒绝挂载（不进模型清单） */
+export type McpToolBrief = {
+  name: string;
+  description?: string | null;
+  blocked?: boolean;
+};
 
 /** stdio 启动器白名单（与 Rust STDIO_LAUNCH_ALLOWLIST 同步——保存前后端双重把关） */
 /** 单个 per-onion 配置档（与 Rust bot_onions::OnionSummary 同形，camelCase） */

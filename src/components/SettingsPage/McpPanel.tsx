@@ -813,6 +813,12 @@ export function McpPanel({ active = true }: { active?: boolean }) {
                         <span className="font-mono text-[var(--t3)]">
                           {t.name}
                         </span>
+                        {t.blocked && (
+                          <span className="text-[var(--danger)]">
+                            {" "}
+                            · 宿主已屏蔽（不进机器人清单）
+                          </span>
+                        )}
                         {t.description && (
                           <span className="text-[var(--t5)]">
                             {" "}

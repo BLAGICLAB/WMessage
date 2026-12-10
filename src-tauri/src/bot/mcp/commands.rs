@@ -333,6 +333,9 @@ pub struct ListeningBrief {
 pub struct McpToolBrief {
     pub name: String,
     pub description: Option<String>,
+    /// 宿主拒绝挂载（不进模型清单）。仍列出来——用户该看得见服务器提供了什么，
+    /// 以及为什么面板上的计数比清单行数少。
+    pub blocked: bool,
 }
 
 /// 设置页读 MCP 状态：配置全量（含禁用）× 连接槽位合并。
@@ -464,6 +467,7 @@ pub async fn mcp_server_tools(app: AppHandle, id: String) -> CommandResult<Vec<M
         .tools_of(&id)
         .into_iter()
         .map(|t| McpToolBrief {
+            blocked: super::mount::is_blocked_tool_name(t.name.as_ref()),
             name: t.name.to_string(),
             description: t.description.as_ref().map(|d| d.to_string()),
         })
