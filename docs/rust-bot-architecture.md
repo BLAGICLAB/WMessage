@@ -352,7 +352,7 @@ src-tauri/src/
 │   │                        脱离进程组的子孙回收（带 starttime 防 PID 复用）+
 │   │                        退出确认（停不掉就报失败并把状态放回原样，不写 Exited——
 │   │                        写了等于把它从退出清理里摘掉，而它还在跑）
-│   ├── bot/services/watchdog.rs (295)  服务层「宿主死了服务也得死」看门狗：
+│   ├── bot/services/watchdog.rs (298)  服务层「宿主死了服务也得死」看门狗：
 │   │                            unix 用管道 EOF（宿主一死 → 写端关闭 → 助手 TERM 服务整组）；
 │   │                            Windows 复用 py/runtime.rs 的 Job Object（KILL_ON_JOB_CLOSE）
 │   ├── bot/services/tests.rs (62)    服务层单测的**门面**：按主题拆到下面七个测试子文件，

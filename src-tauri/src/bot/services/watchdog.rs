@@ -141,6 +141,9 @@ mod unix {
             .stdin(Stdio::from(read_end))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // 助手脚本只用 sh 内建（read / kill），不依赖任何环境变量——同样按白名单
+        // 裁剪，用户 shell 里的密钥不进这个 sh 进程（与它守护的服务同口径）。
+        crate::bot::procs::apply_child_env_allowlist(&mut cmd);
         // 自成进程组：收看门狗时不会连带宿主所在的组（宿主可能在别人的组里，
         // 按组杀会连宿主一起带走）。
         cmd.process_group(0);
