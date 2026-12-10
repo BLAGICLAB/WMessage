@@ -213,3 +213,48 @@ export function assignInsertOrder<T extends { id: string; order?: number }>(
   }
   return arr.map((t, i) => (i === idx ? { ...t, order } : t));
 }
+
+// ── 整库备份与恢复 ────────────────────────────────────────────────────────
+
+/** 备份预览（db/backup.rs BackupPreview 的前端形态） */
+export type DbBackupPreview = {
+  exportedAt: number;
+  appVersion: string;
+  platform: string;
+  schemaVersion: number;
+  schemaVersionMatches: boolean;
+  dbBytes: number;
+  dbSha256: string;
+  integrity: string;
+  tables: { name: string; rows: number }[];
+  coverage: { key: string; label: string; included: boolean; note: string }[];
+  secretsReentry: { slot: string; label: string; configured: boolean }[];
+  restartRequired: boolean;
+};
+
+/** 备份结果报告 */
+export type DbBackupReport = {
+  path: string;
+  fileName: string;
+  entries: number;
+  totalBytes: number;
+  tableKinds: number;
+  tablesTotalRows: number;
+  secretsConfigured: number;
+  secretsTotal: number;
+};
+
+/** 整库备份：在线快照打 zip 到选定路径 */
+export async function backupDbToFile(path: string): Promise<DbBackupReport> {
+  return await invoke("db_backup", { targetPath: path });
+}
+
+/** 整库备份预览（不落任何盘） */
+export async function inspectDbBackup(path: string): Promise<DbBackupPreview> {
+  return await invoke("db_inspect_backup", { path });
+}
+
+/** 整库恢复暂存（重启后生效） */
+export async function restoreDbFromFile(path: string): Promise<{ staged: boolean; restartRequired: boolean; dbBytes: number }> {
+  return await invoke("db_restore", { path });
+}

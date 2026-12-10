@@ -4,6 +4,7 @@
  *  同时挂载的（hidden 切可见性），这里只管内容。
  */
 import { DEFAULT_ARCHIVE_DAYS, MAX_ARCHIVE_DAYS } from "../../lib/archiveRule";
+import { DbBackupPanel } from "./DbBackupPanel";
 import { HomeKpiPanel } from "./HomeKpiPanel";
 import { SettingRow } from "./SettingRow";
 import { Download, Upload } from "lucide-react";
@@ -167,6 +168,9 @@ export function DataSection({
 
       {/* 首页 KPI 指标：8 选 4 + 调序，localStorage 即点即生效（首页事件同步） */}
       <HomeKpiPanel />
+
+      {/* 整库备份与恢复：在线快照 zip + 预览确认 + 暂存，重启生效 */}
+      <DbBackupPanel />
 
       {/* 执行痕迹清理（trace 三表 + 回滚快照保留期；trace_clear_before 命令） */}
       <div className="nm-card p-5">
