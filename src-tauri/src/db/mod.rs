@@ -138,8 +138,16 @@ fn open_db_inner(dir: &std::path::Path) -> Result<rusqlite::Connection, String> 
     migrations::apply_conn_pragmas(&conn)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     apply_schema(&tx)?;
-    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-        .map_err(|e| e.to_string())?;
+    // 版本戳只在不一致时写：PRAGMA user_version = N 是库头写（哪怕值没变也会
+    // 起写事务），稳态打开若每次都写，并行 open_db 会互相顶锁——实测并行测试
+    // 线程下 busy 2s 都扛不住（bot_chat 轮询测试被顶挂）
+    let current: i32 = tx
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if current != SCHEMA_VERSION {
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+            .map_err(|e| e.to_string())?;
+    }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(conn)
 }
