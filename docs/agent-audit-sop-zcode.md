@@ -193,7 +193,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 | 工具级闸 | `src-tauri/src/tool_guard.rs` | — | 任务卡执行流、子 agent 会话上下文 |
 | 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 551 | 路径闸、读写上限、变更凭证 |
 | 联网工具 | `src-tauri/src/bot_web/{destination,http,fetch,search}.rs` | — | 公网闸、目的地闸、SSRF 防护 |
-| Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1107 | rlimit、探测、进程组连坐杀 |
+| Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1102 | rlimit、探测、进程组连坐杀 |
 | Python 出网闸 | `src-tauri/src/py/seatbelt.rs` | 271 | macOS `deny network*`、自证探测、fail-closed |
 | Python 并发闸 | `src-tauri/src/py/gate.rs` | 121 | 有界并发信号量（许可 2）+ EXITING 复查 |
 | AST 探查 | `src-tauri/src/py/ast.rs` | 954 | **仅 Python**；只解析不执行 |

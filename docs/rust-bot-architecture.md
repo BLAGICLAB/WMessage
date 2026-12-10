@@ -252,7 +252,7 @@ src-tauri/src/
 │   ├── bot/mcp/mod.rs   模块声明
 │   ├── bot/mcp/config.rs        McpServerConfig/校验（stdio 启动器白名单、URL 公网闸、
 │   │                            normalize/timeout 钳制）+ 工具命名 mcp_tool_name/tool_prefix
-│   ├── bot/mcp/manager.rs (1461)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
+│   ├── bot/mcp/manager.rs (1457)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
 │   │                            调用期拉起 / 调用完回收；ensure_connected/call_tool/retire）、
 │   │                            指纹懒重连、stderr 环形缓冲、spawn 白名单字面量构造、
 │   │                            子进程资源采样（5s TTL 缓存，口径同 bot/procs：
@@ -294,7 +294,7 @@ src-tauri/src/
 │   └── bot/mcp/builtin.rs       内置条目（Playwright 浏览器）：playwright-mcp/ 包目录解析
 │                                （env → exe 同目录 → 资源目录 → 仓库根）+ Chromium 内核定位
 │                                + 启动时缺失才补写配置（默认停用）
-├── bot/procs.rs (1276)      进程树公共模块（受管服务层与 MCP stdio 共用）：
+├── bot/procs.rs (1293)      进程树公共模块（受管服务层与 MCP stdio 共用）：
 │                        纯进程操作，不碰任何上层登记表——只依赖 pid 空间与系统进程表：
 │                        进程快照（pid/ppid/启动标识/RSS/CPU 时间，Linux 读 /proc、
 │                        macOS 调 ps）+ ppid 树子孙收集 + 增量比对（PID 复用识别）
@@ -306,7 +306,7 @@ src-tauri/src/
 │                        **Windows 没有**——现有进程快照层在 Windows 上本就退化）
 │                        + 平台能力声明 listening_supported（Windows 为 false——
 │                        判定层据此返回 Unsupported 而非 Ok）
-│   └── bot/procs/tests.rs (629)  进程树纯函数单测：快照解析 / 树收集 / PID 复用 /
+│   └── bot/procs/tests.rs (676)  进程树纯函数单测：快照解析 / 树收集 / PID 复用 /
 │                        整组杀护栏 / 资源采样 / socket 解析（/proc/net 与 lsof 两套格式）
 │                        + 真子进程监听端口集成测试（验平台路径真能读到）
 │                        + 控制台程序静默标志守卫（扫 src/ 全树的生产切片）
@@ -343,7 +343,7 @@ src-tauri/src/
 │   ├── bot/services/serialize.rs (114) 序列化面：服务条目 → JSON（给模型看）+
 │   │                        受管服务全景快照（合计 RSS / 合计告警 / 本平台能否采样；
 │   │                        采不到时给 null 而不是 0——「没判」不是「没占用」）
-│   ├── bot/services/start.rs (523) 启动面：白名单逐臂构造（源码层不存在「变量 → 进程名」
+│   ├── bot/services/start.rs (528) 启动面：白名单逐臂构造（源码层不存在「变量 → 进程名」
 │   │                        的路径）+ 登记表占位（查与占在同一把锁里完成）+
 │   │                        就绪等待（stdout 匹配正则 / 无 pattern 时的短存活确认）+
 │   │                        就绪失败归因（端口违规 > 非法正则 > 进程自己退 > 等超时；
@@ -362,7 +362,7 @@ src-tauri/src/
 │   │                        审计行分得清「我们杀的」与「它自己退的」
 │   ├── bot/services/tests/canary.rs (291) 采集金丝雀：采样自称成功却看不见宿主必在监听的端口
 │   │                        = 采集失明；盲 / 空的区分、转折审计、巡检先过金丝雀再进判定
-│   ├── bot/services/tests/integration.rs (329) 集成用例：真起一个受管服务、真停它、
+│   ├── bot/services/tests/integration.rs (356) 集成用例：真起一个受管服务、真停它、
 │   │                        setsid 逃逸子孙回收、不继承 run_python 的 rlimit
 │   ├── bot/services/tests/logs.rs (72) 日志截断：截断后保尾、低于上限不动、
 │   │                        append 续写不留空洞
