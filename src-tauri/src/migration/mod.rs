@@ -34,9 +34,10 @@ pub mod scan;
 pub mod sources;
 pub mod types;
 
-// lib.rs 调用 `migration::spawn_polling(handle)` 的路径必须保持稳定。
-// 不放在 commands 里（避免误让 invoke_handler 把它当 command 注册）；
-// 也不让 lib.rs 写全路径 `run::spawn_polling`（增加调用方认知负担）。
+// lib.rs 调用 `migration::spawn_polling(handle)` / `migration::replay_pending_at_startup`
+// 的路径必须保持稳定。不放在 commands 里（避免误让 invoke_handler 把它当 command
+// 注册）；也不让 lib.rs 写全路径 `run::…`（增加调用方认知负担）。
+pub use run::replay_pending_at_startup;
 pub use run::spawn_polling;
 
 #[cfg(test)]

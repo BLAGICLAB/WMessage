@@ -636,6 +636,15 @@ pub fn run() {
                 });
             }
 
+            // 记录账早修：启动即 replay 上轮未提交的 pending journal（此前收编在轮询
+            // 线程 60s 后的首跑，不一致要挂满启动后首个 11 分钟）。blocking 线程跑，
+            // 守卫获取有界等待不占主线程；守卫互斥保 journal 单写者
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    migration::replay_pending_at_startup(&handle);
+                });
+            }
             // 桌面清理：后台轮询线程（每 10 分钟检测到期归档任务并执行规则迁移）
             {
                 let handle = app.handle().clone();

@@ -387,45 +387,47 @@ fn run_migration_inner(app: &AppHandle) -> Result<MigrationReport, CommandError>
     Ok(report)
 }
 
-/// 后台轮询线程：启动 60s 后先跑一次，此后每 POLL_INTERVAL_SECS 检测一次，失败只记日志
+/// 启动早修：拿迁移守卫（上限 5min 有界等待）后 replay 上轮未提交的 pending
+/// journal，修复 move/delete 成功但 db_upsert 失败造成的 DB 不一致。
+/// 此前这步收编在轮询线程启动 60s 后的首跑——上轮崩溃后，不一致要挂满启动后
+/// 首个 11 分钟。现在 setup 即跑（blocking 线程，不占主线程）；MI-04b：replay
+/// 是 run_migration 之外唯一另一个 journal 写者，等守卫互斥，journal 保持
+/// 单写者语义。守卫作用域只包住 replay，不泄漏进轮询 loop。
+pub fn replay_pending_at_startup(app: &AppHandle) {
+    let mut guard = None;
+    for _ in 0..GUARD_WAIT_ATTEMPTS {
+        match MigrationGuard::acquire() {
+            Ok(g) => {
+                guard = Some(g);
+                break;
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(GUARD_WAIT_STEP_SECS)),
+        }
+    }
+    match guard {
+        Some(_g) => match journal_replay_pending(app) {
+            Ok((rec, err)) if rec > 0 || err > 0 => {
+                log_line(
+                    app,
+                    &format!("journal replay 启动：恢复 {rec} 条，失败 {err} 条"),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => log_line(app, &format!("journal replay 启动失败：{e}")),
+        },
+        None => log_line(
+            app,
+            "journal replay 跳过：迁移守卫 5 分钟内未释放（疑似卡死）",
+        ),
+    }
+}
+
+/// 后台轮询线程：先睡 60s（让启动清扫先走完），此后每 POLL_INTERVAL_SECS 跑
+/// 一轮自动迁移，失败只记日志。启动 replay 已由 `replay_pending_at_startup`
+/// 承担（setup 调用），本线程只管自动迁移。
 pub fn spawn_polling(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
-        // 启动时 replay 上轮未提交的 pending journal 条目，修复 move/delete 成功但
-        // db_upsert 失败造成的 DB 不一致。出错只记日志，不影响后续轮询。
-        // MI-04b：replay 是 run_migration 之外唯一另一个 journal 写者，不挂守卫时其
-        // find+act 会与进行中的迁移 run 在相同 (task_id, src) 上交错。等到拿到
-        // MigrationGuard 再 replay——互斥后 journal 回到单写者语义。
-        // 守卫作用域只包住 replay（guard 在 replay 结束后立即 drop）：polling loop 在
-        // 同一闭包内，guard 若泄漏到 loop 会把 RUNNING 永久置 true，后台自动迁移全灭。
-        // 等待设上限（60×5s=5min）：RUNNING 若因未来 bug 卡死，跳过本轮 replay 并记
-        // 日志，而不是无限阻塞轮询线程。
-        let mut guard = None;
-        for _ in 0..GUARD_WAIT_ATTEMPTS {
-            match MigrationGuard::acquire() {
-                Ok(g) => {
-                    guard = Some(g);
-                    break;
-                }
-                Err(_) => std::thread::sleep(Duration::from_secs(GUARD_WAIT_STEP_SECS)),
-            }
-        }
-        match guard {
-            Some(_g) => match journal_replay_pending(&app) {
-                Ok((rec, err)) if rec > 0 || err > 0 => {
-                    log_line(
-                        &app,
-                        &format!("journal replay 启动：恢复 {rec} 条，失败 {err} 条"),
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => log_line(&app, &format!("journal replay 启动失败：{e}")),
-            },
-            None => log_line(
-                &app,
-                "journal replay 跳过：迁移守卫 5 分钟内未释放（疑似卡死）",
-            ),
-        }
         loop {
             std::thread::sleep(Duration::from_secs(POLL_INTERVAL_SECS));
             // 防 panic 杀死轮询线程（审计 ）：单轮崩溃只废这一轮，后台自动迁移永久可用
