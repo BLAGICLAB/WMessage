@@ -1,18 +1,15 @@
 //! 整库备份与恢复的锚点测试。
 //!
-//! 命令层依赖具体 Wry 句柄不可直调；这里打 pub(crate) 内核：backup_core
-//! （mock runtime + 注入密钥桩，不碰真钥匙串）与 restore/apply 纯目录内核
-//! （tempdir 隔离，零共享状态）。app 背书的用例共享每进程数据目录，
-//! 用同一把测试锁串行——backup API 的源库快照不能并发互踩。
+//! 全部打 pub(crate) 内核且零共享状态：backup_core_in 对测试自建的库文件做
+//! 快照（不碰每进程共享测试库，不跟并行写者互踩）；restore/apply 是纯目录
+//! 内核。命令层依赖具体 Wry 句柄，不可直调。
 
 use crate::db::backup::{
-    apply_pending_restore_in, backup_core, inspect_core, restore_stage_in, ApplyRestoreOutcome,
+    apply_pending_restore_in, backup_core_in, inspect_core, restore_stage_in, ApplyRestoreOutcome,
     BackupManifest, PackagedDb, SecretSlot,
 };
+use rusqlite::Connection;
 use std::io::Write;
-use std::sync::Mutex;
-
-static BACKUP_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn stub_secrets() -> Vec<SecretSlot> {
     vec![SecretSlot {
@@ -22,26 +19,33 @@ fn stub_secrets() -> Vec<SecretSlot> {
     }]
 }
 
+/// 测试自建源库：文件库 + 一张 tasks 表 + 一行锚点数据
+fn own_db(dir: &std::path::Path) -> Connection {
+    let conn = Connection::open(dir.join("src.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, col TEXT NOT NULL);
+         INSERT INTO tasks (id, title, col) VALUES ('t-bk','备份锚点','todo');",
+    )
+    .unwrap();
+    conn
+}
+
 #[test]
 fn backup_and_inspect_roundtrip() {
-    let _g = BACKUP_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let app = tauri::test::mock_app();
-    {
-        let conn = crate::db::open_db(app.handle()).unwrap();
-        conn.execute(
-            "INSERT INTO tasks (id, title, col) VALUES ('t-bk','备份锚点','todo')",
-            [],
-        )
-        .unwrap();
-    }
     let dir = tempfile::tempdir().unwrap();
+    let conn = own_db(dir.path());
     let target = dir.path().join("out").join("wmessage-backup.zip");
-    let report = backup_core(app.handle(), &target, stub_secrets()).unwrap();
+    let report = backup_core_in(&conn, dir.path(), &target, stub_secrets()).unwrap();
     assert_eq!(report.entries, 2, "包 = manifest + db 两个条目");
     assert!(report.total_bytes > 0);
-    assert!(report.table_kinds >= 10, "表清单动态枚举到库内全部表");
+    assert_eq!(report.table_kinds, 1, "自建库只有 tasks 一张表");
+    assert_eq!(report.tables_total_rows, 1);
     let preview = inspect_core(&target).unwrap();
-    assert!(preview.schema_version_matches, "同版本导出必须版本匹配");
+    // 自建库没落版本戳 → user_version 0 ≠ 当前 SCHEMA_VERSION：预览必须如实报
+    assert!(
+        !preview.schema_version_matches,
+        "跨版本备份必须标 schema_version_matches=false"
+    );
     assert_eq!(preview.integrity, "quick_check:ok");
     let tasks_rows = preview
         .tables
@@ -49,7 +53,7 @@ fn backup_and_inspect_roundtrip() {
         .find(|t| t.name == "tasks")
         .map(|t| t.rows)
         .unwrap_or(0);
-    assert!(tasks_rows >= 1, "锚点行必须反映在行数清单里");
+    assert_eq!(tasks_rows, 1, "锚点行必须反映在行数清单里");
     assert!(
         preview
             .coverage
@@ -113,12 +117,10 @@ fn tampered_package_is_rejected_by_inspect_and_restore() {
 
 #[test]
 fn restore_stage_writes_pending_and_flag() {
-    let _g = BACKUP_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let app = tauri::test::mock_app();
-    crate::db::open_db(app.handle()).unwrap();
     let dir = tempfile::tempdir().unwrap();
+    let conn = own_db(dir.path());
     let target = dir.path().join("wmessage-backup.zip");
-    backup_core(app.handle(), &target, stub_secrets()).unwrap();
+    backup_core_in(&conn, dir.path(), &target, stub_secrets()).unwrap();
 
     let flags = dir.path().join("flags");
     let staged = restore_stage_in(dir.path(), &flags, &target).unwrap();
@@ -129,6 +131,14 @@ fn restore_stage_writes_pending_and_flag() {
     let flag = std::fs::read_to_string(flags.join("db-restore-pending.flag")).unwrap();
     assert!(flag.contains("pending-restore"), "标记必须指向暂存件");
     assert!(flag.contains("sha256"), "标记必须带校验值");
+    // 暂存件就是备份时点的那份库：锚点行必须在
+    let staged_conn = Connection::open(&pending).unwrap();
+    let n: i64 = staged_conn
+        .query_row("SELECT COUNT(*) FROM tasks WHERE id='t-bk'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(n, 1, "暂存件必须与备份内容一致");
 }
 
 // ── apply_pending_restore_in 纯内核：启动替换语义 ─────────────────────────

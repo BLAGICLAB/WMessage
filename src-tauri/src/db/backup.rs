@@ -331,13 +331,9 @@ fn secrets_reentry_items(app: &AppHandle) -> Vec<SecretSlot> {
 // ── 备份 ──────────────────────────────────────────────────────────────────
 
 /// 在线一致性快照：SQLite 备份 API 页级拷到 staging 文件（残留直接覆盖重建）
-fn make_snapshot<R: tauri::Runtime>(
-    staging: &Path,
-    app: &AppHandle<R>,
-) -> Result<(), CommandError> {
-    let src = crate::db::open_db(app).map_err(CommandError::DbError)?;
+fn make_snapshot(src: &Connection, staging: &Path) -> Result<(), CommandError> {
     let mut dst = Connection::open(staging).map_err(|e| io_err("创建快照文件失败", e))?;
-    let backup = rusqlite::backup::Backup::new(&src, &mut dst)
+    let backup = rusqlite::backup::Backup::new(src, &mut dst)
         .map_err(|e| io_err("初始化在线备份失败", e))?;
     backup
         .run_to_completion(
@@ -348,25 +344,25 @@ fn make_snapshot<R: tauri::Runtime>(
         .map_err(|e| io_err("在线备份失败", e))?;
     drop(backup);
     drop(dst);
-    drop(src);
     Ok(())
 }
 
 /// 备份内核（blocking 线程跑）：快照 → 自检 → manifest → zip → 清 staging。
-/// 密钥需重录清单由调用方给（测试注入桩；生产传 `secrets_reentry_items` 的
-/// 结果——探测会碰真钥匙串，不放进内核便于隔离）
-pub(crate) fn backup_core<R: tauri::Runtime>(
-    app: &AppHandle<R>,
+/// 纯 `&Connection` + 目录参数形态——不碰 AppHandle（测试自建库文件直打，
+/// 不跟共享测试库互踩）。密钥需重录清单由调用方给：生产传 `secrets_reentry_items`
+/// 的结果（探测会碰真钥匙串），测试注入桩。
+pub(crate) fn backup_core_in(
+    db: &Connection,
+    work_dir: &Path,
     target: &Path,
     secrets_reentry: Vec<SecretSlot>,
 ) -> Result<BackupReport, CommandError> {
-    let dir = crate::db::data_dir(app);
-    let staging = dir.join(format!(
+    let staging = work_dir.join(format!(
         "{SNAPSHOT_PREFIX}{}",
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| -> Result<BackupReport, CommandError> {
-        make_snapshot(&staging, app)?;
+        make_snapshot(db, &staging)?;
         let (db_bytes, sha) = sha256_of_file(&staging)?;
         let snap_conn = Connection::open(&staging).map_err(|e| io_err("打开快照失败", e))?;
         // 快照自检 fail-closed：撕了的快照不打包
@@ -742,7 +738,13 @@ pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<Bac
     }
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        backup_core(&app2, &target, secrets_reentry_items(&app2))
+        let conn = crate::db::open_db(&app2).map_err(CommandError::DbError)?;
+        backup_core_in(
+            &conn,
+            &crate::db::data_dir(&app2),
+            &target,
+            secrets_reentry_items(&app2),
+        )
     })
     .await
     .map_err(|e| CommandError::Internal(format!("备份线程 join 失败：{e}")))?;
