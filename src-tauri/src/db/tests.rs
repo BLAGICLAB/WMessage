@@ -12,8 +12,6 @@ mod files;
 #[cfg(test)]
 mod history;
 #[cfg(test)]
-mod legacy_wal;
-#[cfg(test)]
 mod migrate_json;
 #[cfg(test)]
 mod pragmas;
