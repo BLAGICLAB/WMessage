@@ -582,6 +582,13 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || crate::ort_env::startup_selfcheck(&handle));
             }
+            // 数据库完整性启动自检（后台线程）：打开失败（迁移/打开错）与
+            // quick_check 异常各走一次性服务告警 + 审计，干净收掉历史告警——
+            // 库面坏了用户至少知道为什么，而不是等「任务卡凭空消失」
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || crate::db::integrity::startup_selfcheck(&handle));
+            }
             memory::consolidate::start_consolidation_scheduler(app.handle().clone());
             // correction 聚类兜底定时器：5 min 一轮；事件驱动（同条 correction
             // 立即路径触发）的空隙补漏，主要服务「崩溃重启漏最后一条」「用户离线

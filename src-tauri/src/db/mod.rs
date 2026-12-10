@@ -28,6 +28,7 @@ use std::time::Duration;
 pub mod bot_history;
 pub mod bot_sessions;
 pub mod effects;
+pub mod integrity;
 pub mod lock;
 pub mod migrations;
 pub mod paths;
