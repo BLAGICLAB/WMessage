@@ -6,8 +6,9 @@
 //! - `ui/windows.rs`：UIAutomation 读控件树 + SendInput 注入；
 //! - `bot_ui.rs`：机器人工具层（六件套）+ 安全闸。
 //!
-//! **默认关闭**：设置页开关打开前，所有工具直接拒绝执行（flag 文件
-//! `ui-enabled.flag` 存在 = 开启；unix 下该文件只有当前用户可写）。UI 自动化
+//! **默认关闭**：设置页开关打开前，所有工具直接拒绝执行。开关 = flag 文件
+//! `ui-enabled.flag` + 系统凭据存储里的随机令牌，**两者内容对得上才算开启**
+//! （只看文件存在与否时，别的进程建一个同名文件就把闸顶开了）。UI 自动化
 //! 会代替用户操作别的应用——这是本仓里权限面最大的一档能力，必须由用户显式
 //! 打开，开关变更留审计。
 //!
@@ -118,15 +119,114 @@ impl NodeIdentity {
     }
 }
 
-// ── 总开关（flag 文件）──────────────────────────────────────────────────────
+// ── 总开关（flag 文件 + 系统凭据存储里的随机令牌）──────────────────────────
+
+/// 令牌在系统凭据存储里的条目名（与四个 KeySlot 的条目名不重）。
+const UI_TOKEN_ENTRY: &str = "ui-automation-token";
 
 fn ui_flag_path<R: tauri::Runtime>(app: &AppHandle<R>) -> PathBuf {
     crate::paths::flags_dir(app).join("ui-enabled.flag")
 }
 
+/// 读 flag 文件内容；不存在返回 `Ok(None)`，其它 IO 故障上抛。
+fn read_flag(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// 令牌的读写入口。生产走系统凭据存储；单测注入内存桩——真钥匙串不该被
+/// 测试写（每次跑测试往用户钥匙串落条目，还可能弹授权框）。
+pub(crate) trait UiTokenStore {
+    /// 读令牌：没存过返回空串；真实故障（钥匙串锁定 / 权限拒绝）返回 Err。
+    fn read_token(&self) -> Result<String, String>;
+    fn write_token(&self, token: &str) -> Result<(), String>;
+    /// 删令牌：本来就没有算成功。
+    fn delete_token(&self) -> Result<(), String>;
+}
+
+/// 生产实现：系统凭据存储（macOS 钥匙串 / Windows 凭据管理器 / Linux secret-service）。
+pub(crate) struct SystemUiTokenStore;
+
+impl SystemUiTokenStore {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new(crate::bot::config::KEYRING_SERVICE, UI_TOKEN_ENTRY)
+            .map_err(|e| format!("系统凭据存储不可用：{e}"))
+    }
+}
+
+impl UiTokenStore for SystemUiTokenStore {
+    fn read_token(&self) -> Result<String, String> {
+        match Self::entry()?.get_password() {
+            Ok(t) => Ok(t),
+            Err(keyring::Error::NoEntry) => Ok(String::new()),
+            Err(e) => Err(format!("读取 UI 自动化令牌失败（系统凭据存储）：{e}")),
+        }
+    }
+
+    fn write_token(&self, token: &str) -> Result<(), String> {
+        Self::entry()?
+            .set_password(token)
+            .map_err(|e| format!("保存 UI 自动化令牌失败（系统凭据存储）：{e}"))
+    }
+
+    fn delete_token(&self) -> Result<(), String> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("删除 UI 自动化令牌失败（系统凭据存储）：{e}")),
+        }
+    }
+}
+
+/// 可测内核：flag 内容必须与凭据存储里的令牌一致才算开启。
+///
+/// 令牌为空（凭据存储里没有条目）一律 false——老版本写的 flag 内容是 `1`，
+/// 升级后因此判为「未开启」，要到设置页重开一次（fail-closed，不自动迁移）。
+pub(crate) fn token_matches(flag: &str, stored: &str) -> bool {
+    let stored = stored.trim();
+    !stored.is_empty() && flag.trim() == stored
+}
+
+/// 同步内核：开关是否开启。读不到 flag / 读不到令牌一律按未开启处理。
+pub(crate) fn ui_enabled_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    store: &dyn UiTokenStore,
+) -> bool {
+    let flag = match read_flag(&ui_flag_path(app)) {
+        // 没开过就不碰凭据存储——绝大多数用户从不开启，不该为此付钥匙串调用
+        Ok(None) => return false,
+        Ok(Some(f)) => f,
+        Err(e) => {
+            log::warn!(target: "ui::flag", "读 UI 自动化开关失败，按未开启处理：{e}");
+            return false;
+        }
+    };
+    match store.read_token() {
+        Ok(stored) => token_matches(&flag, &stored),
+        Err(e) => {
+            log::warn!(target: "ui::flag", "读 UI 自动化令牌失败，按未开启处理：{e}");
+            false
+        }
+    }
+}
+
 /// UI 自动化是否已开启（工具层统一走这里）
-pub fn ui_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
-    ui_flag_path(app).exists()
+///
+/// 读凭据存储可能弹授权框：放在 blocking 线程上，主线程 / async worker 等弹窗
+/// 就是整个界面冻住。
+pub async fn ui_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    let app = app.clone();
+    match tauri::async_runtime::spawn_blocking(move || ui_enabled_with(&app, &SystemUiTokenStore))
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!(target: "ui::flag", "UI 自动化开关校验任务失败，按未开启处理：{e}");
+            false
+        }
+    }
 }
 
 /// 当前 OS 用户名（拿不到就是空串）
@@ -138,14 +238,15 @@ pub(crate) fn os_user() -> String {
 
 /// 写 flag 文件（unix 下创建即 0600）
 ///
-/// flag 文件存在 = 对应能力开启。0644 时同机的其它进程照样能创建这个文件，
+/// flag 文件存在只是开启的必要条件——内容还得与凭据存储里的令牌对得上
+/// （见 `token_matches`）。0644 时同机的其它进程照样能创建这个文件，
 /// 把闸门顶开——0600 之后只有当前用户能写。创建时就带 0600（不是先建后 chmod
 /// 的竞态）：盘上若已有宽权限的旧 flag，创建时的 mode 不生效，写完再补一刀。
 ///
 /// Windows 没有 unix 权限位：这层收紧在 Windows 上不生效，flag 只受用户目录
 /// 的 ACL 保护（同用户的其它进程仍能创建它）——那里真正的边界是窗口级授权与
 /// 危险动作确认两道闸，不是这个文件。
-pub(crate) fn write_flag_file(path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn write_flag_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -156,32 +257,46 @@ pub(crate) fn write_flag_file(path: &std::path::Path) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(path)?;
-        f.write_all(b"1")?;
+        f.write_all(contents)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         Ok(())
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, b"1")
+        std::fs::write(path, contents)
     }
 }
 
-#[tauri::command]
-pub fn ui_get_enabled<R: tauri::Runtime>(app: AppHandle<R>) -> bool {
-    ui_enabled(&app)
-}
-
-#[tauri::command]
-pub fn ui_set_enabled<R: tauri::Runtime>(app: AppHandle<R>, enabled: bool) -> CommandResult<bool> {
-    let dir = crate::paths::flags_dir(&app);
+/// 同步内核：开 / 关总开关。
+///
+/// 开启：先写令牌再写 flag——令牌写不成就没有 flag，开关不会停在「有 flag 无
+/// 令牌」这种开不成的半截状态；flag 写失败则把刚写的令牌撤掉。关闭：先删 flag
+/// 再删令牌——flag 没了判据第一条就不成立，令牌删不掉也仍是「已关」。
+pub(crate) fn ui_set_enabled_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    enabled: bool,
+    store: &dyn UiTokenStore,
+) -> CommandResult<bool> {
+    let dir = crate::paths::flags_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| CommandError::IoError(e.to_string()))?;
-    let before = ui_enabled(&app);
+    let path = ui_flag_path(app);
+    let before = ui_enabled_with(app, store);
     if enabled {
-        write_flag_file(&ui_flag_path(&app)).map_err(|e| CommandError::IoError(e.to_string()))?;
+        // 每次开启换新令牌：旧 flag 内容当场作废
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        store
+            .write_token(&token)
+            .map_err(CommandError::KeyringError)?;
+        if let Err(e) = write_flag_file(&path, token.as_bytes()) {
+            if let Err(revoke) = store.delete_token() {
+                log::warn!(target: "ui::flag", "写开关失败后撤销令牌失败：{revoke}");
+            }
+            return Err(CommandError::IoError(e.to_string()));
+        }
     } else {
         // 只吞 NotFound；权限/占用等失败必须上抛——否则盘上残留 flag，
         // ui_get_enabled 仍返回 true，与刚返回给调用方的「已禁用」自相矛盾
-        match std::fs::remove_file(ui_flag_path(&app)) {
+        match std::fs::remove_file(&path) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -190,19 +305,74 @@ pub fn ui_set_enabled<R: tauri::Runtime>(app: AppHandle<R>, enabled: bool) -> Co
                 )))
             }
         }
+        if let Err(e) = store.delete_token() {
+            log::warn!(target: "ui::flag", "删除 UI 自动化令牌失败（开关已关闭）：{e}");
+        }
     }
-    let after = ui_enabled(&app);
+    let after = ui_enabled_with(app, store);
     // 开关变更是本仓权限面最大的一次开口，必须留痕：事后要查得到
     // 「UI 自动化是什么时候被谁打开的」
     if before != after {
         crate::audit::write_event(
-            &app,
+            app,
             crate::audit::AuditLevel::Info,
             "ui_automation_toggle",
             &[("enabled", after.to_string()), ("user", os_user())],
         );
     }
     Ok(after)
+}
+
+#[tauri::command]
+pub async fn ui_get_enabled<R: tauri::Runtime>(app: AppHandle<R>) -> bool {
+    ui_enabled(&app).await
+}
+
+#[tauri::command]
+pub async fn ui_set_enabled<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ui_set_enabled_with(&app, enabled, &SystemUiTokenStore)
+    })
+    .await
+    .map_err(|e| CommandError::IoError(format!("UI 自动化开关执行失败：{e}")))?
+}
+
+/// 启动自检：盘上有 flag 但令牌对不上 → 留一行审计，别让它无声地当「没开」。
+///
+/// 两个来源：老版本写的内容 `1`（升级后要到设置页重开一次）；别的进程自己建的
+/// flag（权限面最大的一档能力被顶开过，事后必须查得到）。只报告不删文件——
+/// 留着它是排查的证据，判据本身已经把它挡在门外。
+pub fn audit_flag_state_at_startup<R: tauri::Runtime>(app: &AppHandle<R>) {
+    audit_flag_state_at_startup_with(app, &SystemUiTokenStore)
+}
+
+/// 启动自检的可测内核（凭据存储注入）。
+pub(crate) fn audit_flag_state_at_startup_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    store: &dyn UiTokenStore,
+) {
+    let flag = match read_flag(&ui_flag_path(app)) {
+        Ok(Some(f)) => f,
+        Ok(None) => return,
+        Err(e) => {
+            log::warn!(target: "ui::flag", "读 UI 自动化开关失败，跳过启动自检：{e}");
+            return;
+        }
+    };
+    let reason = match store.read_token() {
+        Ok(stored) if token_matches(&flag, &stored) => return,
+        Ok(_) => "token_mismatch",
+        Err(_) => "keychain_unreadable",
+    };
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Warn,
+        "ui_automation_flag_rejected",
+        &[("reason", reason.to_string()), ("user", os_user())],
+    );
 }
 
 // ── 自操作拦截 ─────────────────────────────────────────────────────────────
@@ -424,6 +594,57 @@ mod tests {
 
     /// flag 路径在 mock app 的数据目录里（进程内共享）——动 flag 的测试串着跑
     static UI_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 内存凭据桩：真钥匙串不该被单测写（会往用户钥匙串落条目，还可能弹授权框）
+    struct MemTokenStore(std::sync::Mutex<Option<String>>);
+
+    impl MemTokenStore {
+        fn new() -> Self {
+            Self(std::sync::Mutex::new(None))
+        }
+        fn peek(&self) -> Option<String> {
+            self.0.lock().expect("测试凭据桩锁").clone()
+        }
+    }
+
+    impl UiTokenStore for MemTokenStore {
+        fn read_token(&self) -> Result<String, String> {
+            Ok(self.peek().unwrap_or_default())
+        }
+        fn write_token(&self, token: &str) -> Result<(), String> {
+            *self.0.lock().expect("测试凭据桩锁") = Some(token.to_string());
+            Ok(())
+        }
+        fn delete_token(&self) -> Result<(), String> {
+            *self.0.lock().expect("测试凭据桩锁") = None;
+            Ok(())
+        }
+    }
+
+    /// 令牌写不成的凭据桩（模拟钥匙串锁定 / 权限拒绝）
+    struct FailingTokenStore;
+
+    impl UiTokenStore for FailingTokenStore {
+        fn read_token(&self) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn write_token(&self, _token: &str) -> Result<(), String> {
+            Err("钥匙串锁定".to_string())
+        }
+        fn delete_token(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// 建 mock app 并留下它的句柄（App 得留在调用方作用域里，别提前析构）
+    fn mock_app_with_handle() -> (
+        tauri::App<tauri::test::MockRuntime>,
+        tauri::AppHandle<tauri::test::MockRuntime>,
+    ) {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        (app, handle)
+    }
 
     /// 接线守卫：六件套必须真的接进工具表（改了工具名而忘了登记，这里会红）
     #[test]
@@ -656,28 +877,189 @@ mod tests {
         }
         let _g =
             crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
-        let app = tauri::test::mock_app();
-        let handle = app.handle().clone();
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
         // 先回到「关」：盘上可能残留着别的测试留下的 flag
-        let _ = ui_set_enabled(handle.clone(), false);
-        let before = bot_log(&handle);
-        ui_set_enabled(handle.clone(), true).expect("开启 UI 自动化");
-        let after = bot_log(&handle);
-        assert!(
-            after.contains("ui_automation_toggle"),
-            "开关变更必须写审计事件（原来只写 / 删文件，事后无从查起）"
-        );
-        assert!(
-            after.len() > before.len(),
-            "审计事件必须真的落盘（只读文件不算留痕）"
+        let _ = ui_set_enabled_with(&handle, false, &store);
+        let before = bot_log(&handle).matches("ui_automation_toggle").count();
+        ui_set_enabled_with(&handle, true, &store).expect("开启 UI 自动化");
+        let after = bot_log(&handle).matches("ui_automation_toggle").count();
+        assert_eq!(
+            after,
+            before + 1,
+            "开关变更必须写一条审计事件（原来只写 / 删文件，事后无从查起）"
         );
         // 复原：关掉并清掉 flag，别影响别的测试
-        ui_set_enabled(handle.clone(), false).expect("关闭 UI 自动化");
+        ui_set_enabled_with(&handle, false, &store).expect("关闭 UI 自动化");
+    }
+
+    /// 判据内核：两边内容必须一致；凭据存储里没有令牌时一律判未开启
+    #[test]
+    fn token_match_needs_both_sides_to_agree() {
+        assert!(token_matches("abc123", "abc123"), "内容一致才算开启");
+        assert!(
+            token_matches("abc123\n", " abc123 "),
+            "首尾空白不算数（flag 被编辑器动过）"
+        );
+        assert!(
+            !token_matches("1", ""),
+            "凭据存储里没有令牌：老版本写的 flag 判为未开启"
+        );
+        assert!(!token_matches("1", "abc123"), "内容对不上判为未开启");
+        assert!(!token_matches("", "abc123"), "空 flag 判为未开启");
+    }
+
+    /// 别的进程自己建一个 flag 文件顶不开闸：内容对不上凭据存储里的令牌
+    #[test]
+    fn a_forged_flag_file_must_not_open_the_gate() {
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        store.write_token("real-token").expect("写测试令牌");
+        std::fs::create_dir_all(crate::paths::flags_dir(&handle)).expect("建 flags 目录");
+        let path = ui_flag_path(&handle);
+
+        // 老版本残留 / 别的进程伪造：内容不是令牌
+        std::fs::write(&path, b"1").expect("写伪造 flag");
+        assert!(
+            !ui_enabled_with(&handle, &store),
+            "flag 存在但内容对不上令牌 → 必须判未开启"
+        );
+        // 令牌原样落进 flag 才放行
+        std::fs::write(&path, b"real-token").expect("写真 flag");
+        assert!(ui_enabled_with(&handle, &store), "两边一致才放行");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 开启必须同时落下令牌与 flag（flag 内容就是令牌）；关闭两者一起撤
+    #[test]
+    fn enabling_writes_a_token_and_the_flag_must_carry_it() {
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        let _ = ui_set_enabled_with(&handle, false, &store);
+
+        ui_set_enabled_with(&handle, true, &store).expect("开启 UI 自动化");
+        let token = store.peek().expect("开启必须写令牌");
+        assert!(!token.is_empty(), "令牌不能是空串（空串一律判未开启）");
+        let flag = std::fs::read_to_string(ui_flag_path(&handle)).expect("flag 必须落盘");
+        assert_eq!(flag, token, "flag 内容必须就是令牌");
+        assert!(ui_enabled_with(&handle, &store), "开启后判据必须成立");
+
+        ui_set_enabled_with(&handle, false, &store).expect("关闭 UI 自动化");
+        assert!(!ui_flag_path(&handle).exists(), "关闭必须删掉 flag");
+        assert!(store.peek().is_none(), "关闭必须撤掉令牌");
+        assert!(!ui_enabled_with(&handle, &store), "关闭后判据必须不成立");
+    }
+
+    /// 每次开启换新令牌：上一轮的 flag 内容当场作废
+    #[test]
+    fn each_enable_rotates_the_token() {
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        let _ = ui_set_enabled_with(&handle, false, &store);
+
+        ui_set_enabled_with(&handle, true, &store).expect("第一次开启");
+        let first = store.peek().expect("第一次开启必须写令牌");
+        ui_set_enabled_with(&handle, true, &store).expect("第二次开启");
+        let second = store.peek().expect("第二次开启必须写令牌");
+        assert_ne!(first, second, "重复开启必须换新令牌");
+
+        std::fs::write(ui_flag_path(&handle), first.as_bytes()).expect("写回旧内容");
+        assert!(
+            !ui_enabled_with(&handle, &store),
+            "上一轮的令牌内容已作废，顶不开闸"
+        );
+        let _ = ui_set_enabled_with(&handle, false, &store);
+    }
+
+    /// 令牌写不成就不许留 flag：开关不能停在「有 flag 无令牌」的半截状态
+    #[test]
+    fn a_failed_token_write_must_not_leave_a_flag() {
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let _ = std::fs::remove_file(ui_flag_path(&handle));
+
+        let r = ui_set_enabled_with(&handle, true, &FailingTokenStore);
+        assert!(r.is_err(), "令牌写不成必须报错");
+        assert!(
+            !ui_flag_path(&handle).exists(),
+            "令牌没写成就不许留 flag（否则判据只剩「文件存在」）"
+        );
+    }
+
+    /// flag 写失败必须把刚写的令牌撤掉（不留一条无 flag 的活令牌）
+    #[test]
+    fn a_failed_flag_write_must_revoke_the_token() {
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        let _ = std::fs::remove_file(ui_flag_path(&handle));
+        // 把 flag 路径占成目录：写 flag 必然失败
+        std::fs::create_dir_all(ui_flag_path(&handle)).expect("占位成目录");
+
+        let r = ui_set_enabled_with(&handle, true, &store);
+        assert!(r.is_err(), "flag 写不成必须报错");
+        assert!(store.peek().is_none(), "flag 没写成，刚写的令牌必须撤掉");
+
+        let _ = std::fs::remove_dir_all(ui_flag_path(&handle));
+    }
+
+    /// 启动自检：flag 与令牌对不上必须留一行审计（升级后的老 flag / 被伪造的 flag）
+    #[test]
+    fn startup_audit_reports_a_rejected_flag() {
+        fn rejected_count(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> usize {
+            let p = crate::db::data_dir(app).join("bot.log");
+            std::fs::read_to_string(p)
+                .unwrap_or_default()
+                .matches("ui_automation_flag_rejected")
+                .count()
+        }
+        let _g =
+            crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        store.write_token("real-token").expect("写测试令牌");
+        std::fs::create_dir_all(crate::paths::flags_dir(&handle)).expect("建 flags 目录");
+        let path = ui_flag_path(&handle);
+
+        // 没开过：自检不该留痕
+        let _ = std::fs::remove_file(&path);
+        let quiet = rejected_count(&handle);
+        audit_flag_state_at_startup_with(&handle, &store);
+        assert_eq!(rejected_count(&handle), quiet, "没开过不该报警");
+
+        // 老版本 / 伪造的 flag：必须留痕并写明原因
+        std::fs::write(&path, b"1").expect("写伪造 flag");
+        audit_flag_state_at_startup_with(&handle, &store);
+        assert_eq!(
+            rejected_count(&handle),
+            quiet + 1,
+            "对不上的 flag 必须留一条审计（否则升级后静默变成「没开」）"
+        );
+        let log = std::fs::read_to_string(crate::db::data_dir(&handle).join("bot.log"))
+            .unwrap_or_default();
+        assert!(log.contains("token_mismatch"), "审计必须写明原因");
+
+        // 两边一致：不留痕
+        std::fs::write(&path, b"real-token").expect("写真 flag");
+        let settled = rejected_count(&handle);
+        audit_flag_state_at_startup_with(&handle, &store);
+        assert_eq!(rejected_count(&handle), settled, "一致的 flag 不该报警");
+
+        let _ = std::fs::remove_file(&path);
     }
 
     /// flag 文件权限必须收紧：同机任意进程都能创建它把闸门顶开
     ///
-    /// flag 文件存在 = UI 自动化开启。0644 时同机的其它进程照样能创建这个
+    /// flag 文件是开启的必要条件。0644 时同机的其它进程照样能创建这个
     /// 文件，把闸门顶开——收紧到只有当前用户可读写。
     #[cfg(unix)]
     #[test]
@@ -685,9 +1067,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _g =
             crate::db::lock::lock_or_recover(&UI_FLAG_TEST_LOCK, "ui::tests::UI_FLAG_TEST_LOCK");
-        let app = tauri::test::mock_app();
-        let handle = app.handle().clone();
-        ui_set_enabled(handle.clone(), true).expect("开启 UI 自动化");
+        let (_app, handle) = mock_app_with_handle();
+        let store = MemTokenStore::new();
+        ui_set_enabled_with(&handle, true, &store).expect("开启 UI 自动化");
         let path = ui_flag_path(&handle);
         let mode = std::fs::metadata(&path)
             .expect("读 flag 元数据")
@@ -705,7 +1087,7 @@ mod tests {
             "当前用户必须仍能读写 flag 文件（现在 {mode:o}）"
         );
         // 复原：关掉并清掉 flag，别影响别的测试
-        ui_set_enabled(handle.clone(), false).expect("关闭 UI 自动化");
+        ui_set_enabled_with(&handle, false, &store).expect("关闭 UI 自动化");
     }
 
     /// 盘上已有的宽权限 flag 也要被收紧（创建时的 mode 只在新建时生效）
@@ -720,7 +1102,7 @@ mod tests {
         // 模拟旧版本留下的 0644 flag
         std::fs::write(&path, b"1").expect("写旧 flag");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("设旧权限");
-        write_flag_file(&path).expect("重写 flag");
+        write_flag_file(&path, b"1").expect("重写 flag");
         let mode = std::fs::metadata(&path)
             .expect("读 flag 元数据")
             .permissions()

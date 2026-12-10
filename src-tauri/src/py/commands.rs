@@ -47,7 +47,8 @@ pub fn py_set_enabled(app: AppHandle, enabled: bool) -> CommandResult<bool> {
     if enabled {
         // 0600 与 UI 自动化 / 服务两道开关同款：0644 时同机其它进程能创建
         // 这个文件把「允许跑 Python」顶开
-        crate::ui::write_flag_file(&path).map_err(|e| CommandError::IoError(e.to_string()))?;
+        crate::ui::write_flag_file(&path, b"1")
+            .map_err(|e| CommandError::IoError(e.to_string()))?;
     } else {
         // 只吞 NotFound；权限/占用等失败必须上抛——否则盘上残留 flag，py_get_enabled
         // 仍返回 true，与刚返回给调用方的「已禁用」应答自相矛盾

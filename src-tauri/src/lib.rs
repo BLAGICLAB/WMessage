@@ -561,6 +561,16 @@ pub fn run() {
                 });
             }
 
+            // UI 自动化总开关自检：盘上有 flag 但令牌对不上（老版本写的 `1`、或
+            // 别的进程自己建的 flag）→ 留一行审计，别让它无声地当「没开」。
+            // 整段跑 blocking 线程：校验要读钥匙串，主线程上等授权弹窗 = 启动即白屏。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::ui::audit_flag_state_at_startup(&handle);
+                });
+            }
+
             // 记忆 v2：嵌入引擎后台预热；定时记忆整理调度器
             //（bot_scheduler 同模式，10 分钟检查一次配置到点；旧 v1 记忆系统
             //（bot_facts 表）已删除，老库残表无害不清理）

@@ -380,7 +380,7 @@ fn set_flag_with_audit<R: tauri::Runtime>(
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
         }
-        crate::ui::write_flag_file(path).map_err(|e| format!("写入开关失败：{e}"))?;
+        crate::ui::write_flag_file(path, b"1").map_err(|e| format!("写入开关失败：{e}"))?;
     } else {
         match std::fs::remove_file(path) {
             Ok(_) => {}

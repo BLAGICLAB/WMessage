@@ -7,7 +7,7 @@
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1311)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
+├── lib.rs (1321)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
 │                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
 ├── app_state.rs (292)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
 │                        14 张执行期表 + 「全局状态总表」文档；详见 §2.1
@@ -496,8 +496,10 @@ src-tauri/src/
 │                        注入全程持全局互斥；每次动作留审计 +
 │                        动作前后各一张截图（落 AI_Gen_Files）
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
-│   ├── ui/mod.rs (785) UiWindow / UiNode / NodeIdentity 数据模型 + flag 开关（ui_get_enabled /
-│   │                 ui_set_enabled，unix 建即 0600；每次切换写 ui_automation_toggle 审计）+
+│   ├── ui/mod.rs (1167) UiWindow / UiNode / NodeIdentity 数据模型 + 总开关（ui_get_enabled /
+│   │                 ui_set_enabled：flag 内容必须与系统凭据存储里的随机令牌对得上才算开启，
+│   │                 unix 建即 0600；切换写 ui_automation_toggle、启动自检写
+│   │                 ui_automation_flag_rejected 审计）+
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）

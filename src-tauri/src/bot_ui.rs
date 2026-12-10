@@ -99,8 +99,8 @@ const SENSITIVE_KEYWORDS: &[&str] = &[
 ];
 
 /// 开关闸：未开启直接拒绝
-fn gate_enabled(app: &AppHandle) -> Option<ToolResult> {
-    if crate::ui::ui_enabled(app) {
+async fn gate_enabled(app: &AppHandle) -> Option<ToolResult> {
+    if crate::ui::ui_enabled(app).await {
         return None;
     }
     Some(ToolResult::denied(
@@ -374,7 +374,7 @@ async fn trace_shot(app: &AppHandle, tag: &str) -> Option<PathBuf> {
 
 /// list_windows：列出可接管的窗口
 pub async fn tool_list_windows(app: &AppHandle, _args: &str) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     match crate::ui::list_windows() {
@@ -409,7 +409,7 @@ pub async fn tool_list_windows(app: &AppHandle, _args: &str) -> ToolResult {
 
 /// activate_window：把窗口切到前台
 pub async fn tool_activate_window(app: &AppHandle, args: &str) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     let v = crate::bot::parse_args(args);
@@ -449,7 +449,7 @@ pub async fn tool_activate_window(app: &AppHandle, args: &str) -> ToolResult {
 
 /// ui_inspect：读窗口的控件树
 pub async fn tool_ui_inspect(app: &AppHandle, args: &str) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     let v = crate::bot::parse_args(args);
@@ -540,7 +540,7 @@ pub async fn tool_ui_click(
     interactive: bool,
     session_id: Option<&str>,
 ) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     let v = crate::bot::parse_args(args);
@@ -635,7 +635,7 @@ pub async fn tool_ui_type(
     interactive: bool,
     session_id: Option<&str>,
 ) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     let v = crate::bot::parse_args(args);
@@ -750,7 +750,7 @@ pub async fn tool_ui_type(
 
 /// wait_for_element：等某个控件出现
 pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
-    if let Some(t) = gate_enabled(app) {
+    if let Some(t) = gate_enabled(app).await {
         return t;
     }
     let v = crate::bot::parse_args(args);
