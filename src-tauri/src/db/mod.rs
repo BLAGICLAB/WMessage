@@ -49,6 +49,7 @@ pub mod work_items;
 pub mod workspace;
 
 pub mod apps;
+pub mod backup;
 
 // RMW helpers
 

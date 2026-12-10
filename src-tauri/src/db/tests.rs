@@ -8,6 +8,8 @@ use crate::migration::ops::copy_dir_recursive;
 use std::fs;
 
 #[cfg(test)]
+mod backup;
+#[cfg(test)]
 mod files;
 #[cfg(test)]
 mod history;

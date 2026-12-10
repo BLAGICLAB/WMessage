@@ -163,6 +163,17 @@ async fn oauth_read(app: &tauri::AppHandle, id: &str) -> Result<Option<TokenBund
     }
 }
 
+/// OAuth 令牌在场性探测（备份清单需重录项用）：只查 keyring 条目是否非空，
+/// 不解析、不读值。与 oauth_read 共用同一条目命名。
+pub(crate) fn oauth_has_token(app: &tauri::AppHandle, id: &str) -> bool {
+    let user = format!("mcp-oauth:{id}");
+    super::secrets::raw_read(app, &user)
+        .ok()
+        .flatten()
+        .map(|blob| !blob.is_empty())
+        .unwrap_or(false)
+}
+
 async fn oauth_write(app: &tauri::AppHandle, id: &str, t: &TokenBundle) -> Result<(), String> {
     let user = format!("mcp-oauth:{id}");
     let blob = t.to_blob()?;

@@ -1,0 +1,815 @@
+//! 整库备份与恢复（设置页「数据管理」）：zip（manifest.json + wmessage.db）。
+//!
+//! 设计要点：
+//! - **快照一致性**：用 SQLite 在线备份 API（rusqlite `backup` feature）拿页级
+//!   一致快照——进程内多连接边跑边写，checkpoint+裸拷在拷贝窗口可能撞上读者
+//!   连接关闭触发的 checkpoint，快照会撕裂；backup API 无此窗口。
+//! - **失败不留半份**：快照 → 校验 → 打包 → 清场，任一步失败删 staging。
+//! - **恢复三段**：预览（不落盘）→ 确认 → 暂存（staging + flag）→ 下次启动
+//!   顶端原子替换。恢复生效必须重启：进程内多连接无法安全热替换库文件
+//!   （旧连接继续写旧 inode，新库收不到写入必然分叉）。
+//! - **密钥不在包内**（结构性：系统凭据存储不可搬），manifest 附「需重录清单」
+//!   （只记 slot 名与配置在场性，不读值），换机当 checklist。
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+
+use crate::error::{CommandError, CommandResult};
+
+/// 包格式标识与格式版本（过新的格式一律拒收，不做静默降级解析）
+pub const BACKUP_FORMAT: &str = "wmessage-db-backup";
+pub const BACKUP_FORMAT_VERSION: u32 = 1;
+
+/// 快照步进页数与步间暂停（备份 API 每步拷 N 页，步间让出连接给在线流量）
+const SNAPSHOT_PAGES_PER_STEP: usize = 256;
+const SNAPSHOT_PAUSE_MS: u64 = 10;
+
+/// 数据目录文件命名：staging 快照前缀（每次备份缀 uuid 防并发互踩）/
+/// 待恢复库 / 恢复前旧库（单代）
+const SNAPSHOT_PREFIX: &str = "wmessage.db.backup-";
+const PENDING_NAME: &str = "wmessage.db.pending-restore";
+const PRERESTORE_NAME: &str = "wmessage.db.pre-restore";
+/// 恢复暂存完成标记（runtime/flags 下；内容 JSON：file + sha256）
+const RESTORE_FLAG: &str = "db-restore-pending.flag";
+
+// ── 包格式 ────────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupManifest {
+    pub format: String,
+    pub format_version: u32,
+    pub exported_at: i64,
+    pub exported_by: ExportedBy,
+    /// 导出时的 schema 版本戳（恢复预览据此提示跨版本风险）
+    pub schema_version: i32,
+    pub db: PackagedDb,
+    pub tables: Vec<TableCount>,
+    /// 覆盖面逐项标注（已含/未含）
+    pub coverage: Vec<CoverageItem>,
+    /// 密钥需重录清单（只记 slot 名与在场性，无值）
+    pub secrets_reentry: Vec<SecretSlot>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedBy {
+    pub app_version: String,
+    pub platform: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagedDb {
+    pub file_name: String,
+    pub bytes: u64,
+    pub sha256: String,
+    /// 快照内库面状态（quick_check 干净才允许打包）
+    pub integrity: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TableCount {
+    pub name: String,
+    pub rows: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageItem {
+    pub key: String,
+    pub label: String,
+    pub included: bool,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSlot {
+    /// keyring 条目名（wmessage.bot.v1 service 下）或 mcp:{id} / mcp-oauth:{id}
+    pub slot: String,
+    pub label: String,
+    /// 该 slot 当前是否配置了值（在场性探测，不读值）
+    pub configured: bool,
+}
+
+/// 导出结果（前端展示用；包本身已落盘）
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupReport {
+    pub path: String,
+    pub file_name: String,
+    pub entries: usize,
+    pub total_bytes: u64,
+    pub table_kinds: usize,
+    pub tables_total_rows: i64,
+    pub secrets_configured: usize,
+    pub secrets_total: usize,
+}
+
+/// 恢复预览（inspect 命令返回；不落任何盘）
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPreview {
+    pub exported_at: i64,
+    pub app_version: String,
+    pub platform: String,
+    pub schema_version: i32,
+    /// false = 备份来自不同 schema 版本（新版备份恢复进旧版程序：提示风险）
+    pub schema_version_matches: bool,
+    pub db_bytes: u64,
+    pub db_sha256: String,
+    pub integrity: String,
+    pub tables: Vec<TableCount>,
+    pub coverage: Vec<CoverageItem>,
+    pub secrets_reentry: Vec<SecretSlot>,
+    /// 预览口径提示：恢复暂存成功后需重启应用生效
+    pub restart_required: bool,
+}
+
+/// 恢复暂存结果（restore 命令返回）
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreStaged {
+    pub staged: bool,
+    pub restart_required: bool,
+    pub db_bytes: u64,
+}
+
+// ── 通用小件 ──────────────────────────────────────────────────────────────
+
+fn io_err(what: &str, e: impl std::fmt::Display) -> CommandError {
+    CommandError::IoError(format!("{what}：{e}"))
+}
+
+fn reject(reason: impl Into<String>) -> CommandError {
+    CommandError::DomainRule {
+        domain: "db-backup".into(),
+        reason: reason.into(),
+    }
+}
+
+/// 流式算文件 sha256（库文件可能几十 MB，不整读进内存）
+fn sha256_of_file(path: &Path) -> Result<(u64, String), CommandError> {
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path).map_err(|e| io_err("读取文件失败", e))?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| io_err("读取文件失败", e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, format!("{:x}", h.finalize())))
+}
+
+/// 快照连接上的表行数清单（按 sqlite_master 动态枚举，新表自动纳入清单）
+fn table_counts(conn: &Connection) -> Result<Vec<TableCount>, CommandError> {
+    let names: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .map_err(|e| io_err("枚举表清单失败", e))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| io_err("枚举表清单失败", e))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| io_err("读表清单失败", e))?
+    };
+    let mut out = Vec::new();
+    for name in names {
+        let sql = format!("SELECT COUNT(*) FROM \"{name}\"");
+        let rows: i64 = conn
+            .query_row(&sql, [], |r| r.get(0))
+            .map_err(|e| io_err(&format!("统计表 {name} 行数失败"), e))?;
+        out.push(TableCount { name, rows });
+    }
+    Ok(out)
+}
+
+// ── 覆盖面标注（1-2 的「已含/未含」逐项标注）─────────────────────────────
+
+/// 备份包覆盖面：库内数据全含；数据目录里的配置/技能/产物文件与密钥不含，
+/// 逐项注明替代路径。随包落 manifest.json，恢复预览原样展示。
+fn coverage_items() -> Vec<CoverageItem> {
+    let item = |key: &str, label: &str, included: bool, note: &str| CoverageItem {
+        key: key.to_string(),
+        label: label.to_string(),
+        included,
+        note: note.to_string(),
+    };
+    vec![
+        item(
+            "sqlite",
+            "库内数据（任务卡/成员/工作区/聊天/定时作业/提醒/子 agent/通知/程序/执行痕迹等全部表）",
+            true,
+            "整库文件级备份，逐表行数见 tables",
+        ),
+        item(
+            "config_json",
+            "bot-config.json（厂商/模型/MCP/开关等设置）",
+            false,
+            "换机后按设置页重配",
+        ),
+        item(
+            "profile_instructions",
+            "profile.json / instructions.md",
+            false,
+            "换机后重填",
+        ),
+        item("onions", "onions/*.yaml 配置档", false, "设置页有手动导出"),
+        item("skills", "skills/ 目录（用户技能）", false, "从来源重装"),
+        item(
+            "gen_files",
+            "AI_Gen_Files 产物",
+            false,
+            "用户资产，不进备份",
+        ),
+        item(
+            "secrets",
+            "系统凭据存储中的密钥",
+            false,
+            "见需重录清单 secretsReentry",
+        ),
+    ]
+}
+
+// ── 密钥需重录清单 ────────────────────────────────────────────────────────
+
+/// 密钥需重录清单：主 keyring 四 slot + 按配置枚举的厂商 key + MCP 服务器
+/// 机密与 OAuth 令牌。只做在场性探测，永不读值——探测故障按「未配置」降级
+/// （清单是 checklist 不是账本，宁可漏报当场看到，不可谎报在场）。
+/// 密钥需重录清单（具体 AppHandle：keyring/MCP 探测面是具体类型）
+fn secrets_reentry_items(app: &AppHandle) -> Vec<SecretSlot> {
+    use crate::bot::config::keyring as kr;
+    let slot = |name: &str, label: &str, configured: bool| SecretSlot {
+        slot: name.to_string(),
+        label: label.to_string(),
+        configured,
+    };
+    let mut out = vec![
+        slot(
+            "api-key",
+            "主模型 API Key",
+            kr::has_api_key().unwrap_or(false),
+        ),
+        slot(
+            "tavily_api_key",
+            "Tavily 搜索 Key",
+            kr::has_search_key(crate::bot::config::types::KeySlot::Tavily).unwrap_or(false),
+        ),
+        slot(
+            "brave_api_key",
+            "Brave 搜索 Key",
+            kr::has_search_key(crate::bot::config::types::KeySlot::Brave).unwrap_or(false),
+        ),
+        slot(
+            "deepseek_api_key",
+            "DeepSeek 平台 Key",
+            kr::has_search_key(crate::bot::config::types::KeySlot::Deepseek).unwrap_or(false),
+        ),
+    ];
+    // 厂商 key：keyring 无法枚举条目，按配置里出现过的厂商名逐个探测（与
+    // bot_get_config 的 vendor_keys 同一口径）
+    let cfg = crate::bot::config::io::load_config(app);
+    let mut vendors: Vec<String> = cfg
+        .models_by_provider
+        .as_ref()
+        .map(|m| {
+            m.openai
+                .iter()
+                .chain(m.anthropic.iter())
+                .filter_map(|e| e.vendor.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    vendors.sort();
+    vendors.dedup();
+    for v in vendors {
+        let configured = kr::has_vendor_key(&v).unwrap_or(false);
+        out.push(slot(
+            &format!("vendor:{v}"),
+            &format!("厂商「{v}」Key"),
+            configured,
+        ));
+    }
+    // MCP 服务器机密与 OAuth 令牌（按配置枚举服务器 id）
+    for server in cfg.mcp_servers.iter().flatten() {
+        let has_secret = crate::bot::mcp::secrets::raw_read(app, &format!("mcp:{}", server.id))
+            .ok()
+            .flatten()
+            .map(|blob| !blob.is_empty())
+            .unwrap_or(false);
+        if has_secret {
+            out.push(slot(
+                &format!("mcp:{}", server.id),
+                &format!("MCP「{}」机密（env/headers）", server.name),
+                true,
+            ));
+        }
+        let has_oauth = crate::bot::mcp::oauth::oauth_has_token(app, &server.id);
+        if has_oauth {
+            out.push(slot(
+                &format!("mcp-oauth:{}", server.id),
+                &format!("MCP「{}」OAuth 令牌", server.name),
+                true,
+            ));
+        }
+    }
+    out
+}
+
+// ── 备份 ──────────────────────────────────────────────────────────────────
+
+/// 在线一致性快照：SQLite 备份 API 页级拷到 staging 文件（残留直接覆盖重建）
+fn make_snapshot<R: tauri::Runtime>(
+    staging: &Path,
+    app: &AppHandle<R>,
+) -> Result<(), CommandError> {
+    let src = crate::db::open_db(app).map_err(CommandError::DbError)?;
+    let mut dst = Connection::open(staging).map_err(|e| io_err("创建快照文件失败", e))?;
+    let backup = rusqlite::backup::Backup::new(&src, &mut dst)
+        .map_err(|e| io_err("初始化在线备份失败", e))?;
+    backup
+        .run_to_completion(
+            SNAPSHOT_PAGES_PER_STEP as i32,
+            Duration::from_millis(SNAPSHOT_PAUSE_MS),
+            None,
+        )
+        .map_err(|e| io_err("在线备份失败", e))?;
+    drop(backup);
+    drop(dst);
+    drop(src);
+    Ok(())
+}
+
+/// 备份内核（blocking 线程跑）：快照 → 自检 → manifest → zip → 清 staging。
+/// 密钥需重录清单由调用方给（测试注入桩；生产传 `secrets_reentry_items` 的
+/// 结果——探测会碰真钥匙串，不放进内核便于隔离）
+pub(crate) fn backup_core<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    target: &Path,
+    secrets_reentry: Vec<SecretSlot>,
+) -> Result<BackupReport, CommandError> {
+    let dir = crate::db::data_dir(app);
+    let staging = dir.join(format!(
+        "{SNAPSHOT_PREFIX}{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let result = (|| -> Result<BackupReport, CommandError> {
+        make_snapshot(&staging, app)?;
+        let (db_bytes, sha) = sha256_of_file(&staging)?;
+        let snap_conn = Connection::open(&staging).map_err(|e| io_err("打开快照失败", e))?;
+        // 快照自检 fail-closed：撕了的快照不打包
+        match crate::db::integrity::quick_check_result(&snap_conn) {
+            crate::db::integrity::CheckOutcome::Clean => {}
+            other => {
+                return Err(reject(format!(
+                    "快照完整性自检未通过（{other:?}），已放弃打包——请重试，反复出现说明库面异常"
+                )));
+            }
+        }
+        let tables = table_counts(&snap_conn)?;
+        let schema_version: i32 = snap_conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| io_err("读 schema 版本失败", e))?;
+        drop(snap_conn);
+        let manifest = BackupManifest {
+            format: BACKUP_FORMAT.to_string(),
+            format_version: BACKUP_FORMAT_VERSION,
+            exported_at: crate::db::now_ms(),
+            exported_by: ExportedBy {
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                platform: std::env::consts::OS.to_string(),
+            },
+            schema_version,
+            db: PackagedDb {
+                file_name: "wmessage.db".to_string(),
+                bytes: db_bytes,
+                sha256: sha,
+                integrity: "quick_check:ok".to_string(),
+            },
+            tables,
+            coverage: coverage_items(),
+            secrets_reentry,
+        };
+        let tables_total = manifest.tables.iter().map(|t| t.rows).sum();
+        let total_bytes = write_backup_zip(target, &manifest, &staging)?;
+        let configured = manifest
+            .secrets_reentry
+            .iter()
+            .filter(|s| s.configured)
+            .count();
+        Ok(BackupReport {
+            path: target.to_string_lossy().into_owned(),
+            file_name: target
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            entries: 2,
+            total_bytes,
+            table_kinds: manifest.tables.len(),
+            tables_total_rows: tables_total,
+            secrets_configured: configured,
+            secrets_total: manifest.secrets_reentry.len(),
+        })
+    })();
+    // 成败都清 staging（失败不留半份）
+    let _ = std::fs::remove_file(&staging);
+    result
+}
+
+/// 打包：manifest.json + wmessage.db（db 条目流式写入，不整读进内存）
+fn write_backup_zip(
+    target: &Path,
+    manifest: &BackupManifest,
+    db_path: &Path,
+) -> Result<u64, CommandError> {
+    let manifest_json =
+        serde_json::to_string_pretty(manifest).map_err(|e| io_err("序列化清单失败", e))?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io_err("创建导出目录失败", e))?;
+    }
+    let file = std::fs::File::create(target).map_err(|e| io_err("创建备份包失败", e))?;
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("manifest.json", opts)
+        .map_err(|e| io_err("写清单条目失败", e))?;
+    zw.write_all(manifest_json.as_bytes())
+        .map_err(|e| io_err("写清单失败", e))?;
+    zw.start_file("wmessage.db", opts)
+        .map_err(|e| io_err("写库条目失败", e))?;
+    let mut db_file = std::fs::File::open(db_path).map_err(|e| io_err("读快照失败", e))?;
+    std::io::copy(&mut db_file, &mut zw).map_err(|e| io_err("写库条目失败", e))?;
+    zw.finish().map_err(|e| io_err("收尾备份包失败", e))?;
+    let meta = std::fs::metadata(target).map_err(|e| io_err("读备份包元数据失败", e))?;
+    Ok(meta.len())
+}
+
+// ── 读取与恢复 ────────────────────────────────────────────────────────────
+
+/// 读包校验（inspect/restore 共用第一段）：manifest 解析 → 格式与版本闸 →
+/// （db 条目的 sha 对拍由 extract_db 负责）
+fn load_manifest<R: Read + std::io::Seek>(reader: R) -> Result<BackupManifest, CommandError> {
+    let mut arch = zip::ZipArchive::new(reader).map_err(|e| io_err("打开备份包失败", e))?;
+    let mut mf = arch
+        .by_name("manifest.json")
+        .map_err(|e| io_err("读清单条目失败（缺 manifest.json？）", e))?;
+    let mut raw = String::new();
+    mf.read_to_string(&mut raw)
+        .map_err(|e| io_err("读清单失败", e))?;
+    let manifest: BackupManifest =
+        serde_json::from_str(&raw).map_err(|e| reject(format!("清单解析失败：{e}")))?;
+    if manifest.format != BACKUP_FORMAT {
+        return Err(reject(format!(
+            "不是 wmessage 整库备份包（format={}）",
+            manifest.format
+        )));
+    }
+    if manifest.format_version > BACKUP_FORMAT_VERSION {
+        return Err(reject(format!(
+            "备份包格式过新（v{}，本程序支持 v{BACKUP_FORMAT_VERSION}），请先升级程序",
+            manifest.format_version
+        )));
+    }
+    Ok(manifest)
+}
+
+/// 解出 db 条目（流式写 target + 同步算 sha256，与 manifest 对拍）。
+/// 返回写入字节数；sha 不符删除残件并拒收。
+fn extract_db<R: Read + std::io::Seek>(
+    reader: R,
+    expect_sha: &str,
+    target: &Path,
+) -> Result<u64, CommandError> {
+    use sha2::Digest;
+    let mut arch = zip::ZipArchive::new(reader).map_err(|e| io_err("打开备份包失败", e))?;
+    let mut entry = arch
+        .by_name("wmessage.db")
+        .map_err(|e| io_err("读库条目失败（缺 wmessage.db？）", e))?;
+    let mut h = sha2::Sha256::new();
+    let mut out = std::fs::File::create(target).map_err(|e| io_err("创建暂存文件失败", e))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = entry
+            .read(&mut buf)
+            .map_err(|e| io_err("读库条目失败", e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        out.write_all(&buf[..n])
+            .map_err(|e| io_err("写暂存文件失败", e))?;
+        total += n as u64;
+    }
+    out.sync_all().map_err(|e| io_err("刷盘暂存文件失败", e))?;
+    drop(out);
+    let got = format!("{:x}", h.finalize());
+    if got != expect_sha {
+        let _ = std::fs::remove_file(target);
+        return Err(reject(format!(
+            "库文件校验不符（包内声明 {expect_sha}，实际 {got}），备份包已损坏，拒收"
+        )));
+    }
+    Ok(total)
+}
+
+/// 预览临时目录（Drop 即清；预览不碰数据目录与生产库）
+struct TempGuard(PathBuf);
+impl TempGuard {
+    fn new() -> Result<Self, CommandError> {
+        let dir =
+            std::env::temp_dir().join(format!("wmessage-db-inspect-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).map_err(|e| io_err("创建预览临时目录失败", e))?;
+        Ok(TempGuard(dir))
+    }
+}
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 预览内核：读包 → sha 对拍 → 解到临时目录跑 quick_check → 汇总提示
+pub(crate) fn inspect_core(zip_path: &Path) -> Result<BackupPreview, CommandError> {
+    let manifest =
+        load_manifest(std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?)?;
+    let tmp = TempGuard::new()?;
+    let staged = tmp.0.join("inspect.db");
+    let reader = std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?;
+    let db_bytes = extract_db(reader, &manifest.db.sha256, &staged)?;
+    let conn = Connection::open(&staged).map_err(|e| io_err("打开解出库失败", e))?;
+    let integrity = match crate::db::integrity::quick_check_result(&conn) {
+        crate::db::integrity::CheckOutcome::Clean => "quick_check:ok".to_string(),
+        other => format!("{other:?}"),
+    };
+    drop(conn);
+    Ok(BackupPreview {
+        exported_at: manifest.exported_at,
+        app_version: manifest.exported_by.app_version,
+        platform: manifest.exported_by.platform,
+        schema_version: manifest.schema_version,
+        schema_version_matches: manifest.schema_version == crate::db::migrations::SCHEMA_VERSION,
+        db_bytes,
+        db_sha256: manifest.db.sha256,
+        integrity,
+        tables: manifest.tables,
+        coverage: manifest.coverage,
+        secrets_reentry: manifest.secrets_reentry,
+        restart_required: true,
+    })
+}
+
+/// 恢复暂存内核（可测）：读包 → 校验 → 解到 dir 的 pending 文件 → quick_check
+/// → 写恢复标记（flags 目录）。任一步失败清 pending（标记未写，生产库零改动）。
+pub(crate) fn restore_stage_in(
+    dir: &Path,
+    flags: &Path,
+    zip_path: &Path,
+) -> Result<RestoreStaged, CommandError> {
+    let manifest =
+        load_manifest(std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?)?;
+    let pending = dir.join(PENDING_NAME);
+    let result = (|| -> Result<RestoreStaged, CommandError> {
+        let reader = std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?;
+        let db_bytes = extract_db(reader, &manifest.db.sha256, &pending)?;
+        let conn = Connection::open(&pending).map_err(|e| io_err("打开暂存库失败", e))?;
+        match crate::db::integrity::quick_check_result(&conn) {
+            crate::db::integrity::CheckOutcome::Clean => {}
+            other => {
+                return Err(reject(format!(
+                    "暂存库自检未通过（{other:?}），已放弃恢复——备份包可能损坏"
+                )));
+            }
+        }
+        drop(conn);
+        std::fs::create_dir_all(flags).map_err(|e| io_err("创建 flags 目录失败", e))?;
+        let flag_payload =
+            serde_json::json!({ "file": PENDING_NAME, "sha256": manifest.db.sha256 });
+        crate::db::atomic_write(&flags.join(RESTORE_FLAG), &flag_payload.to_string())
+            .map_err(|e| CommandError::IoError(format!("写恢复标记失败：{e}")))?;
+        Ok(RestoreStaged {
+            staged: true,
+            restart_required: true,
+            db_bytes,
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&pending);
+    }
+    result
+}
+
+/// 恢复标记载荷
+#[derive(Deserialize)]
+struct RestoreFlagPayload {
+    file: String,
+    sha256: String,
+}
+
+/// 启动替换结果（生产调用方按变体记审计）
+pub(crate) enum ApplyRestoreOutcome {
+    /// 无标记，无事发生
+    Idle,
+    /// 替换完成
+    Applied,
+    /// 上次启动已完成替换、标记没来得及清——收尾清标记
+    AlreadyApplied,
+    /// 暂存件校验失败/标记损坏：已清理，生产库未动
+    Rejected,
+    /// rename 失败：标记保留，下次启动重试
+    SwapFailed,
+}
+
+/// 启动替换纯内核（可测）：标记在场 → 校验暂存件 sha → 旧库让位单代保底 →
+/// 原子替换 → 清标记。**必须在任何 open_db 之前调用**（setup 最早段）。
+///
+/// 崩溃窗口处理：旧库让位后、新库落位前崩溃 → 下次启动标记仍在、暂存件仍在
+/// → 重走替换；新库落位后、标记未清 → 暂存件已不在 → AlreadyApplied 收尾。
+/// 任一步 sha 不符 → 删暂存与标记（fail-closed，不接管）。
+pub(crate) fn apply_pending_restore_in(dir: &Path, flags: &Path) -> ApplyRestoreOutcome {
+    let flag_path = flags.join(RESTORE_FLAG);
+    let Ok(raw) = std::fs::read_to_string(&flag_path) else {
+        return ApplyRestoreOutcome::Idle;
+    };
+    let Ok(payload) = serde_json::from_str::<RestoreFlagPayload>(&raw) else {
+        let _ = std::fs::remove_file(&flag_path);
+        return ApplyRestoreOutcome::Rejected;
+    };
+    let staged = dir.join(&payload.file);
+    if !staged.exists() {
+        let _ = std::fs::remove_file(&flag_path);
+        return ApplyRestoreOutcome::AlreadyApplied;
+    }
+    let sha_ok = sha256_of_file(&staged)
+        .map(|(_, s)| s == payload.sha256)
+        .unwrap_or(false);
+    if !sha_ok {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(&flag_path);
+        return ApplyRestoreOutcome::Rejected;
+    }
+    let db_path = dir.join("wmessage.db");
+    if db_path.exists() {
+        let prerestore = dir.join(PRERESTORE_NAME);
+        let _ = std::fs::remove_file(&prerestore); // 单代保底：上一代让位
+        if std::fs::rename(&db_path, &prerestore).is_err() {
+            return ApplyRestoreOutcome::SwapFailed;
+        }
+    }
+    // 旧边车必须随旧库走：新库与旧 WAL 配对 = 按旧库日志回放（损坏）
+    for ext in ["-wal", "-shm"] {
+        let mut s = db_path.clone().into_os_string();
+        s.push(ext);
+        let _ = std::fs::remove_file(std::path::PathBuf::from(s));
+    }
+    if std::fs::rename(&staged, &db_path).is_err() {
+        return ApplyRestoreOutcome::SwapFailed;
+    }
+    let _ = std::fs::remove_file(&flag_path);
+    ApplyRestoreOutcome::Applied
+}
+
+/// 启动顶端恢复执行（审计包装）：**必须在任何 open_db 之前调用**。
+pub fn apply_pending_restore(app: &tauri::AppHandle<impl tauri::Runtime>) {
+    let outcome =
+        apply_pending_restore_in(&crate::db::data_dir(app), &crate::paths::flags_dir(app));
+    match outcome {
+        ApplyRestoreOutcome::Idle => {}
+        ApplyRestoreOutcome::Applied => {
+            crate::audit_event!(
+                app,
+                crate::audit::AuditLevel::Info,
+                "db.restore_applied",
+                "prerestore" => PRERESTORE_NAME,
+            );
+        }
+        ApplyRestoreOutcome::AlreadyApplied => {
+            audit_warn(
+                app,
+                "db.restore_already_applied",
+                "恢复标记在场但暂存件已不在（上次启动已完成替换），已清标记",
+            );
+        }
+        ApplyRestoreOutcome::Rejected => {
+            audit_warn(
+                app,
+                "db.restore_staged_rejected",
+                "恢复暂存校验不符/标记损坏，已一并丢弃（生产库未动）",
+            );
+        }
+        ApplyRestoreOutcome::SwapFailed => {
+            audit_error(
+                app,
+                "db.restore_swap_failed",
+                "恢复替换的 rename 失败，恢复未执行，下次启动重试",
+            );
+        }
+    }
+}
+
+fn audit_warn(app: &tauri::AppHandle<impl tauri::Runtime>, event: &str, msg: &str) {
+    crate::audit_event!(app, crate::audit::AuditLevel::Warn, event, "msg" => msg);
+}
+
+fn audit_error(app: &tauri::AppHandle<impl tauri::Runtime>, event: &str, msg: &str) {
+    crate::audit_event!(app, crate::audit::AuditLevel::Error, event, "msg" => msg);
+}
+
+// ── tauri 命令 ────────────────────────────────────────────────────────────
+
+/// 整库备份（设置页「数据管理」）：在线快照打 zip 到用户选定路径
+#[tauri::command]
+pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<BackupReport> {
+    let target = PathBuf::from(&target_path);
+    if target.as_os_str().is_empty() {
+        return Err(CommandError::InvalidArgument {
+            field: "targetPath".into(),
+            value: target_path,
+            reason: "导出路径为空".into(),
+        });
+    }
+    let app2 = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        backup_core(&app2, &target, secrets_reentry_items(&app2))
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("备份线程 join 失败：{e}")))?;
+    match &res {
+        Ok(r) => crate::audit_event!(
+            &app,
+            crate::audit::AuditLevel::Info,
+            "db.backup",
+            "bytes" => r.total_bytes.to_string(),
+            "tables" => r.table_kinds.to_string(),
+        ),
+        Err(e) => crate::audit_event!(
+            &app,
+            crate::audit::AuditLevel::Warn,
+            "db.backup_failed",
+            "reason" => crate::bot::truncate_for_log(&e.to_string(), 200),
+        ),
+    }
+    res
+}
+
+/// 恢复预览（第一段，不落任何盘）
+#[tauri::command]
+pub async fn db_inspect_backup(app: AppHandle, path: String) -> CommandResult<BackupPreview> {
+    let zip_path = PathBuf::from(&path);
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let preview = inspect_core(&zip_path)?;
+        crate::audit_event!(
+            &app2,
+            crate::audit::AuditLevel::Info,
+            "db.backup_inspected",
+            "schemaVersion" => preview.schema_version.to_string(),
+        );
+        Ok(preview)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("预览线程 join 失败：{e}")))?
+}
+
+/// 恢复暂存（第二段，确认后调用；生效需重启）
+#[tauri::command]
+pub async fn db_restore(app: AppHandle, path: String) -> CommandResult<RestoreStaged> {
+    let zip_path = PathBuf::from(&path);
+    let app_for_audit = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        restore_stage_in(
+            &crate::db::data_dir(&app),
+            &crate::paths::flags_dir(&app),
+            &zip_path,
+        )
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("恢复线程 join 失败：{e}")))?;
+    match &res {
+        Ok(_) => crate::audit_event!(
+            &app_for_audit,
+            crate::audit::AuditLevel::Warn,
+            "db.restore_staged",
+            "path" => crate::bot::truncate_for_log(&path, 200),
+        ),
+        Err(e) => crate::audit_event!(
+            &app_for_audit,
+            crate::audit::AuditLevel::Warn,
+            "db.restore_staged_failed",
+            "reason" => crate::bot::truncate_for_log(&e.to_string(), 200),
+        ),
+    }
+    res
+}

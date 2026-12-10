@@ -409,6 +409,10 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            // 整库恢复的启动替换：标记在场即原子换库。必须最先跑——下面任何
+            // 一条路径 open_db 都会把生产库建/开起来，恢复窗口就没了
+            crate::db::backup::apply_pending_restore(app.handle());
+
             // 日志两件套尽早就位：全局 panic 钩子（panic 写 ERROR 审计）+
             // log 门面（log::warn! 等标准宏直落 bot.log）。之前的 log 宏调用
             // 被静默丢弃（未初始化语义），最早期路径用 audit_event!
@@ -842,6 +846,9 @@ pub fn run() {
             crate::db::tasks::task_patch,
             crate::db::tasks::tasks_export,
             crate::db::tasks::tasks_import,
+            crate::db::backup::db_backup,
+            crate::db::backup::db_inspect_backup,
+            crate::db::backup::db_restore,
             crate::db::people::people_list,
             crate::tag_similar::tag_similar_pairs,
             crate::task_autotag::task_autotag,
