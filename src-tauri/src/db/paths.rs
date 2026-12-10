@@ -1,6 +1,8 @@
-//! 路径解析 + 日志轮转 + 原子写
+//! 路径解析 + 日志轮转 + 原子写 + 数据目录命令面
 
 use std::path::PathBuf;
+
+use crate::error::{CommandError, CommandResult};
 
 /// 数据目录：恒为 `app_data_dir()`（安装版落点）。便携模式已退役——
 /// 数据目录与程序目录彻底分离，程序目录的卸载/升级不再牵连数据；
@@ -33,6 +35,18 @@ pub fn gen_dir<R: tauri::Runtime>(
     let dir = data_dir(app).join("AI_Gen_Files");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// 在系统文件管理器里打开数据目录（排障入口：核对是否打开了错误的库）；
+/// 返回目录路径供前端提示
+#[tauri::command]
+pub fn db_open_data_dir<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CommandResult<String> {
+    let path = data_dir(&app);
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| CommandError::IoError(format!("打开数据目录失败：{e}")))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// 日志轮转阈值：bot.log 家族（audit / py / ratelimit / migration 旁路写入点）

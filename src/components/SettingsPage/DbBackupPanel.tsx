@@ -12,7 +12,10 @@ import { Modal } from "../../ui/Modal";
 import { formatCommandError } from "../../lib/errorHandler";
 import {
   backupDbToFile,
+  exportChatToFile,
+  exportJobsToFile,
   inspectDbBackup,
+  openDataDir,
   restoreDbFromFile,
   type DbBackupPreview,
 } from "../../storage";
@@ -43,6 +46,26 @@ export function DbBackupPanel() {
   const [restorePath, setRestorePath] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const runJsonExport = async (
+    label: string,
+    stem: string,
+    transfer: (path: string) => Promise<number>,
+  ) => {
+    setErr(null);
+    setMsg(null);
+    try {
+      const target = await save({
+        defaultPath: `${stem}-${dayStamp()}.json`,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (typeof target !== "string") return; // 用户取消
+      const count = await transfer(target);
+      setMsg(`${label}完成：共 ${count} 条记录`);
+    } catch (e) {
+      setErr(formatCommandError(e));
+    }
+  };
 
   const runBackup = async () => {
     setErr(null);
@@ -106,7 +129,7 @@ export function DbBackupPanel() {
 
   return (
     <div className="nm-card p-5">
-      <h2 className="text-lg font-semibold text-[var(--t1)]">整库备份与恢复</h2>
+      <h2 className="text-lg font-semibold text-[var(--t1)]">数据备份与导出</h2>
       <p className="mt-1 text-xs leading-relaxed text-[var(--t5)]">
         把整个数据库（任务卡/聊天/定时作业/提醒/子 agent/通知/程序/执行痕迹等全部表）打成一个
         zip。设置与密钥不在包内——manifest
@@ -157,6 +180,52 @@ export function DbBackupPanel() {
         </div>
         {msg && <p className="text-xs text-[var(--t4)]">{msg}</p>}
         {err && <p className="text-xs text-[var(--danger)]">{err}</p>}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--edge)] pt-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[var(--t2)]">导出聊天记录</p>
+            <p className="mt-1 text-xs text-[var(--t5)]">
+              全部会话与消息导出为 JSON 文件（含思考/工具段原文）
+            </p>
+          </div>
+          <button
+            className="btn-sm-action shrink-0 nm-outset"
+            disabled={busy !== null}
+            onClick={() => void runJsonExport("聊天记录导出", "wmessage-chat", exportChatToFile)}
+          >
+            导出
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--edge)] pt-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[var(--t2)]">导出定时作业与提醒</p>
+            <p className="mt-1 text-xs text-[var(--t5)]">
+              全部定时作业与提醒导出为 JSON 文件
+            </p>
+          </div>
+          <button
+            className="btn-sm-action shrink-0 nm-outset"
+            disabled={busy !== null}
+            onClick={() =>
+              void runJsonExport("作业导出", "wmessage-jobs", exportJobsToFile)
+            }
+          >
+            导出
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--edge)] pt-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[var(--t2)]">数据目录</p>
+            <p className="mt-1 text-xs text-[var(--t5)]">
+              数据库与配置都落在这里；怀疑「打开了错误的库」时先来这核对
+            </p>
+          </div>
+          <button
+            className="btn-sm-action shrink-0 nm-outset"
+            onClick={() => void openDataDir().catch((e) => setErr(formatCommandError(e)))}
+          >
+            打开
+          </button>
+        </div>
       </div>
       {preview && (
         <RestorePreviewModal

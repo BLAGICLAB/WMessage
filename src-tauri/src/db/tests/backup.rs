@@ -282,3 +282,47 @@ fn apply_restore_with_garbage_flag_is_rejected() {
         b"old-db".to_vec()
     );
 }
+
+// ── 数据导出内核 ──────────────────────────────────────────────────────────
+
+use crate::db::backup::{export_chat_json, export_jobs_json};
+
+#[test]
+fn export_chat_json_covers_sessions_and_messages_in_order() {
+    let conn = crate::db::test_conn(&[crate::db::bot_history::BOT_MESSAGES_DDL]);
+    conn.execute_batch(
+        "CREATE TABLE bot_sessions (
+           id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL, is_subagent INTEGER NOT NULL DEFAULT 0,
+           onion_config TEXT, onion_max_turn INTEGER);
+         INSERT INTO bot_sessions (id, title, created_at, updated_at, is_subagent)
+           VALUES ('s1','主会话', 10, 20, 0);
+         INSERT INTO bot_messages (session_id, role, content, created_at, ord)
+           VALUES ('s1','user','你好', 11, 1);
+         INSERT INTO bot_messages (session_id, role, content, created_at, ord)
+           VALUES ('s1','assistant','你好！', 12, 2);",
+    )
+    .unwrap();
+    let (json, count) = export_chat_json(&conn).unwrap();
+    assert_eq!(count, 3, "1 会话 + 2 消息");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["sessions"][0]["title"], "主会话");
+    assert_eq!(v["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(v["messages"][0]["role"], "user");
+    assert_eq!(v["messages"][1]["content"], "你好！");
+}
+
+#[test]
+fn export_jobs_json_envelope_shape() {
+    let conn = crate::db::test_conn(&[
+        crate::db::schedule_jobs::SCHEDULED_JOBS_DDL,
+        crate::db::reminders::REMINDERS_DDL,
+    ]);
+    let (json, count) = export_jobs_json(&conn).unwrap();
+    assert_eq!(count, 0, "空表 = 零行导出");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["jobs"].as_array().unwrap().len(), 0);
+    assert_eq!(v["reminders"].as_array().unwrap().len(), 0);
+}

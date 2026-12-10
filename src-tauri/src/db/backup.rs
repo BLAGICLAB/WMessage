@@ -815,3 +815,169 @@ pub async fn db_restore(app: AppHandle, path: String) -> CommandResult<RestoreSt
     }
     res
 }
+
+// ── 数据导出（与 tasks_export 同形：信封 + version + 落盘到过闸路径）──────
+
+/// 聊天记录导出行（bot_messages 全列显式选取，serializable 直出）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatExportMsgRow {
+    id: i64,
+    session_id: Option<String>,
+    role: String,
+    content: String,
+    refs: Option<String>,
+    thinking: Option<String>,
+    tools: Option<String>,
+    turn_status: Option<String>,
+    msg_id: Option<String>,
+    trace_id: Option<i64>,
+    file_changes: Option<String>,
+    created_at: i64,
+    ord: i64,
+}
+
+/// 聊天记录导出内核（可测）：全部会话 + 全部消息，按会话/顺序排好
+pub(crate) fn export_chat_json(conn: &Connection) -> Result<(String, usize), String> {
+    let sessions: Vec<serde_json::Value> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, created_at, updated_at, is_subagent, onion_config, onion_max_turn
+                 FROM bot_sessions ORDER BY created_at, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "createdAt": r.get::<_, i64>(2)?,
+                    "updatedAt": r.get::<_, i64>(3)?,
+                    "isSubagent": r.get::<_, i64>(4)? == 1,
+                    "onionConfig": r.get::<_, Option<String>>(5)?,
+                    "onionMaxTurn": r.get::<_, Option<i64>>(6)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    let messages: Vec<ChatExportMsgRow> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, content, refs, thinking, tools, turn_status,
+                        msg_id, trace_id, file_changes, created_at, ord
+                 FROM bot_messages ORDER BY session_id, ord, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ChatExportMsgRow {
+                    id: r.get(0)?,
+                    session_id: r.get(1)?,
+                    role: r.get(2)?,
+                    content: r.get(3)?,
+                    refs: r.get(4)?,
+                    thinking: r.get(5)?,
+                    tools: r.get(6)?,
+                    turn_status: r.get(7)?,
+                    msg_id: r.get(8)?,
+                    trace_id: r.get(9)?,
+                    file_changes: r.get(10)?,
+                    created_at: r.get(11)?,
+                    ord: r.get(12)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    let count = messages.len() + sessions.len();
+    let file = serde_json::json!({
+        "version": 1,
+        "exportedAt": crate::db::now_ms(),
+        "sessions": sessions,
+        "messages": messages,
+    });
+    let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    Ok((json, count))
+}
+
+/// 定时作业与提醒导出内核（可测）：jobs + reminders 两个清单
+pub(crate) fn export_jobs_json(conn: &Connection) -> Result<(String, usize), String> {
+    let jobs = crate::db::load_scheduled_jobs(conn)?;
+    let reminders = crate::db::load_reminders(conn)?;
+    let count = jobs.len() + reminders.len();
+    let file = serde_json::json!({
+        "version": 1,
+        "exportedAt": crate::db::now_ms(),
+        "jobs": jobs,
+        "reminders": reminders,
+    });
+    let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    Ok((json, count))
+}
+
+/// 导出命令共用壳：路径闸 + 写锁（快照一致）+ 内核 + 原子落盘 + 审计。
+/// 与 tasks_export 同口径；kind 用于审计事件名与错误文案。
+async fn run_json_export<F>(
+    app: AppHandle,
+    path: String,
+    kind: &str,
+    label: &str,
+    core: F,
+) -> CommandResult<usize>
+where
+    F: FnOnce(&Connection) -> Result<(String, usize), String> + Send + 'static,
+{
+    crate::db::tasks_transfer::check_export_path_gate(path.clone()).await?;
+    let kind_s = kind.to_string();
+    let label_s = label.to_string();
+    let path_for_write = path.clone();
+    let app_for_audit = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || -> CommandResult<usize> {
+        let _g = crate::db::lock_db_write();
+        let conn = crate::db::open_db(&app)?;
+        let (json, count) = core(&conn)?;
+        crate::db::atomic_write(std::path::Path::new(&path_for_write), &json)
+            .map_err(|e| CommandError::IoError(format!("写入文件失败：{e}")))?;
+        Ok(count)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("{label_s}线程 join 失败：{e}")))?;
+    let count = res?;
+    crate::audit_event!(
+        &app_for_audit,
+        crate::audit::AuditLevel::Info,
+        &kind_s,
+        "count" => count.to_string(),
+        "path" => crate::bot::truncate_for_log(&path, 200),
+    );
+    Ok(count)
+}
+
+/// 聊天记录导出（全部会话 + 消息，JSON 落到过闸路径）
+#[tauri::command]
+pub async fn bot_history_export(app: AppHandle, target_path: String) -> CommandResult<usize> {
+    run_json_export(
+        app,
+        target_path,
+        "bot_history_export",
+        "聊天记录导出",
+        export_chat_json,
+    )
+    .await
+}
+
+/// 定时作业与提醒导出（jobs + reminders，JSON 落到过闸路径）
+#[tauri::command]
+pub async fn scheduled_jobs_export(app: AppHandle, target_path: String) -> CommandResult<usize> {
+    run_json_export(
+        app,
+        target_path,
+        "scheduled_jobs_export",
+        "作业导出",
+        export_jobs_json,
+    )
+    .await
+}

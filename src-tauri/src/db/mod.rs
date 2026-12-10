@@ -105,20 +105,31 @@ pub(crate) fn ensure_columns(
 /// 打开数据库（泛型 Runtime：mock runtime 测试可直调）
 ///
 /// 连接级 PRAGMA（每次建连都要设——PRAGMA 是 **per-connection** 的，漏一处就静默跑默认档）：
-/// - `journal_mode=WAL`：读写不互相阻塞（本应用单写者 + 多读）
+/// - `journal_mode=WAL`：只读不互相阻塞（本应用单写者 + 多读）
 /// - `synchronous=NORMAL`：WAL 下的推荐档——掉电最多丢最近若干已提交事务
 /// - `foreign_keys=ON`：SQLite 默认 **OFF**，显式打开
 ///
 /// 回归锁：`db::tests::conn_pragmas_are_applied`
 ///
 /// schema 序列包进**单个事务**（见 [apply_schema]）：任一 DDL/补列失败整体回滚，
-/// 不留「表建了、列没补」的半迁移态。`PRAGMA user_version` 只作诊断版本戳——
+/// 不留「表建了、后补列没补」的半迁移态。`PRAGMA user_version` 只作诊断版本戳——
 /// schema 演进仍靠幂等 DDL，不用它做迁移开关。
+///
+/// 失败文案统一带数据目录：打开失败用户只看得到「数据库错误」时，无从知道
+/// 去哪找文件排障（此前真实目录只在 bot.log 里）。
 pub fn open_db<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<rusqlite::Connection, String> {
     let dir = paths::db_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    match open_db_inner(&dir) {
+        Ok(conn) => Ok(conn),
+        Err(e) => Err(format!("数据库打开失败（数据目录 {}）：{e}", dir.display())),
+    }
+}
+
+/// open_db 的实际序列（失败不带目录前缀——由 open_db 统一包）
+fn open_db_inner(dir: &std::path::Path) -> Result<rusqlite::Connection, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let db_path = dir.join("wmessage.db");
     let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
     // busy_timeout **有意保留 2s，不调 5000ms**：进程内写者已由 DB_WRITE_LOCK 串行化

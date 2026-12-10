@@ -255,6 +255,23 @@ export async function inspectDbBackup(path: string): Promise<DbBackupPreview> {
 }
 
 /** 整库恢复暂存（重启后生效） */
-export async function restoreDbFromFile(path: string): Promise<{ staged: boolean; restartRequired: boolean; dbBytes: number }> {
+export async function restoreDbFromFile(
+  path: string,
+): Promise<{ staged: boolean; restartRequired: boolean; dbBytes: number }> {
   return await invoke("db_restore", { path });
+}
+
+/** 在系统文件管理器里打开数据目录 */
+export async function openDataDir(): Promise<string> {
+  return await invoke<string>("db_open_data_dir");
+}
+
+/** 聊天记录导出（全部会话 + 消息，JSON 文件） */
+export async function exportChatToFile(path: string): Promise<number> {
+  return await invoke<number>("bot_history_export", { targetPath: path });
+}
+
+/** 定时作业与提醒导出（jobs + reminders，JSON 文件） */
+export async function exportJobsToFile(path: string): Promise<number> {
+  return await invoke<number>("scheduled_jobs_export", { targetPath: path });
 }
