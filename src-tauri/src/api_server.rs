@@ -355,6 +355,14 @@ mod tests {
         assert!(h.is_empty(), "事件不得进入重放历史");
         drop(h);
 
+        // 写失败不得留下同级 tmp（atomic_write 内核在 rename 失败臂已清）。
+        // 这条钉在调用点上：内核若退化成「残留 tmp」，这里立刻红。
+        let tmp = dir.with_file_name(format!(
+            "{}.tmp",
+            dir.file_name().expect("测试目录名").to_string_lossy()
+        ));
+        assert!(!tmp.exists(), "rename 失败不得残留 tmp：{}", tmp.display());
+
         // 恢复路径：可写 id 文件的新 hub 正常广播，id 从 1 接续（归还语义）
         let ok_path = std::env::temp_dir().join(format!(
             "wmessage-test-event-hub-ok-{}.txt",
@@ -365,18 +373,6 @@ mod tests {
         assert_eq!(hub2.last_id(), 1, "恢复后 id 从 1 正常接续");
         assert!(ok_path.exists(), "id 文件已落盘");
         let _ = std::fs::remove_dir_all(&dir);
-        // atomic_write rename 失败会残留同级 tmp（既有缺口，另登记）——测试自清理
-        if let Some(parent) = dir.parent() {
-            for e in std::fs::read_dir(parent).unwrap() {
-                let p = e.unwrap().path();
-                if p.file_name()
-                    .map(|n| n.to_string_lossy().contains(".tmp"))
-                    .unwrap_or(false)
-                {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
         let _ = std::fs::remove_file(&ok_path);
     }
 
