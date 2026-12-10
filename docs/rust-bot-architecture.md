@@ -1,13 +1,13 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 354 个文件、约 15.8 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 358 个文件、约 16.0 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1321)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
+├── lib.rs (1347)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
 │                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
 ├── app_state.rs (292)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
 │                        14 张执行期表 + 「全局状态总表」文档；详见 §2.1
@@ -29,8 +29,10 @@ src-tauri/src/
 │─ 数据层
 ├── db/                  SQLite（wmessage.db）+ 迁移 + 产物 + 工作区（按表分文件）
 │   ├── db/mod.rs      模块声明 + 公共 re-export + open_db / ensure_columns
-│   ├── db/tests.rs + db/tests/{pragmas,legacy_wal,migrate_json,files,history,session,upsert,work_items}.rs
-│   │                   db 层单测（PRAGMA / ensure_columns / legacy 拷贝 / 迁移 /
+│   ├── db/backup.rs   整库备份恢复（在线快照 zip + manifest + 启动顶端原子替换）+ 聊天/作业 JSON 导出
+│   ├── db/integrity.rs 数据库完整性启动自检（quick_check / 打开失败 → 服务告警）
+│   ├── db/tests.rs + db/tests/{backup,pragmas,schema_tx,migrate_json,files,history,session,upsert,work_items}.rs
+│   │                   db 层单测（备份恢复 / PRAGMA / schema 事务与版本戳 / 迁移 /
 │   │                   任务文件 / bot_history / upsert 语义）——原内联在 mod.rs 尾部，
 │   │                   拆分时逐字搬移；按主题切成七个子文件，门面只留共用辅助与
 │   │                   mod 声明；仍是 db 的直接子模块，`super::` 语义不变
@@ -1147,11 +1149,14 @@ flowchart TD
 
 ### `db/`
 - `db/apps.rs`
+- `db/backup.rs`
 - `db/atomic_write_tests.rs`
 - `db/bot_history.rs`
 - `db/bot_history/tests.rs`
 - `db/bot_sessions.rs`
 - `db/effects.rs`
+- `db/integrity.rs`
+- `db/integrity/tests.rs`
 - `db/lock.rs`
 - `db/migrations.rs`
 - `db/mod.rs`
@@ -1171,11 +1176,12 @@ flowchart TD
 - `db/tasks_patch.rs`
 - `db/tasks_transfer.rs`
 - `db/tests.rs`
+- `db/tests/backup.rs`
 - `db/tests/files.rs`
 - `db/tests/history.rs`
-- `db/tests/legacy_wal.rs`
 - `db/tests/migrate_json.rs`
 - `db/tests/pragmas.rs`
+- `db/tests/schema_tx.rs`
 - `db/tests/session.rs`
 - `db/tests/work_items.rs`
 - `db/tests/upsert.rs`
