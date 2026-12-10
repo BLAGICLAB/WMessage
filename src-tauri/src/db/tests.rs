@@ -16,6 +16,8 @@ mod migrate_json;
 #[cfg(test)]
 mod pragmas;
 #[cfg(test)]
+mod schema_tx;
+#[cfg(test)]
 mod session;
 #[cfg(test)]
 mod upsert;

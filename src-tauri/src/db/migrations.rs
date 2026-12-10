@@ -15,6 +15,11 @@ pub fn apply_conn_pragmas(conn: &rusqlite::Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// schema 版本戳（仅诊断，不作为迁移开关——schema 演进仍靠幂等 DDL）。
+/// 有意变更 schema 结构（建表/补列/删列）时 +1，open_db 在事务提交前写入
+/// `PRAGMA user_version`；备份包记下它，恢复预览据此提示跨版本恢复风险。
+pub const SCHEMA_VERSION: i32 = 1;
+
 /// per-onion 配置的元列（幂等，老库补列）。
 ///
 /// 只加两列，纪律是**能放进 yaml 的就别进 DB**：`onion_config` 存的是指向

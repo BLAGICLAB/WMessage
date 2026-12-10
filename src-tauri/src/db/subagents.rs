@@ -186,10 +186,17 @@ pub fn ensure_task_id_nullable(conn: &rusqlite::Connection) -> Result<(), String
     if notnull == 0 {
         return Ok(());
     }
-    conn.execute_batch(
-        "PRAGMA foreign_keys=OFF;
-         BEGIN;
-         CREATE TABLE subagents_new (
+    // 外层事务感知：open_db 的 schema 序列已包进单个事务——此时再 BEGIN 会报
+    // 「cannot start a transaction within a transaction」。独立调用时表重建自带
+    // BEGIN..COMMIT 的原子边界；在事务内时原子性由外层事务承担，FK 开关也不动
+    // （事务内 PRAGMA foreign_keys 是 no-op；本表无外键参与，重建语义不变）。
+    let in_tx = !conn.is_autocommit();
+    let mut batch = String::new();
+    if !in_tx {
+        batch.push_str("PRAGMA foreign_keys=OFF;\nBEGIN;\n");
+    }
+    batch.push_str(
+        "CREATE TABLE subagents_new (
            id                TEXT PRIMARY KEY,
            status            TEXT NOT NULL,
            profile           TEXT NOT NULL,
@@ -218,10 +225,12 @@ pub fn ensure_task_id_nullable(conn: &rusqlite::Connection) -> Result<(), String
          CREATE INDEX IF NOT EXISTS idx_subagents_status ON subagents(status);
          CREATE INDEX IF NOT EXISTS idx_subagents_parent ON subagents(parent_session_id);
          CREATE INDEX IF NOT EXISTS idx_subagents_task ON subagents(task_id);
-         COMMIT;
-         PRAGMA foreign_keys=ON;",
-    )
-    .map_err(|e| e.to_string())
+",
+    );
+    if !in_tx {
+        batch.push_str("COMMIT;\nPRAGMA foreign_keys=ON;\n");
+    }
+    conn.execute_batch(&batch).map_err(|e| e.to_string())
 }
 
 /// 幂等迁移：补 context_summary 列。老库该列不存在时新增（SQLite 的 ADD COLUMN
