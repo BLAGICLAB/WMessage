@@ -327,3 +327,30 @@ fn every_allowlisted_launcher_has_a_construction_arm() {
         );
     }
 }
+
+/// AI 拉起的服务子进程不得继承宿主全量环境：宿主里放一个伪造密钥，子进程必须
+/// 看不见它，而 PATH 这类地基变量必须还在（裁剪退化成「环境清空」的话服务起不来）。
+///
+/// 走真进程而不是只看 `Command::get_envs()`：`env_clear()` 是这次修复的实质，而它
+/// 对 `get_envs()` 不可见——只断言显式设过的变量集，把 `env_clear()` 删掉也会通过。
+#[test]
+fn service_child_env_does_not_inherit_host_secrets() {
+    let Some((py, _)) = long_running_launcher() else {
+        eprintln!("跳过：环境里没有 python3");
+        return;
+    };
+    const CANARY: &str = "WM_SERVICE_ENV_CANARY";
+    std::env::set_var(CANARY, "leak-me");
+    let script = format!(
+        "import os\nprint('LEAK' if '{CANARY}' in os.environ else 'CLEAN', bool(os.environ.get('PATH')))"
+    );
+    let mut cmd = build_command(&py, &["-c".to_string(), script], &std::env::temp_dir())
+        .expect("白名单内命令应能构造");
+    let out = cmd.output().expect("子进程应能跑完");
+    std::env::remove_var(CANARY);
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(
+        stdout, "CLEAN True",
+        "宿主密钥不得进服务子进程环境，PATH 等地基变量必须还在：{stdout:?}"
+    );
+}

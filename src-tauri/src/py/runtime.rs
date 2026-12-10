@@ -403,16 +403,11 @@ pub fn run_python_ungated(
 
 /// 子进程环境裁剪 + 编码基线：子进程默认继承宿主全量环境，用户 shell 里
 /// 导出的密钥（API token、数据库连接串之类）会原样进 app / run_python 脚本
-/// 的可见范围。改白名单：只带运行 Python 必需的系统变量（见 py_env_allowed）；
-/// WM_* 业务变量由调用方在裁剪后显式补。编码基线原先只在 Windows 的
-/// silent_cmd 里设，裁剪后统一显式补，不依赖宿主 shell 恰好带没带。
+/// 的可见范围。裁剪走 `procs::apply_child_env_allowlist`（与 MCP stdio / 受管
+/// 服务同一应用点）；WM_* 业务变量由调用方在裁剪后显式补。编码基线原先只在
+/// Windows 的 silent_cmd 里设，裁剪后统一显式补，不依赖宿主 shell 恰好带没带。
 pub(crate) fn apply_child_env(cmd: &mut Command) {
-    cmd.env_clear();
-    for (k, v) in std::env::vars_os() {
-        if k.to_str().is_some_and(crate::bot::procs::child_env_allowed) {
-            cmd.env(k, v);
-        }
-    }
+    crate::bot::procs::apply_child_env_allowlist(cmd);
     cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
 }
 

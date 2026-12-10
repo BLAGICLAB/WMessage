@@ -1272,5 +1272,22 @@ pub(crate) fn child_env_allowed(name: &str) -> bool {
     }
 }
 
+/// 父环境里该传给子进程的那些变量（白名单过滤的**纯内核**）。std 与 tokio 两类
+/// `Command` 是不同的类型、共用不了一个「应用侧」函数，但过滤判据必须只有一份——
+/// 各调用点按自己的类型 `env_clear()` + `envs(whitelisted_child_env())`。
+pub(crate) fn whitelisted_child_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os()
+        .filter(|(k, _)| k.to_str().is_some_and(child_env_allowed))
+        .collect()
+}
+
+/// `std::process::Command` 的应用侧：清空继承环境后只回填白名单变量。py / apps /
+/// 受管服务共用——各调用方在此之后按需补自己的显式变量（py 的编码基线），配置
+/// 永远生效。
+pub(crate) fn apply_child_env_allowlist(cmd: &mut Command) {
+    cmd.env_clear();
+    cmd.envs(whitelisted_child_env());
+}
+
 #[cfg(test)]
 mod tests;

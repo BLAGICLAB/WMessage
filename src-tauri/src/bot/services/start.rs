@@ -34,6 +34,11 @@ pub(super) fn build_command(command: &str, args: &[String], cwd: &Path) -> Resul
         }
     };
     cmd.args(args).current_dir(cwd);
+    // 环境裁剪（与 py / apps / MCP stdio 同口径，procs::apply_child_env_allowlist
+    // 单一应用点）：不继承宿主全量环境——用户 shell 里导出的密钥不得进 AI 拉起的
+    // 服务进程。放在构造命令这一处而不是 spawn 前：构造是这条路径上唯一能单测的
+    // 接缝，裁剪漏在这里就漏了整条路径。
+    crate::bot::procs::apply_child_env_allowlist(&mut cmd);
     Ok(cmd)
 }
 

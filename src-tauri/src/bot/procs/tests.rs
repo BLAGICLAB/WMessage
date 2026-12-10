@@ -627,3 +627,50 @@ fn listening_sample_reports_failure_when_lsof_cannot_run() {
         sample.by_pid
     );
 }
+
+/// 白名单判据本身：判据是变量**名字**，所以钉的是名字面量——解释器地基放行，
+/// 用户 shell 里的密钥、代理与解释器注入类变量一律不带。
+#[test]
+fn child_env_allowlist_keeps_essentials_and_drops_secrets() {
+    for ok in [
+        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE",
+    ] {
+        assert!(child_env_allowed(ok), "{ok} 是解释器地基，必须放行");
+    }
+    for bad in [
+        "AWS_SECRET_ACCESS_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GITHUB_TOKEN",
+        "DATABASE_URL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+    ] {
+        assert!(!child_env_allowed(bad), "{bad} 不得进子进程可见范围");
+    }
+}
+
+/// 应用侧：裁剪后命令上显式设的变量恰是「父环境 ∩ 白名单」。断言必须带
+/// 「PATH 在」这一条——只断言「没有白名单外变量」的话，裁剪调用被整段删掉会表现为
+/// 空集而照样通过。
+///
+/// `env_clear()` 这一半在这里**不可见**（`get_envs()` 只报显式设过的项），它由
+/// `bot/services/tests/integration.rs` 的真进程用例钉住。
+#[test]
+fn apply_child_env_allowlist_sets_exactly_the_whitelisted_parent_vars() {
+    use std::process::Command;
+    let mut cmd = Command::new("true");
+    apply_child_env_allowlist(&mut cmd);
+    let got: std::collections::BTreeSet<String> = cmd
+        .get_envs()
+        .filter_map(|(k, v)| v.map(|_| k.to_string_lossy().into_owned()))
+        .collect();
+    let expected: std::collections::BTreeSet<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.to_str().map(str::to_string))
+        .filter(|k| child_env_allowed(k))
+        .collect();
+    assert!(got.contains("PATH"), "白名单变量必须回填：{got:?}");
+    assert_eq!(got, expected, "显式设的变量必须恰是父环境 ∩ 白名单");
+}
