@@ -58,7 +58,43 @@ pub fn rotate_log_if_large(path: &std::path::Path, size_limit: u64) {
     }
 }
 
-/// 原子写文件——先写同目录 tmp 再 rename 覆盖目标
+/// 原子写内核：写 tmp → fsync → rename → 父目录 fsync（unix best-effort）。
+///
+/// tmp 路径由调用方给——命名策略各调用方不同（db 侧 `{name}.tmp`，配置侧带 pid+seq
+/// 防并发撕裂），但落盘顺序与耐久保证只有这一份。**fsync 是实质**：rename 只保证
+/// 名字切换原子，断电时数据可能还在页缓存里，rename 完就是「名字在、内容不在」。
+/// 任一步失败都清掉 tmp，不留垃圾。
+pub(crate) fn atomic_write_via_tmp(
+    tmp: &std::path::Path,
+    path: &std::path::Path,
+    contents: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let write_result = (|| {
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+        return write_result;
+    }
+    if let Err(e) = std::fs::rename(tmp, path) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    // rename 原子但不耐久：fsync 父目录兜底（best-effort；Windows 目录句柄不支持，仅 unix）
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            eprintln!("[db] 目录 fsync 失败：{} path={}", e, dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// 原子写文件——先写同目录 tmp 再 rename 覆盖目标（内核带 fsync，见
+/// `atomic_write_via_tmp`）
 pub(crate) fn atomic_write(path: &std::path::Path, contents: &str) -> Result<(), String> {
     atomic_write_bytes(path, contents.as_bytes())
 }
@@ -69,13 +105,8 @@ pub(crate) fn atomic_write_bytes(path: &std::path::Path, contents: &[u8]) -> Res
         .file_name()
         .ok_or_else(|| format!("无效的目标路径：{}", path.display()))?;
     let tmp = path.with_file_name(format!("{}.tmp", file_name.to_string_lossy()));
-    std::fs::write(&tmp, contents).map_err(|e| format!("写入临时文件失败：{e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        // rename 失败不留 .tmp 垃圾（API-B fail-closed 测试暴露的残留面）
-        let _ = std::fs::remove_file(&tmp);
-        format!("落盘重命名失败：{e}")
-    })?;
-    Ok(())
+    atomic_write_via_tmp(&tmp, path, contents)
+        .map_err(|e| format!("原子写失败（{}）：{e}", path.display()))
 }
 
 /// 便携模式首启拷贝老库——Phase 1 (3 文件 to staging) + Phase 2 (rename order sidecar-first then main)；
@@ -247,6 +278,34 @@ mod atomic_write_tmp_tests {
             .collect();
         assert!(residue.is_empty(), "tmp 不得残留：{residue:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 内核直打（调用方自带 tmp 路径——配置侧用的就是 pid+seq 那种命名）：内容逐字节
+    /// 落地、tmp 不残留；rename 失败时**调用方给的那个** tmp 也必须清掉。两个包装
+    /// （db 侧 `{name}.tmp`、配置侧 pid+seq）共用这个内核，清场契约只此一份。
+    #[test]
+    fn atomic_write_via_tmp_honors_injected_tmp_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("cfg.json");
+        let tmp = dir.path().join("cfg.json.4242.0.tmp");
+
+        atomic_write_via_tmp(&tmp, &dst, b"{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"{\"v\":1}".to_vec());
+        assert!(!tmp.exists(), "成功路径不得残留 tmp");
+
+        // 目标占成目录 → rename 必败 → 调用方给的 tmp 必须清掉
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let tmp2 = dir.path().join("blocked.4242.1.tmp");
+        assert!(
+            atomic_write_via_tmp(&tmp2, &blocked, b"x").is_err(),
+            "rename 到目录必须失败"
+        );
+        assert!(
+            !tmp2.exists(),
+            "rename 失败不得残留 tmp：{}",
+            tmp2.display()
+        );
     }
 }
 

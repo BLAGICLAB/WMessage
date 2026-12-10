@@ -10,7 +10,6 @@
 //! - `migrate_legacy_key` / `migrate_search_keys` 老配置明文 → keyring
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -77,10 +76,12 @@ pub(crate) fn holding_config_write() -> bool {
     HOLDING_CONFIG_WRITE.with(|f| f.get())
 }
 
-/// bot-config.json 原子写内核：tmp + fsync + rename，崩溃/断电不留半截文件
+/// bot-config.json 原子写：tmp + fsync + rename，崩溃/断电不留半截文件
 /// （std::fs::write 原地 truncate，中途失败 = 空文件 → load_config 静默回默认；
 /// migrate 路径的文件还可能含明文 key，半截写 = 双丢）。tmp 名带 pid+seq：
-/// release 下 stray 调用方也不互撕裂；契约仍须持锁；要求 fsync 故不复用 db::atomic_write。
+/// release 下 stray 调用方也不互撕裂；契约仍须持锁——这两条是它不直接用
+/// `db::atomic_write` 的原因，落盘顺序与耐久保证则与 db 侧同源（同一内核
+/// `db::paths::atomic_write_via_tmp`）。
 pub(crate) fn write_config_atomic(path: &Path, raw: &str) -> std::io::Result<()> {
     debug_assert!(holding_config_write(), "必须持 CONFIG_WRITE_LOCK");
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -94,27 +95,7 @@ pub(crate) fn write_config_atomic(path: &Path, raw: &str) -> std::io::Result<()>
         std::process::id(),
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let write_result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(raw.as_bytes())?;
-        f.sync_all()
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    write_result?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    // rename 原子但不耐久：fsync 父目录兜底（best-effort；Windows 目录句柄不支持，仅 unix）
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-            eprintln!("[bot] config 目录 fsync 失败：{} path={}", e, dir.display());
-        }
-    }
-    Ok(())
+    crate::db::paths::atomic_write_via_tmp(&tmp, path, raw.as_bytes())
 }
 
 // 路径
@@ -224,8 +205,8 @@ pub(crate) fn write_memory_tuning_at(
             obj.remove("memoryTuning");
         }
     }
-    // 与同文件其余写路径同一落盘标准：tmp + fsync + rename（db::paths::atomic_write
-    // 无 fsync，半截写会让 load 静默回默认）；锁已在上文 lock_config_write() 持有
+    // 与同文件其余写路径同一落盘标准：tmp + fsync + rename（半截写会让 load 静默回
+    // 默认）；锁已在上文 lock_config_write() 持有
     let raw = serde_json::to_string_pretty(&v).map_err(|e| format!("序列化：{e}"))?;
     write_config_atomic(path, &raw).map_err(|e| format!("写 {path:?} 失败：{e}"))
 }
@@ -800,7 +781,7 @@ pub(crate) fn migrate_search_key_slot(
     }
 }
 
-// 抑制 unused 警告：Write + PathBuf 在本模块通过 std::io::Write / std::path::PathBuf trait 用
+// PathBuf 在本模块通过 std::path::PathBuf 用
 
 #[cfg(test)]
 mod tests {
