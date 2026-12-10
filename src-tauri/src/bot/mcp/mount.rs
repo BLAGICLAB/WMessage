@@ -174,6 +174,22 @@ fn registry() -> &'static Mutex<NameRegistry> {
     REGISTRY.get_or_init(|| Mutex::new(NameRegistry::default()))
 }
 
+/// 宿主拒绝挂载的外部工具名（单一事实源，按服务器侧**原始**工具名匹配，与服务器
+/// 身份无关——用户自己加的同款服务器同样拦）。
+///
+/// MCP 工具过 dispatch 的闸栈，但不过工具本体层与能力层的那几道（mutating 分类 /
+/// 幻觉守卫 / 目的地闸 / 确认弹窗与授权档 / 分类器兜底 / 沙箱），所以「等价于在宿主
+/// 上执行任意代码」的工具不能只靠提示词约束。不挂载即无从调用：schema 里不出现，
+/// 名字也进不了登记簿，dispatch 反查不到。
+///
+/// `browser_run_code_unsafe` 自述「executes arbitrary JavaScript in the Playwright
+/// server process and is RCE-equivalent」；它属 core 能力集，而 `--caps` 只能追加
+/// 能力、不能移除，宿主侧不挂载是唯一关得掉它的地方。
+///
+/// 刻意不做成配置字段：设置页保存时按表单字段重建整条服务器配置，前端不认识的
+/// 字段每次保存都会被静默抹掉（抹掉 = 重新放开），等于给一个看似可配的开关。
+pub(crate) const BLOCKED_TOOL_NAMES: &[&str] = &["browser_run_code_unsafe"];
+
 /// 构建挂载条目（纯函数内核，单测直打）。函数名全局唯一：
 /// 同 base 撞名加 `_2`/`_3`；后缀撞到**真实工具名**也继续递增
 ///（评审：A 服务器有 "read" 和 "read 2"、B 服务器（同前缀）有 "read" 时，
@@ -188,16 +204,21 @@ pub(crate) fn build_mounted_tools(
     let mut out = Vec::new();
     for (server_id, server_name, tools) in servers {
         for t in tools {
+            let tool_name: &str = t.name.as_ref();
+            // 屏蔽名单先于名字分配：被屏蔽的工具不进登记簿，dispatch 反查不到
+            if BLOCKED_TOOL_NAMES.contains(&tool_name) {
+                continue;
+            }
             if out.len() >= MAX_TOTAL_MOUNTED_TOOLS {
                 return out;
             }
-            let func = registry.assign(server_id, server_name, t.name.as_ref());
+            let func = registry.assign(server_id, server_name, tool_name);
             out.push(McpMountedTool {
                 schema: tool_schema(server_name, &func, t),
                 func_name: func,
                 server_id: server_id.clone(),
                 server_name: server_name.clone(),
-                tool_name: t.name.to_string(),
+                tool_name: tool_name.to_string(),
             });
         }
     }
@@ -586,6 +607,61 @@ mod tests {
         assert_eq!(s1, per, "前序服务器条目全保留");
         let below = build(&[server("s1", "first", vec![tool("read", "读")])]);
         assert_eq!(below.len(), 1, "远低于上限不截");
+    }
+
+    /// 屏蔽名单：等价 RCE 的外部工具不挂载，**且不分配名字**——名字进不了登记簿，
+    /// dispatch 反查就路由不到它（只从 schema 里摘掉、名字照旧分配的话，模型按旧
+    /// schema 调的名字仍会真的执行）。判据按服务器身份无关：用户自己加的同款
+    /// Playwright 服务器同样拦。
+    #[test]
+    fn blocked_tool_names_are_neither_mounted_nor_registered() {
+        let mut reg = NameRegistry::default();
+        let out = build_mounted_tools(
+            &[server(
+                "s1",
+                "playwright",
+                vec![
+                    tool("browser_run_code_unsafe", "RCE"),
+                    tool("browser_navigate", "导航"),
+                ],
+            )],
+            &mut reg,
+        );
+        assert_eq!(out.len(), 1, "只挂载未被屏蔽的工具");
+        assert_eq!(out[0].tool_name, "browser_navigate");
+        assert!(
+            !reg.by_owner
+                .contains_key(&("s1".to_string(), "browser_run_code_unsafe".to_string())),
+            "被屏蔽的工具不得进登记簿（否则 dispatch 仍能反查路由到它）"
+        );
+        assert!(
+            reg.by_name
+                .values()
+                .all(|(_, t)| t != "browser_run_code_unsafe"),
+            "登记簿里不得出现被屏蔽工具的任何函数名"
+        );
+    }
+
+    /// 屏蔽名单同样作用于模型看到的 schema 动态段（build_tools_json_body 与
+    /// dispatch 反查同源，都走 build_mounted_tools）。
+    #[test]
+    fn blocked_tool_names_are_absent_from_tools_json_body() {
+        let body = build_tools_json_body(&[server(
+            "s1",
+            "playwright",
+            vec![
+                tool("browser_run_code_unsafe", "RCE"),
+                tool("browser_navigate", "导航"),
+            ],
+        )]);
+        assert!(
+            !body.contains("browser_run_code_unsafe"),
+            "被屏蔽的工具不得出现在 tools JSON 里：{body}"
+        );
+        assert!(
+            body.contains("browser_navigate"),
+            "其余工具照常挂载：{body}"
+        );
     }
 
     #[test]
