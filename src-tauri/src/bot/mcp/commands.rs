@@ -474,6 +474,18 @@ pub async fn mcp_server_tools(app: AppHandle, id: String) -> CommandResult<Vec<M
         .collect())
 }
 
+/// 当前已挂载的 MCP 工具名（消歧后 function 名）：设置页 per-tool 规则编辑器的
+/// 「MCP 工具」下拉数据源。只含**当前在场**的挂载（离线服务器的工具不在清单；
+/// 名字跨断连稳定，重连后同工具同名）。此前规则编辑器只能手打名字——MCP 工具名
+/// 由 `mcp_{前缀}_{工具}` 生成还可能带 `_2` 消歧后缀，手打必错。
+#[tauri::command]
+pub async fn mcp_mounted_tool_names() -> CommandResult<Vec<String>> {
+    Ok(super::mount::mcp_mounted_tools()
+        .into_iter()
+        .map(|t| t.func_name)
+        .collect())
+}
+
 /// MCP 机密迁移备份（bot-config.backup-mcp-keys.json，0600 含明文回滚网）的在盘状态。
 /// 前端据此决定是否显示「删除迁移备份」入口——迁移成功且 keyring 稳定后，
 /// 备份就没有长期存在的理由（含明文的文件留在盘上是净风险）。

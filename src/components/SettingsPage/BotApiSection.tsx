@@ -3,6 +3,8 @@
  *  挂载与可见性由父组件的 <section hidden={...}> 负责——各分区面板是
  *  同时挂载的（hidden 切可见性），这里只管内容。
  */
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { Dispatch, JSX, SetStateAction } from "react";
 import type { SettingsConfig } from "./types";
 
@@ -21,6 +23,21 @@ export function BotApiSection({
   setConfig,
   renderSaveButton,
 }: BotApiSectionProps) {
+  // MCP 已挂载工具名：规则编辑器的补全清单。MCP 工具名由
+  // `mcp_{前缀}_{工具}` 生成还可能带 `_2` 消歧后缀，手打必错——下拉补全。
+  // 只含当前在场的挂载（服务器离线/未启用时清单为空，规则仍可手打保留）。
+  const [mcpToolNames, setMcpToolNames] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve(invoke<string[]>("mcp_mounted_tool_names"))
+      .then((names) => {
+        if (alive) setMcpToolNames(Array.isArray(names) ? names : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   return (
     <>
       <div className="nm-card p-5">
@@ -89,6 +106,7 @@ export function BotApiSection({
                   <input
                     value={r.tool}
                     placeholder="工具名，如 run_python"
+                    list="tool-rule-tool-names"
                     onChange={(e) =>
                       setConfig((c) => ({
                         ...c,
@@ -140,6 +158,12 @@ export function BotApiSection({
               ))}
             </div>
           )}
+          {/* MCP 已挂载工具名补全（含 _2 消歧后缀的真实 function 名，手打必错） */}
+          <datalist id="tool-rule-tool-names">
+            {mcpToolNames.map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
         </div>
         {/* 本地文件工具白名单（read_text_file/grep_files/list_files；
         追加语义：在内置默认之上追加放行） */}
