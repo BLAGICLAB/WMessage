@@ -5,19 +5,21 @@
  * 恢复生效必须重启：进程内多连接无法安全热替换库文件（旧连接继续写旧
  * inode，新库收不到写入必然分叉）。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { DatabaseBackup, Upload, X } from "lucide-react";
 import { Modal } from "../../ui/Modal";
 import { formatCommandError } from "../../lib/errorHandler";
 import {
   backupDbToFile,
+  diskUsage,
   exportChatToFile,
   exportJobsToFile,
   inspectDbBackup,
   openDataDir,
   restoreDbFromFile,
   type DbBackupPreview,
+  type DiskUsageEntry,
 } from "../../storage";
 
 function fmtBytes(n: number): string {
@@ -46,6 +48,20 @@ export function DbBackupPanel() {
   const [restorePath, setRestorePath] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [usage, setUsage] = useState<DiskUsageEntry[]>([]);
+
+  // 占用只读展示：挂载拉一次（数字是快照，不为它做轮询——量级感知足够）
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve(diskUsage())
+      .then((rows) => {
+        if (alive) setUsage(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const runJsonExport = async (
     label: string,
@@ -226,6 +242,18 @@ export function DbBackupPanel() {
             打开
           </button>
         </div>
+        {usage.length > 0 && (
+          <div className="border-t border-[var(--edge)] pt-3">
+            <p className="text-xs text-[var(--t5)]">磁盘占用（打开面板时快照）</p>
+            <div className="mt-1.5 space-y-0.5">
+              {usage.map((u) => (
+                <p key={u.key} className="text-[11px] text-[var(--t3)]">
+                  {u.label} · {fmtBytes(u.bytes)}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       {preview && (
         <RestorePreviewModal

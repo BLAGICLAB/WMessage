@@ -877,6 +877,7 @@ pub fn run() {
             crate::db::backup::db_restore,
             crate::db::backup::bot_history_export,
             crate::db::backup::scheduled_jobs_export,
+            crate::db::backup::disk_usage_report,
             crate::db::paths::db_open_data_dir,
             crate::db::people::people_list,
             crate::tag_similar::tag_similar_pairs,

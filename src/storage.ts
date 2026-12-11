@@ -275,3 +275,15 @@ export async function exportChatToFile(path: string): Promise<number> {
 export async function exportJobsToFile(path: string): Promise<number> {
   return await invoke<number>("scheduled_jobs_export", { targetPath: path });
 }
+
+/** 数据目录占用单项 */
+export type DiskUsageEntry = {
+  key: string;
+  label: string;
+  bytes: number;
+};
+
+/** 数据目录占用报告（库/产物/程序/溢出/快照，只读展示） */
+export async function diskUsage(): Promise<DiskUsageEntry[]> {
+  return await invoke<DiskUsageEntry[]>("disk_usage_report");
+}

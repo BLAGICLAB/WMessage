@@ -88,6 +88,23 @@ describe("DbBackupPanel", () => {
     ).toBeInTheDocument();
   });
 
+  it("磁盘占用：挂载拉取 disk_usage_report 并按项渲染（读取失败静默为空）", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "disk_usage_report") {
+        return [
+          { key: "db", label: "数据库（任务/聊天/作业等全部表）", bytes: 2048 },
+          { key: "overflow", label: "工具大结果暂存（overflow，按保留期自动清扫）", bytes: 1024 },
+        ];
+      }
+      return null;
+    });
+    render(<DbBackupPanel />);
+    await flush();
+    expect(mocks.invokeMock).toHaveBeenCalledWith("disk_usage_report");
+    expect(screen.getByText(/数据库（任务\/聊天\/作业等全部表） · 2\.0 KB/)).toBeInTheDocument();
+    expect(screen.getByText(/工具大结果暂存（overflow，按保留期自动清扫） · 1\.0 KB/)).toBeInTheDocument();
+  });
+
   it("恢复：预览渲染表行数与覆盖面，确认后走 db_restore", async () => {
     const user = userEvent.setup();
     mocks.openMock.mockResolvedValue("/tmp/pick.zip");

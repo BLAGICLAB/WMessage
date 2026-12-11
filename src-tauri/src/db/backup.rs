@@ -981,3 +981,75 @@ pub async fn scheduled_jobs_export(app: AppHandle, target_path: String) -> Comma
     )
     .await
 }
+
+// ── 磁盘占用（设置页只读展示）────────────────────────────────────────────
+
+/// 单项占用
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageEntry {
+    pub key: String,
+    pub label: String,
+    pub bytes: u64,
+}
+
+/// 递归目录字节数（不存在 = 0；单文件读不到按 0 计——只读展示面，不为它红）
+fn dir_size_recursive(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            total += dir_size_recursive(&p);
+        } else if let Ok(md) = e.metadata() {
+            total += md.len();
+        }
+    }
+    total
+}
+
+/// 数据目录占用报告（设置页「数据备份与导出」卡只读展示）：库三件 +
+/// 产物/程序/溢出/快照四个目录。此前全仓无占用入口——overflow 保留期清扫
+/// 不工作的话目录会无限涨，用户没有任何办法看见。
+#[tauri::command]
+pub async fn disk_usage_report(app: AppHandle) -> CommandResult<Vec<DiskUsageEntry>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = crate::db::data_dir(&app);
+        let db_three = ["wmessage.db", "wmessage.db-wal", "wmessage.db-shm"]
+            .iter()
+            .filter_map(|n| std::fs::metadata(dir.join(n)).ok().map(|m| m.len()))
+            .sum::<u64>();
+        let entry = |key: &str, label: &str, bytes: u64| DiskUsageEntry {
+            key: key.to_string(),
+            label: label.to_string(),
+            bytes,
+        };
+        Ok(vec![
+            entry("db", "数据库（任务/聊天/作业等全部表）", db_three),
+            entry(
+                "gen_files",
+                "AI 产物（AI_Gen_Files）",
+                dir_size_recursive(&dir.join("AI_Gen_Files")),
+            ),
+            entry(
+                "apps",
+                "程序模块（apps，含产物与历史）",
+                dir_size_recursive(&dir.join("apps")),
+            ),
+            entry(
+                "overflow",
+                "工具大结果暂存（overflow，按保留期自动清扫）",
+                dir_size_recursive(&dir.join("overflow")),
+            ),
+            entry(
+                "checkpoints",
+                "回滚快照（checkpoints，随痕迹保留期清理）",
+                dir_size_recursive(&dir.join("checkpoints")),
+            ),
+        ])
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("占用统计线程 join 失败：{e}")))?
+}
