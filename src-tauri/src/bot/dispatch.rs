@@ -14,16 +14,43 @@ use crate::bot::tools::{broadcast_after_mutation, files_audit_kv};
 
 // 工具调度核心（execute_tool dispatch）
 
+/// MCP 入参的敏感键名（小写包含匹配——复合键 password2 / authToken / session_key
+/// 也命中；脱敏面宁可多遮，模型可见的真实入参不走这里）。
+const MCP_SENSITIVE_ARG_KEYS: &[&str] = &["password", "token", "secret", "cookie", "key"];
+
+/// MCP 工具入参按键名脱敏：外部工具的入参语义宿主不可知，表单密码 / 令牌 /
+/// Cookie 常以这些键名进 JSON——审计与可见性面上替换占位符。非对象 JSON
+/// （数组/标量）与解析失败原样返回（后续按各 sink 自己的截断口径处理）。
+pub(crate) fn redact_mcp_args(args: &str) -> String {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(args) else {
+        return args.to_string();
+    };
+    let redacted: serde_json::Map<String, serde_json::Value> = map
+        .into_iter()
+        .map(|(k, v)| {
+            let lower = k.to_ascii_lowercase();
+            if MCP_SENSITIVE_ARG_KEYS.iter().any(|s| lower.contains(s)) {
+                (k, serde_json::Value::String("***".to_string()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    serde_json::to_string(&redacted).unwrap_or_else(|_| "***".to_string())
+}
+
 /// 审计/可见性 sink 面（tool.call、tool.return、动作流、执行痕迹）共用的
 /// 入参预览：http_request 的入参前 80 字符必含完整 URL（含查询串，可夹带
 /// 数据/凭据），与该工具「不记完整 URL」的口径冲突——裁成方法 + host + 路径。
-/// 新增 sink 消费入参预览时必须走这里，不许再写裸的 chars().take(80)。
+/// MCP 工具先按键名脱敏再截断（入参可含表单密码/令牌）。新增 sink 消费入参
+/// 预览时必须走这里，不许再写裸的 chars().take(80)。
 pub(crate) fn sink_args_preview(name: &str, args: &str) -> String {
     match name {
         "http_request" => crate::bot::tools::preview_http_request_args(args),
         // fetch_url 的入参只有一个 url：查询串是模型塞进去的数据（可带
         // token），与 http_request 同一口径——裁成 host+path
         "fetch_url" => crate::bot::tools::preview_fetch_url_args(args),
+        _ if name.starts_with("mcp_") => redact_mcp_args(args).chars().take(80).collect::<String>(),
         _ => args.chars().take(80).collect::<String>(),
     }
 }
@@ -44,10 +71,12 @@ pub(crate) fn sink_result_text(name: &str, text: &str) -> String {
 
 /// 主循环审计「tool」事件的入参脱敏：URL 型工具（http_request/fetch_url）
 /// 走 sink_args_preview 的同源裁剪（入参里的 URL 凭据段/查询串不进审计面）；
+/// MCP 工具先按键名脱敏（表单密码/令牌/Cookie 不进审计面）再 500 字截断；
 /// 其余工具保持 500 字截断原样（审计要看全参数，不能跟着压到 80 字）。
 pub(crate) fn audit_args_for_log(name: &str, args: &str) -> String {
     match name {
         "http_request" | "fetch_url" => sink_args_preview(name, args),
+        _ if name.starts_with("mcp_") => crate::bot::truncate_for_log(&redact_mcp_args(args), 500),
         _ => crate::bot::truncate_for_log(args, 500),
     }
 }
@@ -60,6 +89,7 @@ pub(crate) fn audit_args_for_log(name: &str, args: &str) -> String {
 pub(crate) fn sink_args_full(name: &str, args: &str) -> String {
     match name {
         "http_request" | "fetch_url" => sink_args_preview(name, args),
+        _ if name.starts_with("mcp_") => crate::bot::truncate_for_log(&redact_mcp_args(args), 500),
         _ => crate::bot::truncate_for_log(args, 500),
     }
 }
@@ -1072,6 +1102,34 @@ mod sink_redaction_tests {
         let out = audit_args_for_log("create_task", args);
         assert!(out.contains("detail"), "全参数保留：{out}");
         assert!(out.contains("payload"), "尾部不丢：{out}");
+    }
+
+    /// MCP 入参按键名脱敏：敏感键（password/token/secret/cookie/key，含复合
+    /// 形态）在三个 sink 面都替换占位符；非敏感键与非 JSON 原样；内置工具
+    /// 不走这层（审计面要全参数）。
+    #[test]
+    fn mcp_args_redacted_by_key_name_across_sinks() {
+        let args = r#"{"url":"https://x.com","password":"p1","authToken":"t1","Cookie":"c=1","sessionId":"s1"}"#;
+        let red = redact_mcp_args(args);
+        assert!(red.contains("***"), "敏感键值必须替换：{red}");
+        assert!(
+            !red.contains("p1") && !red.contains("t1") && !red.contains("c=1"),
+            "敏感值不得残留：{red}"
+        );
+        assert!(red.contains("https://x.com"), "非敏感键值不动：{red}");
+        assert!(
+            red.contains(r#""sessionId":"s1""#),
+            "不含敏感键名的键不遮：{red}"
+        );
+        // 三个 sink 面同源生效
+        assert!(sink_args_preview("mcp_p_fill", args).contains("***"));
+        assert!(audit_args_for_log("mcp_p_fill", args).contains("***"));
+        assert!(sink_args_full("mcp_p_fill", args).contains("***"));
+        // 非 JSON / 非对象：原样返回（各 sink 自己的截断口径兜底）
+        assert_eq!(redact_mcp_args("not json"), "not json");
+        assert_eq!(redact_mcp_args("[1]"), "[1]");
+        // 内置工具不走 MCP 脱敏（审计要看全参数）
+        assert!(audit_args_for_log("edit_file", r#"{"password":"p1"}"#).contains("p1"));
     }
 
     /// M209 锚点：tool 结果「来源：」行的 userinfo 脱敏（实机发现泄漏）。
