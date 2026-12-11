@@ -445,7 +445,7 @@
   1. 【可核对】请求侧空 key = 完全不带鉴权头——`grep -n "api_key.trim().is_empty" src-tauri/src/bot_model_loop/request.rs` 命中条件跳过分支；`grep -n "read_llm_auth" src-tauri/src/bot_model_loop/shell.rs` 命中主循环装配。
   2. 【可核对】名单判定先于 keyring I/O——`grep -n "vendor_is_no_auth" src-tauri/src/bot/config/keyring.rs` 命中，且 `read_llm_auth` 中名单命中分支不调用 read_vendor_key。
   3. 【可核对】探活转正分叉——`grep -n "authenticated || no_auth" src-tauri/src/bot/config/commands.rs` 命中 `bot_test_connection` 的 verified 判定；免鉴权厂商匿名通过不给「去填 key」提示（`grep -n "anon_probe_hint" -A 6 src-tauri/src/bot/config/commands.rs` 命中 no_auth 分支返回 None）。
-  4. 【可核对】互斥——`grep -n "no_auth_vendors.retain" src-tauri/src/bot/config/commands.rs` 命中 bot_set_config 的 key 覆盖移出分支。
+  4. 【可核对】互斥——`grep -n "drop_vendor_from_no_auth(config.no_auth_vendors" src-tauri/src/bot/config/commands.rs` 命中 bot_set_config 的 key 覆盖移出分支（原锚随逻辑抽成纯函数漂移，按现码重锚）。
   5. 【可观测】步骤 4-5：绿点 + 聊天下拉可见 + 真对话回复（免鉴权厂商可用性闭环）。
   6. 【可观测】步骤 9：对照组探活失败文案如实（普通厂商「匿名 2xx 不转正」回归未破）。
 - **证据**：bot-config.json 的 noAuthVendors/modelsByProvider 输出 + 厂商页与详情页截图 + Ollama 侧（`ollama ps`）请求到达记录 + 对照组探活失败截图
@@ -511,7 +511,7 @@
 - **判据**：
   1. 【可核对】与任务导出同口径（路径闸 + 写锁 + 原子落盘 + 审计）——`grep -n "check_export_path_gate" src-tauri/src/db/backup.rs` 命中。
   2. 【可观测】审计 `bot_history_export` 在 bot.log 可查。
-  3. 【可核对】单向导出无导入——`grep -rn "bot_history_import" src-tauri/src` 零命中（恢复走整库备份恢复）。
+  3. 【可核对】单向导出无导入——`grep -rn "bot_history_import" src-tauri/src` 0 命中（判据要求：恢复走整库备份恢复）。
 - **证据**：导出文件内容节选 + bot.log 审计行
 - **缺口补验**：实机未跑（save 对话框落盘、文件可读）
 

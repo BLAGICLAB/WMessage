@@ -179,7 +179,9 @@ def main() -> int:
     )
     for s in suspect:
         print(f"  ★ {s}")
-    return 0
+    # 门禁有牙：待查 = 卡面判据与现码脱节（锚点漂移/目标改名），必须重锚才能绿。
+    # 此前恒返回 0，待查只打印不拦——D-8 记的「锚点随代码挪动」就是这么积攒的。
+    return 1 if suspect else 0
 
 
 if __name__ == "__main__":
