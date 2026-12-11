@@ -385,10 +385,18 @@ function App() {
     (async () => {
       try {
         if (!(await isPermissionGranted())) {
-          await requestPermission();
+          const perm = await requestPermission();
+          // 未授权 = 提醒/截止通知会静默失败——转服务告警让用户知道为什么
+          //（此前只留 console 痕迹，用户以为功能坏了）；告警失败再回退 console
+          if (perm !== "granted") {
+            await invoke("frontend_service_alert", {
+              title: "系统通知未授权",
+              body: "提醒与任务截止通知将静默失败。请在系统设置 → 通知里允许本应用，重启应用后生效。",
+            });
+          }
         }
       } catch (e) {
-        // 授权失败只留 console 痕迹：通知是增强功能，不打扰主流程
+        // 授权流程失败只留 console 痕迹：通知是增强功能，不打扰主流程
         console.error("[notify] requestPermission failed", e);
       }
     })();

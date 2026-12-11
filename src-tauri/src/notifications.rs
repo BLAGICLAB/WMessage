@@ -391,6 +391,41 @@ pub fn resolve_service_alert<R: tauri::Runtime>(
     Ok(n)
 }
 
+/// 前端面静默失败转服务告警（macOS 通知授权被拒等——前端没有通知中心的
+/// 直接写入口）。同条件反复上报按 (serviceId, alertType) 先收上一集再插，
+/// 角标不涨（服务告警口径）。
+#[tauri::command]
+pub async fn frontend_service_alert(
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> CommandResult<bool> {
+    let app2 = app.clone();
+    let inserted = tauri::async_runtime::spawn_blocking(move || {
+        const SERVICE_ID: &str = "frontend";
+        const ALERT_TYPE: &str = "permission";
+        let _ = resolve_service_alert(&app2, SERVICE_ID, ALERT_TYPE, None);
+        let id = format!(
+            "frontend-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let payload = serde_json::json!({
+            "serviceId": SERVICE_ID,
+            "alertType": ALERT_TYPE,
+        });
+        insert_service_alert(&app2, &id, &title, &body, &payload)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("告警线程 join 失败：{e}")))?;
+    match inserted {
+        Ok(v) => Ok(v),
+        Err(e) => Err(CommandError::Internal(format!("服务告警写入失败：{e}"))),
+    }
+}
+
 // tauri 命令
 
 /// 通知列表（新→旧）；status 传 "pending"/"done"/"dismissed"，缺省全量

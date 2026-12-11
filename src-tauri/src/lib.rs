@@ -593,6 +593,13 @@ pub fn run() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || crate::db::integrity::startup_selfcheck(&handle));
             }
+            // 语义记忆引擎启动自检（后台线程）：加载失败（模型目录缺失/onnx
+            // 环境问题）一次性服务告警——降级为关键词模式此前只有一行 stderr，
+            // 用户永远不知道记忆检索为什么「变笨了」；成功收掉历史告警
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || memory::embed::startup_selfcheck(&handle));
+            }
             memory::consolidate::start_consolidation_scheduler(app.handle().clone());
             // correction 聚类兜底定时器：5 min 一轮；事件驱动（同条 correction
             // 立即路径触发）的空隙补漏，主要服务「崩溃重启漏最后一条」「用户离线
@@ -1025,6 +1032,7 @@ pub fn run() {
             meta::meta_models_by_provider,
             meta::meta_sync_models_dev,
             notifications::notifications_list,
+            notifications::frontend_service_alert,
             notifications::notifications_pending_count,
             notifications::notifications_resolve,
             notifications::notifications_clear_done,

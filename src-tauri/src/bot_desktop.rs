@@ -328,10 +328,24 @@ fn screenshot_filename(ts_ms: i64, sub_ms_ns: u32) -> String {
 }
 
 #[cfg(target_os = "macos")]
+// 屏幕录制授权预检（CoreGraphics，macOS 10.15+）：未授权时 screencapture 仍
+// 成功退出但产物是壁纸/黑图——模型会把壁纸当屏幕内容用。预检不过直接给
+// permission_gap_notice，不再产那张假截图。
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+#[cfg(target_os = "macos")]
 fn platform_capture(out: &std::path::Path) -> Result<(), String> {
     // 官方 CLI：-x 静音；无窗口参数 = 主显示器全屏。
-    // 屏幕录制权限未授予时进程仍成功但产物是壁纸/黑图——调用方以文件存在 + 非零校验，
-    // 权限问题靠工具描述与 README 提示用户授权。
+    // 先预检屏幕录制授权：未授权时 screencapture 进程仍成功但产物是壁纸/黑图，
+    // 只校验文件非零挡不住——模型会拿壁纸当屏幕内容。
+    // SAFETY: 无参数纯查询 C 函数，只读授权状态，无内存与句柄副作用
+    let granted = unsafe { CGPreflightScreenCaptureAccess() };
+    if !granted {
+        return Err(permission_gap_notice("「屏幕录制」"));
+    }
     let status = std::process::Command::new("screencapture")
         .arg("-x")
         .arg(out)

@@ -35,8 +35,10 @@ struct Engine {
 static ENGINE: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
 
 /// 模型目录解析（纯函数，便于单测）：
-/// 优先级 = 显式参数（环境变量值）→ exe 同目录/MODEL_DIR_NAME → 开发仓库根
-/// （CARGO_MANIFEST_DIR/../MODEL_DIR_NAME）。返回第一个「必要文件齐全」的目录。
+/// 优先级 = 显式参数（环境变量值）→ exe 同目录/MODEL_DIR_NAME → **bundle 资源档**
+/// （exe 在 `Contents/MacOS/` 时找 `Contents/Resources/`——mac 打包版模型随包
+/// 装在 Resources，此前只查 exe 同目录，装出来的 app 语义记忆静默降级）→ 开发
+/// 仓库根（CARGO_MANIFEST_DIR/../MODEL_DIR_NAME）。返回第一个「必要文件齐全」的目录。
 fn pick_model_dir(
     env_dir: Option<&str>,
     exe_dir: Option<std::path::PathBuf>,
@@ -55,12 +57,19 @@ fn pick_model_dir(
         if usable(&p) {
             return Some(p);
         }
+        // mac bundle：exe 在 Contents/MacOS/ 时资源在 Contents/Resources/
+        if let Some(bundle) = exe.parent() {
+            let p = bundle.join("Resources").join(MODEL_DIR_NAME);
+            if usable(&p) {
+                return Some(p);
+            }
+        }
     }
     let dev = dev_dir;
     usable(&dev).then_some(dev)
 }
 
-/// 生产路径解析：env → exe 同目录 → 仓库根
+/// 生产路径解析：env → exe 同目录 → bundle 资源档 → 仓库根
 fn resolve_model_dir() -> Option<std::path::PathBuf> {
     let env_dir = std::env::var(MODEL_DIR_ENV).ok();
     let exe_dir = std::env::current_exe()
@@ -119,6 +128,55 @@ fn engine() -> Result<&'static Engine, &'static str> {
         })
         .as_ref()
         .map_err(|e| e.as_str())
+}
+
+/// 启动自检（照 `ort_env::startup_selfcheck` / `db::integrity` 同一口径）：
+/// 后台线程真加载一次嵌入引擎，失败 → 服务告警（一次性，新一集先收上一集）
+/// + 审计——语义记忆降级为关键词模式此前只有一行 stderr，用户永远不知道
+/// 记忆检索为什么「变笨了」；成功 → 收掉历史告警。
+pub fn startup_selfcheck<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    const SERVICE_ID: &str = "memory_embed";
+    const ALERT_TYPE: &str = "engine";
+    let result = engine().map(|_| ());
+    match result {
+        Ok(()) => {
+            let _ = crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE, None);
+        }
+        Err(reason) => {
+            let _ = crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE, None);
+            let id = format!(
+                "memory-embed-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let payload = serde_json::json!({
+                "serviceId": SERVICE_ID,
+                "alertType": ALERT_TYPE,
+            });
+            let _ = crate::notifications::insert_service_alert(
+                app,
+                &id,
+                "语义记忆不可用（已降级为关键词模式）",
+                &format!(
+                    "嵌入引擎加载失败：{reason}。记忆检索与抽取已降级为关键词匹配，语义相似度检索不可用。"
+                ),
+                &payload,
+            );
+            crate::audit_event!(
+                app,
+                crate::audit::AuditLevel::Warn,
+                "memory.embed_engine_unavailable",
+                "reason" => reason.to_string(),
+                "phase" => "startup"
+            );
+        }
+    }
 }
 
 /// attention-mask 加权 mean pooling（纯函数，单测可绕开 ONNX 直测）：
@@ -282,6 +340,27 @@ mod tests {
             std::path::PathBuf::from("/nonexistent-dev"),
         );
         assert_eq!(r2, None);
+    }
+
+    /// mac 打包版：exe 在 Contents/MacOS/ 时，资源档 Contents/Resources/<模型>
+    /// 是解析链的一档——此前只查 exe 同目录，打包版语义记忆静默降级。
+    #[test]
+    fn pick_model_dir_falls_back_to_bundle_resources() {
+        let bundle = std::env::temp_dir().join(format!("wm_bge_{}", uuid::Uuid::new_v4().simple()));
+        let res = bundle
+            .join("Contents")
+            .join("Resources")
+            .join(MODEL_DIR_NAME);
+        std::fs::create_dir_all(res.join("onnx")).unwrap();
+        std::fs::write(res.join("onnx/model_quantized.onnx"), b"x").unwrap();
+        std::fs::write(res.join("tokenizer.json"), b"{}").unwrap();
+        let r = pick_model_dir(
+            None,
+            Some(bundle.join("Contents").join("MacOS")),
+            std::path::PathBuf::from("/nonexistent-dev"),
+        );
+        assert_eq!(r, Some(res), "必须落到 Contents/Resources 档");
+        std::fs::remove_dir_all(&bundle).ok();
     }
 
     /// 真实 ONNX 模型冒烟（需要仓库根 bge-small-zh-v1.5/ 在场）：
