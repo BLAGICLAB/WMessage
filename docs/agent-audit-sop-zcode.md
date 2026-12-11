@@ -170,14 +170,14 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 |---|---|---|---|
 | 风控常量 | `src-tauri/src/bot/constants.rs` | 328 | 单一真相源；所有限额 |
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
-| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1103 | 8 级闸序、9 条早退路径（dispatch 内 8 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
+| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1162 | 8 级闸序、9 条早退路径（dispatch 内 8 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
-| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1314 | 69 个工具（含 activate_tools）、profile 白名单、claims_patterns |
+| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1322 | 69 个工具（含 activate_tools）、profile 白名单、claims_patterns |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1055 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1312 | 轮次推进、工具循环 |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1310 | 轮次推进、工具循环 |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 725 | 自检、证据收集、判决 |
 | 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |

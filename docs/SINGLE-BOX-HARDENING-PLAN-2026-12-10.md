@@ -5,7 +5,7 @@
 >
 > **基线**：取证基线 HEAD `00e10b09`；批 0 执行完 HEAD `11073326`（本地 `main`，未推送）。
 >
-> **状态**：批 0 四条 P0 **已全部执行完**（§三）；批 1 八条 **已全部执行完**（§4.2）；批 2–批 4 尚未开始。
+> **状态**：批 0 四条 P0 **已全部执行完**（§三）；批 1 八条 **已全部执行完**（§4.2）；批 2 九条 **已全部执行完**（§5.1，2-10 专项不进本轮维持拍板）；批 3–批 4 尚未开始。
 >
 > **行号口径**：各条「证据」里的 `文件:行号` 是**取证当时**的行号。批 0 已改动其中若干文件
 > （`bot/mcp/mount.rs`、`db/paths.rs`、`ui/mod.rs`、`bot_ui.rs`、`bot/services/*`、`bot/procs.rs`），
@@ -104,6 +104,24 @@
 | 2-10 | MCP 无 rlimit/seatbelt | rlimit 只在 `py/rlimit.rs`、seatbelt 只在 `py/seatbelt.rs`；MCP stdio 只有启动器白名单 + env + cwd + 进程组（`mcp/manager.rs:777-820`） | **列为专项，不进本轮**：给 MCP 子进程加 OS 级资源闸牵动所有 MCP 服务器的兼容性，需单独立项与实机回归 | 大 |
 
 > `mount.rs` 的行号已被 0-1 与后续计数改动挪动；2-4 / 2-5 按现码复核。
+
+### 5.1 执行结果（2026-12-11，`aa704187..147401b1`）
+
+| # | 提交 | 实际改法 | 与原案的偏离 | 锚点 / 验证 |
+|---|---|---|---|---|
+| 2-1 | `aa704187` | `McpMountedTool`/`McpToolRef` 加 `mutating` 标记；`classify_mutating`（annotations 优先：read_only=true 恒否、destructive 缺省按规范默认判是、additive 判是；无 annotations 按名字分段**包含**匹配启发式）；registry 加 `is_mutating_tool`（内置表 + MCP 合并判定）；`mutation_succeeded` 与主循环自检触发改走它 | 名字启发式从分段全等改为**包含**匹配（复合动词段 deleterow/batch_create 也命中；误判代价只是多一次收尾自检） | mount.rs 2 例（判定矩阵/挂载标记）+ 既有 standalone 重建测试仍过 |
+| 2-2 | `f8883864` | `redact_mcp_args`（password/token/secret/cookie/key 小写包含匹配 → `***`；非 JSON 原样）接进三个 sink 面（sink_args_preview 80 字 / audit_args_for_log 500 字 / sink_args_full 500 字） | 无 | dispatch 1 例（三 sink 同源 + 非 JSON 透传 + 内置工具不脱敏） |
+| 2-3 | `3ab4465d` | `MCP_NAV_NAME_HINTS`（navigate/goto/download/fetch/browse/url 分段包含）触发；`collect_arg_urls` 递归收集 http(s) URL；逐个过 `check_destination`（bot_web 顶面新转出 `check_destination`/`DestOutcome`） | 只闸**入参** URL；服务器内部重定向宿主不可见（归 2-10 专项边界） | mount 2 例（导航类匹配/URL 收集） |
+| 2-4 | `3ab4465d` | `confirm_server_once`：会话级批准缓存（OnceLock Mutex HashSet，(session, server_id)）；yolo 整层跳过（显式全放行，与目的地闸同口径）；无人值守 interactive=false 直接拒；确认走既有 `ask_user_confirm`；dispatch 穿 `interactive` 给 MCP 路由 | 无 | mount 1 例（批准缓存会话隔离）；弹窗流属实机 |
+| 2-5 | `3ab4465d` 前端 `a306cd7e` | `mcp_mounted_tool_names` 命令 + 规则编辑器 input 挂 datalist 补全（含 `_2` 消歧后缀真实名）；读取失败空清单不炸 | 无 | BotApiSection.test 2 例；全量前端过 |
+| 2-6 | `16790095` | `skill_content_fingerprint`（逐文件 sha256 按相对路径排序整体再 sha256）落 `skills/<name>/.wmessage-manifest.json`；同名重装指纹不同走**二次确认**（无清单的旧版安装按「不同」）；设置页技能清单展示来源与指纹（`SkillInfo` 加 `remoteSource`/`contentSha256`） | 无 | remote/tests 2 例（内容寻址/子目录参与） |
+| 2-7 | `16790095` | `validate_created_meta` 正文同款黑名单扫描（截断口径 MAX_SKILL_BODY 与运行时一致） | 无 | 随 bot_skills 241 例过 |
+| 2-8 | `16790095` | `REMOTE_SKILL_DEFAULT_TOOLS`（8 个只读工具）兜底未声明 allowed-tools；确认窗（抽 `confirm_install` 辅助）逐项列 intents/mode/allowed-tools/脚本附件四项事实；`count_script_files` 按扩展名统计 | 无 | remote/tests 1 例（脚本统计）+ 指纹/二次确认流属实机 |
+| 2-9 | `147401b1` | 删 26 条危险关键词表与 `detail_is_dangerous`（`contains_word` 保留给敏感输入闸）；`ui_trusted_apps` 进 BotConfig（save 侧 `sanitize_ui_trusted_apps` 清洗）；`app_is_trusted_in` 字面精确比较；ui_click/ui_type 的确认判定 = 名单（`click_needs_confirm(trusted)`）；确认弹窗文案抽 `click_confirm_detail` 纯函数并附名单入口提示；设置页 bot 分区加信任应用编辑（textarea 一行一个） | 无标题控件的 fail-closed 在白名单外场景自然成立（整窗不信任）；敏感输入闸独立不受名单影响 | bot_ui 3 例（判定/精确匹配/detail 文案）+ commands 1 例（清洗） |
+
+**验证汇总**（收尾 HEAD）：`cargo test --lib` 2577 passed / 0 failed；前端 vitest 1317 passed（131 文件）；61 道对拍门禁全绿（SPEC 6-135~6-137 ↔ 矩阵 ↔ ACC-P-29~P-31 三方对拍）；clippy / fmt / tsc / oxlint / knip 全绿。
+
+**批 2 执行期间的三笔连带**：① 2-5 的 useEffect 兼容测试桩 undefined 返回（SettingsPage.test 8 例被炸）→ 非数组不落状态 + 卸载后不写（`a306cd7e`）；② `remote.rs` 落到 1516 行超 1500 红线 → 测试外移 `bot_skills/remote/tests.rs`（A 类纯搬移，1115 + 403）；③ 模块地图与 SOP §3.1 行数列随批 2 文件变动同步（audit_module_map / audit_sop_baseline 两道门禁兜住）。
 
 ## 六、批 3 · 验证债收口
 

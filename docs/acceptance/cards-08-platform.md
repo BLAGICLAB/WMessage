@@ -546,3 +546,63 @@
 - **证据**：告警截图 + bot.log 事件行 + 损坏注入前后的备份对照
 - **失败处置**：告警没弹先查通知中心的 service_alert 过滤；损坏注入误伤真实库时用 ACC-P-25 的备份恢复
 - **缺口补验**：实机未跑（损坏注入/打开失败注入两条注入路径）
+
+### ACC-P-29 · MCP 能力层收编
+
+- **SPEC**：6-135
+- **层级**：L1（自动档 `src-tauri/src/bot/mcp/mount.rs` 5 例 + `src-tauri/src/bot/dispatch.rs` 1 例 + `src/components/SettingsPage/BotApiSection.test.tsx` 2 例）+ 实机观察
+- **前置**：设置页有一台启用的外部 MCP 服务器（如 Playwright 浏览器条目）
+- **步骤**：
+  1. 聊天里让模型调用该服务器任意工具 → 首次调用弹确认窗（正文点名服务器与工具）→ 批准。
+  2. 同会话再调同服务器工具 → 不再弹（批准记会话）；新开会话 → 又弹。
+  3. 让模型调导航类工具（browser_navigate）并给一个白名单外 URL → 目的地闸确认窗（与 http_request 同文案口径）；拒绝则工具返回 denied。
+  4. 查 bot.log 的 tool.call 审计行：入参含 password/token 字段时值为 `***`。
+  5. 设置页「工具权限规则」添加规则 → 工具名输入框下拉出现 MCP 已挂载工具名（含消歧后缀）。
+- **判据**：
+  1. 【可核对】mutating 分类 annotations 优先——`grep -n "classify_mutating" src-tauri/src/bot/mcp/mount.rs` 命中 annotations 分支；主循环自检走合并判定 `grep -n "is_mutating_tool" src-tauri/src/bot_model_loop/core.rs` 命中。
+  2. 【可核对】首调确认批准记会话——`grep -n "SERVER_CONFIRM_GRANTS" src-tauri/src/bot/mcp/mount.rs` 命中；无人值守拒 `grep -n "无人值守场景不弹确认" src-tauri/src/bot/mcp/mount.rs` 命中。
+  3. 【可核对】导航类过目的地闸——`grep -n "check_destination" src-tauri/src/bot/mcp/mount.rs` 命中；触发面 `grep -n "MCP_NAV_NAME_HINTS" src-tauri/src/bot/mcp/mount.rs` 命中。
+  4. 【可核对】入参脱敏三 sink 同源——`grep -n "redact_mcp_args" src-tauri/src/bot/dispatch.rs` 命中 3 处消费。
+  5. 【可观测】被拒的调用在 bot.log 有 tool.return denied 行。
+- **证据**：确认弹窗截图 + bot.log 审计行 + 规则编辑器下拉截图
+- **失败处置**：首调确认没弹先查 permMode 是否 yolo（yolo 显式全放行跳过确认，是设计不是缺陷）
+- **缺口补验**：实机未跑（确认弹窗在屏/导航类拦截/yolo 跳过/脱敏审计行）
+
+### ACC-P-30 · 远程技能准入收编
+
+- **SPEC**：6-136
+- **层级**：L1（自动档 `src-tauri/src/bot_skills/remote.rs` 3 例 + `manage.rs` 清单读取 + `manage/create.rs` 正文黑名单）+ 实机观察
+- **前置**：可联网；找一个 GitHub 技能仓库
+- **步骤**：
+  1. install_skill 装一个远程技能 → 确认窗列四项事实：intents、mode、allowed-tools（未声明的技能显示只读默认集 8 个）、脚本附件数。
+  2. 装完查 `skills/<name>/.wmessage-manifest.json`：含 format/source/sha256/installed_at；设置页技能清单该条显示「← 来源」。
+  3. 同名重装同一仓库 → 一次确认即装（指纹相同）；换一个内容不同的同名技能 → **二次确认**（指纹对比文案）；拒绝则现有技能保持原样。
+  4. 造一个正文含危险关键词的技能包安装 → 拒装（正文黑名单）。
+  5. 装一个未声明 allowed-tools 的技能 → 会话内让技能步骤调用 write_file → 被调度器拒（不在只读默认集）。
+- **判据**：
+  1. 【可核对】指纹内容寻址——`grep -n "skill_content_fingerprint" src-tauri/src/bot_skills/remote.rs` 命中；manifest 写盘 `grep -n "SkillInstallManifest" src-tauri/src/bot_skills/remote.rs` 命中。
+  2. 【可核对】默认只读集——`grep -n "REMOTE_SKILL_DEFAULT_TOOLS" src-tauri/src/bot_skills/runtime.rs` 命中；兜底 `grep -n "allowed_tools.is_empty" src-tauri/src/bot_skills/remote.rs` 命中。
+  3. 【可核对】正文黑名单——`grep -n "正文命中危险关键词" src-tauri/src/bot_skills/manage/create.rs` 命中。
+  4. 【可观测】skill_install 审计行带 sha256。
+- **证据**：确认窗截图 + manifest 文件内容 + 二次确认截图
+- **失败处置**：二次确认没弹先看旧技能是否有 manifest（无清单按「不同」处理，必弹）
+- **缺口补验**：实机未跑（四项事实在屏/二次确认/设置页指纹展示/默认集拒写）
+
+### ACC-P-31 · UI 自动化应用级白名单
+
+- **SPEC**：6-137
+- **层级**：L1（自动档 `src-tauri/src/bot_ui.rs` 3 例 + `src-tauri/src/bot/config/commands.rs` 1 例）+ 实机观察
+- **前置**：UI 自动化开关已开启；一个白名单外应用（如浏览器）开着窗口
+- **步骤**：
+  1. 让模型对白名单外应用窗口点击 → 弹确认，文案含应用名与「加入设置页信任应用后可免确认」。
+  2. 设置页 bot 分区「信任应用」加入该应用名（与窗口列表的 app 字段一致）→ 保存配置 → 同窗口再点击 → 免确认。
+  3. 对信任应用里的密码框 ui_type → 仍被拒（敏感输入闸独立）。
+  4. 名单里故意填错应用名 → 该应用照旧弹窗（填错等同没加，不误放行）。
+- **判据**：
+  1. 【可核对】名单是唯一免确认依据——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui.rs` 命中 ui_click 与 ui_type 两处；`grep -n "click_needs_confirm" src-tauri/src/bot_ui.rs` 判定只看名单。
+  2. 【可核对】判定按字面精确比——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui.rs` 的纯函数实现（大小写敏感、前缀同名不误配）。
+  3. 【可核对】名单清洗——`grep -n "sanitize_ui_trusted_apps" src-tauri/src/bot/config/commands.rs` 命中 save 侧；`grep -n "uiTrustedApps" src/components/SettingsPage/useSettingsVendors.tsx` 命中透传。
+  4. 【可核对】敏感闸独立——`grep -n "gate_sensitive" src-tauri/src/bot_ui.rs` 在 ui_type 仍先于确认闸执行。
+- **证据**：白名单外确认弹窗截图 + 名单编辑截图 + 敏感输入拒绝行
+- **失败处置**：免确认没生效先核对名单应用名与 list_windows 报的 app 字段是否逐字一致（含大小写）
+- **缺口补验**：实机未跑（白名单外弹窗/加入后免确认/敏感输入仍拒）
