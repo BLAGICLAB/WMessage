@@ -82,6 +82,10 @@ export type SkillInfo = {
   version?: string | null;
   /** 引用了未内置工具的清单（空数组/缺省 = 全部兼容，设置页标红提示） */
   unknownTools?: string[];
+  /** 远程安装来源（.wmessage-manifest.json 记录；本地创建/导入为空） */
+  remoteSource?: string | null;
+  /** 安装时的内容指纹（同上；重装比对与展示用） */
+  contentSha256?: string | null;
 };
 
 // MCP（外部工具服务器）

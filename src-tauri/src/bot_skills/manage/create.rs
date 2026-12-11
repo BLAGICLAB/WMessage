@@ -37,6 +37,20 @@ pub fn validate_created_meta(meta: &SkillMeta, content: &str) -> Result<(), Stri
             "intents/description 命中危险关键词「{hit}」，拒绝创建"
         ));
     }
+    // 正文同款黑名单扫描：正文是第三方内容的主体、「装上即被读进系统提示」的
+    // 文本——此前黑名单只查 description + intents，危险指令写在正文里就能
+    // 绕过预检直接进模型上下文。截断口径与运行时一致（MAX_SKILL_BODY）。
+    let body: String = content
+        .chars()
+        .take(crate::bot_skills::state::MAX_SKILL_BODY)
+        .collect();
+    let body_l = body.to_lowercase();
+    if let Some(hit) = runtime::INTENT_BLACKLIST
+        .iter()
+        .find(|b| body_l.contains(&b.to_lowercase()))
+    {
+        return Err(format!("技能正文命中危险关键词「{hit}」，拒绝创建"));
+    }
     for p in &meta.intents {
         crate::intent_router::check_intent_pattern(p)
             .map_err(|reason| format!("intents「{p}」{reason}"))?;

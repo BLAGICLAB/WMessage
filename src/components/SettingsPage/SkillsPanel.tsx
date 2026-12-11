@@ -213,6 +213,14 @@ export function SkillsPanel() {
                   {s.description && (
                     <span className="text-[var(--t5)]"> — {s.description}</span>
                   )}
+                  {s.remoteSource && (
+                    <span
+                      className="text-[var(--t5)] font-mono text-[10px]"
+                      title={`远程安装来源：${s.remoteSource}\n内容指纹：${s.contentSha256 ?? "未知"}`}
+                    >
+                      ← {s.remoteSource}
+                    </span>
+                  )}
                 </span>
                 {s.lastOutcome && <SkillOutcomeBadge outcome={s.lastOutcome} />}
                 <button

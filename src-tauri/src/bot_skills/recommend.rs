@@ -72,6 +72,8 @@ mod tests {
             enabled: true,
             session_scoped: false,
             last_outcome: None,
+            remote_source: None,
+            content_sha256: None,
             version: None,
             unknown_tools: Vec::new(),
         }

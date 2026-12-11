@@ -406,6 +406,8 @@ fn llm_advertisable_excludes_disabled_and_session_scoped() {
         version: None,
         unknown_tools: vec![],
         last_outcome: None,
+        remote_source: None,
+        content_sha256: None,
     };
     assert!(llm_advertisable(&mk(true, false)), "全局档启用 = 广告");
     assert!(!llm_advertisable(&mk(false, false)), "禁用 = 不广告");

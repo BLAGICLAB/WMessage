@@ -34,6 +34,12 @@ pub struct SkillInfo {
     /// 步骤/回滚引用了未内置工具的清单（设置页标红）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown_tools: Vec<String>,
+    /// 远程安装来源（`.wmessage-manifest.json` 记录；本地创建/导入为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_source: Option<String>,
+    /// 安装时的内容指纹（同上；设置页展示，重装比对靠它）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
 }
 
 /// 用户安装的 skill 落盘目录。
@@ -162,13 +168,14 @@ pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
 /// 多目录扫描公共内核：顺序扫 `dirs` 列表中的每个目录，每个子目录视为一个 Skill
 /// 候选（含 SKILL.md 才解析成 meta）。前面目录优先（用 HashSet seen 去重同名 Skill）。
 /// `extract` 闭包决定如何从 meta 产出 `T`——返回 None 则跳过（用于 `scan_skill_dirs`
-/// 过滤非法名、`intent_rules_from_dirs` 过滤 disabled/无 intents 的 skill）。
+/// 过滤非法名、`intent_rules_from_dirs` 过滤 disabled/无 intents 的 skill）；
+/// 第四参给技能目录路径（读安装清单用）。
 ///
 /// 错误处理：目录读不到 / SKILL.md 读不到 / 解析失败 → 静默跳过（不破坏同目录其他 skill）。
 /// 单测场景：传临时目录数组验证去重逻辑，不依赖 AppHandle / db::data_dir。
 fn visit_skill_dirs<F, T>(dirs: &[std::path::PathBuf], extract: F) -> Vec<T>
 where
-    F: Fn(&SkillMeta, &str, &str) -> Option<T>,
+    F: Fn(&SkillMeta, &str, &str, &std::path::Path) -> Option<T>,
 {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<T> = Vec::new();
@@ -190,7 +197,7 @@ where
                 continue;
             };
             let meta = parse_meta(&text, &dir_name);
-            if let Some(t) = extract(&meta, &dir_name, &text) {
+            if let Some(t) = extract(&meta, &dir_name, &text, &path) {
                 out.push(t);
             }
         }
@@ -209,7 +216,7 @@ where
 /// （合法）时，扫描器原本只查 name、会错误保留该项。
 /// 排序按 name 字典序，输出稳定。
 pub fn scan_skill_dirs(dirs: &[std::path::PathBuf]) -> Vec<SkillInfo> {
-    let mut out: Vec<SkillInfo> = visit_skill_dirs(dirs, |meta, dir_name, text| {
+    let mut out: Vec<SkillInfo> = visit_skill_dirs(dirs, |meta, dir_name, text, skill_path| {
         // 双重校验：frontmatter name 与目录名都要通过 SKILL_NAME_CHARS_OK。
         // 两者最终都会成为路径的一部分（删 / 加载都用），一个非法就 reject。
         if validate_skill_name(&meta.name).is_err() {
@@ -223,6 +230,8 @@ pub fn scan_skill_dirs(dirs: &[std::path::PathBuf]) -> Vec<SkillInfo> {
         let unknown = parse_skill_steps(strip_frontmatter(text))
             .map(|(steps, rb)| unknown_tool_names(&steps, &rb, &registry_known_tools()))
             .unwrap_or_default();
+        // 来源与指纹从技能目录的安装清单读（远程安装才有；读不到 = 本地创建）
+        let manifest = read_skill_manifest(skill_path);
         Some(SkillInfo {
             name: meta.name.clone(),
             description: meta.description.clone(),
@@ -231,10 +240,37 @@ pub fn scan_skill_dirs(dirs: &[std::path::PathBuf]) -> Vec<SkillInfo> {
             version: meta.version.clone(),
             unknown_tools: unknown,
             last_outcome: None,
+            remote_source: manifest.as_ref().map(|m| m.source.clone()),
+            content_sha256: manifest.as_ref().map(|m| m.sha256.clone()),
         })
     });
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+// ── 远程安装清单（来源 + 内容指纹）────────────────────────────────────────
+
+/// 远程安装清单（`skills/<name>/.wmessage-manifest.json`）：来源、安装时间与
+/// 内容指纹。设置页展示与「同名重装指纹比对」的单源；本地创建/导入的技能
+/// 目录没有这个文件（remote_source / content_sha256 为空即本地出身）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SkillInstallManifest {
+    pub format: String,
+    pub format_version: u32,
+    pub installed_at: i64,
+    pub source: String,
+    pub sha256: String,
+}
+
+/// 清单格式标识（写入侧校验用）
+pub const SKILL_MANIFEST_FORMAT: &str = "wmessage-skill-manifest";
+pub const SKILL_MANIFEST_VERSION: u32 = 1;
+
+/// 读技能目录的安装清单（不存在/损坏 → None；清单是展示与比对面，读不了
+/// 按本地出身处理，不阻断扫描）
+pub(crate) fn read_skill_manifest(skill_dir: &std::path::Path) -> Option<SkillInstallManifest> {
+    let raw = std::fs::read_to_string(skill_dir.join(".wmessage-manifest.json")).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 /// 内置注册表工具名集合（兼容校验真相源）
@@ -261,7 +297,7 @@ pub fn intent_rules_from_dirs(
     // 会话档技能（scope: session，模型 create_skill 建的）不进全局路由表：
     // 它们的路由只经 add_session_route 进会话档（本会话生效、跨会话不劫持）。
     // 文件在场但全局不可见——用户改掉 frontmatter 的 scope 才会提升为全局。
-    let mut rules = visit_skill_dirs(dirs, |meta, _dir_name, _text| {
+    let mut rules = visit_skill_dirs(dirs, |meta, _dir_name, _text, _skill_path| {
         if !meta.enabled || meta.session_scoped {
             return None;
         }
@@ -273,16 +309,19 @@ pub fn intent_rules_from_dirs(
             }
         })
     });
-    rules.extend(visit_skill_dirs(dirs, |meta, _dir_name, _text| {
-        if !meta.enabled || meta.session_scoped || meta.intents.is_empty() {
-            return None;
-        }
-        Some(crate::intent_router::IntentRule {
-            patterns: meta.intents.clone(),
-            skill_name: meta.name.clone(),
-            session: None,
-        })
-    }));
+    rules.extend(visit_skill_dirs(
+        dirs,
+        |meta, _dir_name, _text, _skill_path| {
+            if !meta.enabled || meta.session_scoped || meta.intents.is_empty() {
+                return None;
+            }
+            Some(crate::intent_router::IntentRule {
+                patterns: meta.intents.clone(),
+                skill_name: meta.name.clone(),
+                session: None,
+            })
+        },
+    ));
     rules
 }
 

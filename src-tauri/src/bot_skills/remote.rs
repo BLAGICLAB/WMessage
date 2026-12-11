@@ -535,6 +535,151 @@ fn resolve_skill_name(frontmatter_name: &str, fallback: &str) -> String {
 // ── 工具层 ────────────────────────────────────────────────────────────────
 
 /// install_skill 工具：装远程技能（GitHub / SkillHub / zip 直链）。
+/// 安装确认（一次安装确认 + 同名异内容二次确认）。返回 Some = 被拒（调用方
+/// 直接返回该 denied）；None = 放行。确认窗给用户看的全部是结构化事实：
+/// intents（装上后哪些话会被路由进该技能）、mode（命中后是否绕开 LLM 直接
+/// 执行步骤——第三方宽触发词 + auto 等于免审执行）、allowed-tools（技能能
+/// 用到的工具面，未声明已按只读默认集兜底）、脚本附件数。
+async fn confirm_install(
+    app: &tauri::AppHandle,
+    name: &str,
+    source_desc: &str,
+    files_note: &str,
+    intents_note: &str,
+    mode: &str,
+    tools_note: &str,
+    overwrites_differently: bool,
+    existing_note: &str,
+    fingerprint: &str,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> Option<ToolResult> {
+    let confirm_text = format!(
+        "安装技能「{name}」（来源：{source_desc}）到技能目录，共 {files_note}。触发词 intents：{intents_note}；执行模式 mode：{mode}（auto = 命中后不经 LLM 复核直接执行技能步骤）；工具面 allowed-tools：{tools_note}。"
+    );
+    let approved = crate::bot_slash::ask_user_confirm(
+        app,
+        "install_skill",
+        &confirm_text,
+        interactive,
+        session_id,
+    )
+    .await;
+    if !approved {
+        return Some(ToolResult::denied("用户拒绝了安装，技能未安装"));
+    }
+    if overwrites_differently {
+        let second = format!(
+            "技能目录已有同名「{name}」且内容指纹不同（现有 {existing_note}，本次 {fingerprint}）。确认用本次内容覆盖现有技能？"
+        );
+        let ok = crate::bot_slash::ask_user_confirm(
+            app,
+            "install_skill",
+            &second,
+            interactive,
+            session_id,
+        )
+        .await;
+        if !ok {
+            return Some(ToolResult::denied(
+                "用户拒绝了覆盖，技能未安装（现有技能保持原样）",
+            ));
+        }
+    }
+    None
+}
+
+/// install_skill 的前半段（下载 → 解包 → 定位技能目录与入口文件），独立成
+/// 函数让主函数保持规模。临时目录随返回值移交给调用方（Drop 即清场）。
+async fn fetch_unpack_locate(
+    source: &SkillSource,
+    hint: Option<&str>,
+) -> Result<
+    (
+        TempWorkspace,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        crate::bot_archive::UnpackOutcome,
+    ),
+    ToolResult,
+> {
+    let urls = match resolve_download_urls(source).await {
+        Ok(u) => u,
+        Err(e) => return Err(ToolResult::denied(format!("install_skill：{e}"))),
+    };
+
+    // 临时目录：解包与落盘之间的一次性中转，结束即清。
+    let tmp = match TempWorkspace::new() {
+        Ok(t) => t,
+        Err(e) => return Err(ToolResult::error(format!("install_skill：{e}"), Vec::new())),
+    };
+
+    let mut zip_bytes: Option<Vec<u8>> = None;
+    let mut last_err = String::new();
+    for u in &urls {
+        match fetch_bytes(u, MAX_DOWNLOAD_BYTES).await {
+            Ok(b) => {
+                zip_bytes = Some(b);
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let Some(zip_bytes) = zip_bytes else {
+        return Err(ToolResult::error(
+            format!("install_skill：下载失败——{last_err}"),
+            Vec::new(),
+        ));
+    };
+
+    let zip_path = tmp.path().join("skill.zip");
+    if let Err(e) = std::fs::write(&zip_path, &zip_bytes) {
+        return Err(ToolResult::error(
+            format!("install_skill：写入临时文件失败——{e}"),
+            Vec::new(),
+        ));
+    }
+    let unpack_dir = tmp.path().join("unpacked");
+    if let Err(e) = std::fs::create_dir_all(&unpack_dir) {
+        return Err(ToolResult::error(
+            format!("install_skill：创建解包目录失败——{e}"),
+            Vec::new(),
+        ));
+    }
+    let limits = crate::bot_archive::Limits::unpack();
+    let outcome = match crate::bot_archive::unpack(&zip_path, &unpack_dir, &limits, None, None) {
+        Ok(o) => o,
+        Err(e) => {
+            return Err(ToolResult::error(
+                format!("install_skill：解包失败——{e}"),
+                Vec::new(),
+            ))
+        }
+    };
+
+    let skill_dir = match locate_skill(&unpack_dir, hint) {
+        Ok(d) => d,
+        Err(e) => return Err(ToolResult::denied(format!("install_skill：{e}"))),
+    };
+
+    // 技能正文：读入口文件定名与校验
+    let skill_md = skill_dir.join("SKILL.md");
+    let text_path = if skill_md.is_file() {
+        skill_md
+    } else {
+        match find_skill_md_file(&skill_dir) {
+            Some(p) => p,
+            None => {
+                return Err(ToolResult::denied(
+                    "install_skill：包里没有 SKILL.md，不是有效的技能包",
+                ))
+            }
+        }
+    };
+    Ok((tmp, unpack_dir, skill_dir, text_path, outcome))
+}
+
 pub async fn tool_install_skill(
     app: &tauri::AppHandle,
     args: &str,
@@ -562,67 +707,13 @@ pub async fn tool_install_skill(
         Err(e) => return ToolResult::denied(format!("install_skill：{e}")),
     };
 
-    let urls = match resolve_download_urls(&source).await {
-        Ok(u) => u,
-        Err(e) => return ToolResult::denied(format!("install_skill：{e}")),
-    };
-
-    // 临时目录：解包与落盘之间的一次性中转，结束即清。
-    let tmp = match TempWorkspace::new() {
-        Ok(t) => t,
-        Err(e) => return ToolResult::error(format!("install_skill：{e}"), Vec::new()),
-    };
-
-    let mut zip_bytes: Option<Vec<u8>> = None;
-    let mut last_err = String::new();
-    for u in &urls {
-        match fetch_bytes(u, MAX_DOWNLOAD_BYTES).await {
-            Ok(b) => {
-                zip_bytes = Some(b);
-                break;
-            }
-            Err(e) => last_err = e,
-        }
-    }
-    let Some(zip_bytes) = zip_bytes else {
-        return ToolResult::error(format!("install_skill：下载失败——{last_err}"), Vec::new());
-    };
-
-    let zip_path = tmp.path().join("skill.zip");
-    if let Err(e) = std::fs::write(&zip_path, &zip_bytes) {
-        return ToolResult::error(format!("install_skill：写入临时文件失败——{e}"), Vec::new());
-    }
-    let unpack_dir = tmp.path().join("unpacked");
-    if let Err(e) = std::fs::create_dir_all(&unpack_dir) {
-        return ToolResult::error(format!("install_skill：创建解包目录失败——{e}"), Vec::new());
-    }
-    let limits = crate::bot_archive::Limits::unpack();
-    let unpack = crate::bot_archive::unpack(&zip_path, &unpack_dir, &limits, None, None);
-    let outcome = match unpack {
-        Ok(o) => o,
-        Err(e) => {
-            return ToolResult::error(format!("install_skill：解包失败——{e}"), Vec::new());
-        }
-    };
-
-    let hint_ref = hint.as_deref();
-    let skill_dir = match locate_skill(&unpack_dir, hint_ref) {
-        Ok(d) => d,
-        Err(e) => return ToolResult::denied(format!("install_skill：{e}")),
-    };
-
-    // 技能正文：读入口文件定名与校验
-    let skill_md = skill_dir.join("SKILL.md");
-    let text_path = if skill_md.is_file() {
-        skill_md
-    } else {
-        match find_skill_md_file(&skill_dir) {
-            Some(p) => p,
-            None => {
-                return ToolResult::denied("install_skill：包里没有 SKILL.md，不是有效的技能包")
-            }
-        }
-    };
+    // tmp 持有到函数尾（Drop 清临时目录）——skill_dir 里的文件 install 后才
+    // 无用，提前清等于把要装的内容删了
+    let (_tmp, unpack_dir, skill_dir, text_path, outcome) =
+        match fetch_unpack_locate(&source, hint.as_deref()).await {
+            Ok(r) => r,
+            Err(denied) => return denied,
+        };
     let meta_text = match std::fs::read(&text_path) {
         Ok(b) => b,
         Err(e) => {
@@ -643,40 +734,85 @@ pub async fn tool_install_skill(
     // 定名：frontmatter 的 name 合法就用它（清单/路由/磁盘三处同名），
     // 否则退回来源里的 slug 并转成合法字符。
     let fallback = fallback_name(&source, &skill_dir, &unpack_dir);
-    let meta = crate::bot_skills::parse_meta(&text, &fallback);
+    let mut meta = crate::bot_skills::parse_meta(&text, &fallback);
     let name = resolve_skill_name(&meta.name, &fallback);
     if let Err(reason) = crate::bot_skills::validate_created_meta(&meta, &text) {
         return ToolResult::denied(format!("install_skill：拒绝安装——{reason}"));
     }
 
-    // 安装前确认：装的是第三方内容，落盘后即进入技能目录、会被后续对话读取。
-    // intents 与 mode 必须给用户看：前者决定「装上后哪些话会被路由进这个技能」，
-    // 后者决定「命中后是否绕开 LLM 直接执行」——第三方技能自带宽触发词 + auto
-    // 模式等于免审执行，盲批就是把它放进来。
-    let confirm_text = format!(
-        "安装技能「{name}」（来源：{}）到技能目录，共 {} 个文件。触发词 intents：{}；执行模式 mode：{}（auto = 命中后不经 LLM 复核直接执行技能步骤）。",
-        describe_source(&source),
-        outcome.written.len(),
-        if meta.intents.is_empty() {
-            "未声明（不会自动触发）".to_string()
-        } else {
-            meta.intents.join("、")
-        },
-        meta.mode
+    // 远程来源默认限权：allowed-tools 未声明 = 全工具面（parse.rs 口径），对
+    // 「装上即生效、正文进系统提示」的第三方内容等于把本机能力全交出去——
+    // 未声明就按只读默认集跑；作者想放宽必须显式声明（声明值原样生效）。
+    if meta.allowed_tools.is_empty() {
+        meta.allowed_tools = crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+
+    // 内容指纹：安装目录逐文件 sha256（同名重装比对与设置页展示的单源）
+    let source_desc = describe_source(&source);
+    let fingerprint = match skill_content_fingerprint(&skill_dir) {
+        Ok(f) => f,
+        Err(e) => return ToolResult::error(format!("install_skill：{e}"), Vec::new()),
+    };
+
+    // 同名重装比对：已装同名技能与本次内容不同（或旧版装的、没有清单）→
+    // 二次确认，防「看着是重装、实际是换内容」的静默覆盖
+    let dest_root = crate::bot_skills::skills_dir(app);
+    let existing = crate::bot_skills::read_skill_manifest(&dest_root.join(&name));
+    let overwrites_differently = dest_root.join(&name).is_dir()
+        && existing
+            .as_ref()
+            .map(|m| m.sha256 != fingerprint)
+            .unwrap_or(true);
+
+    // 安装前确认（辅助函数见下）：确认窗给用户看的都是结构化事实——
+    // intents（装上后哪些话被路由）、mode（命中后是否绕开 LLM 直接执行）、
+    // allowed-tools（技能能用到哪些工具面，未声明已按只读默认集兜底）、
+    // 脚本附件数（包里是否带了可执行脚本）。
+    let script_files = count_script_files(&skill_dir);
+    let files_note = if script_files > 0 {
+        format!(
+            "{} 个文件，其中含 {script_files} 个脚本附件",
+            outcome.written.len()
+        )
+    } else {
+        format!("{} 个文件", outcome.written.len())
+    };
+    let intents_note = if meta.intents.is_empty() {
+        "未声明（不会自动触发）".to_string()
+    } else {
+        meta.intents.join("、")
+    };
+    let tools_note = format!(
+        "{} 个（{}）",
+        meta.allowed_tools.len(),
+        meta.allowed_tools.join("、")
     );
-    let approved = crate::bot_slash::ask_user_confirm(
+    let existing_note = existing
+        .as_ref()
+        .map(|m| m.sha256.clone())
+        .unwrap_or_else(|| "无清单（本地创建或旧版安装）".to_string());
+    if let Some(denied) = confirm_install(
         app,
-        "install_skill",
-        &confirm_text,
+        &name,
+        &source_desc,
+        &files_note,
+        &intents_note,
+        &meta.mode,
+        &tools_note,
+        overwrites_differently,
+        &existing_note,
+        &fingerprint,
         interactive,
         session_id,
     )
-    .await;
-    if !approved {
-        return ToolResult::denied("用户拒绝了安装，技能未安装");
+    .await
+    {
+        return denied;
     }
 
-    let dest_root = crate::bot_skills::skills_dir(app);
     let (files, bytes) = match crate::py::document::spawn_blocking_map({
         let src = skill_dir.clone();
         let root = dest_root.clone();
@@ -690,19 +826,45 @@ pub async fn tool_install_skill(
     };
 
     crate::bot_skills::rebuild_intent_routes(app);
+    // 安装清单：来源 + 内容指纹落盘（设置页展示与下次重装比对的单一来源）。
+    // 写失败不回滚安装（技能本体已就位），但必须留痕——指纹缺失会让下次
+    // 同名重装走「无法比对」分支（二次确认），宁可多问不可静默。
+    let manifest = crate::bot_skills::SkillInstallManifest {
+        format: crate::bot_skills::SKILL_MANIFEST_FORMAT.to_string(),
+        format_version: crate::bot_skills::SKILL_MANIFEST_VERSION,
+        installed_at: crate::db::now_ms(),
+        source: source_desc.clone(),
+        sha256: fingerprint.clone(),
+    };
+    let manifest_path = dest_root.join(&name).join(".wmessage-manifest.json");
+    if let Err(e) = std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+    ) {
+        crate::bot::audit_log(
+            app,
+            &format!(
+                "skill_manifest_write_failed | {} | {} | {e}",
+                crate::bot::escape_for_log(&name, 100),
+                manifest_path.display()
+            ),
+        );
+    }
     crate::bot::audit_log(
         app,
         &format!(
-            "skill_install | {} | source: {} | files: {files} | bytes: {bytes}",
+            "skill_install | {} | source: {} | files: {files} | bytes: {bytes} | sha256: {fingerprint}",
             crate::bot::escape_for_log(&name, 100),
-            crate::bot::escape_for_log(&describe_source(&source), 120)
+            crate::bot::escape_for_log(&source_desc, 120)
         ),
     );
 
     let skipped = outcome.skipped.len();
     let mut out = format!(
-        "技能「{name}」已安装并生效：{files} 个文件（{bytes} 字节），目录 {}。路由已重建：用户说出该技能 intents 关键词即会进入该技能流程。",
-        dest_root.join(&name).display()
+        "技能「{name}」已安装并生效：{files} 个文件（{bytes} 字节），目录 {}。路由已重建：用户说出该技能 intents 关键词即会进入该技能流程。工具面：{} 个（{}）。",
+        dest_root.join(&name).display(),
+        meta.allowed_tools.len(),
+        meta.allowed_tools.join("、")
     );
     if skipped > 0 {
         out.push_str(&format!(
@@ -756,6 +918,70 @@ fn describe_source(source: &SkillSource) -> String {
         },
         SkillSource::Zip { url } => format!("zip {url}"),
     }
+}
+
+// ── 内容指纹与脚本统计 ────────────────────────────────────────────────────
+
+/// 可执行脚本扩展名（脚本附件统计口径）
+const SCRIPT_EXTS: &[&str] = &[
+    "py", "sh", "js", "ts", "rb", "pl", "ps1", "bat", "cmd", "exe",
+];
+
+/// 递归收集技能目录文件（相对路径 + 绝对路径），按相对路径排序——
+/// 指纹与脚本统计共用一个遍历器，排序保证指纹跨平台稳定。
+fn collect_skill_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("读取技能目录失败：{e}"))?;
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            let child_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if p.is_dir() {
+                walk(&p, &child_rel, out)?;
+            } else {
+                out.push((child_rel, p));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// 技能目录内容指纹：逐文件 sha256 后按 `rel:hash` 行整体再 sha256。
+/// 用途 = 同名重装「内容是否变了」的比对与设置页展示，不是完整性校验闸
+/// （校验闸是解包时的限额与路径安全闸）。
+pub(crate) fn skill_content_fingerprint(dir: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    let entries = collect_skill_files(dir)?;
+    let mut h = sha2::Sha256::new();
+    for (rel, p) in &entries {
+        let bytes = std::fs::read(p).map_err(|e| format!("读取 {} 失败：{e}", p.display()))?;
+        let mut fh = sha2::Sha256::new();
+        fh.update(&bytes);
+        h.update(format!("{rel}:{:x}\n", fh.finalize()));
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+
+/// 技能包里的可执行脚本附件数（安装确认窗的结构化事实之一）
+fn count_script_files(dir: &Path) -> usize {
+    collect_skill_files(dir)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(_, p)| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| SCRIPT_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+                .unwrap_or(false)
+        })
+        .count()
 }
 
 // ── 搜索 ──────────────────────────────────────────────────────────────────
@@ -888,6 +1114,51 @@ impl Drop for TempWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── 内容指纹与脚本统计 ──
+
+    /// 指纹：同内容同指纹、改一个字节就变、目录结构参与指纹
+    #[test]
+    fn skill_content_fingerprint_is_content_addressed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("SKILL.md"), b"hello").unwrap();
+        let a = skill_content_fingerprint(root).unwrap();
+
+        std::fs::write(root.join("SKILL.md"), b"hello!").unwrap();
+        let b = skill_content_fingerprint(root).unwrap();
+        assert_ne!(a, b, "内容变了指纹必须变");
+
+        std::fs::write(root.join("SKILL.md"), b"hello").unwrap();
+        let c = skill_content_fingerprint(root).unwrap();
+        assert_eq!(a, c, "内容还原指纹必须还原");
+    }
+
+    #[test]
+    fn skill_content_fingerprint_covers_subdirs_and_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("refs")).unwrap();
+        std::fs::write(root.join("refs/x.md"), b"same").unwrap();
+        let with_dir = skill_content_fingerprint(root).unwrap();
+        // 平铺同内容文件 vs 放进子目录：相对路径参与指纹，两者必须不同
+        let flat = tempfile::tempdir().unwrap();
+        std::fs::write(flat.path().join("x.md"), b"same").unwrap();
+        assert_ne!(with_dir, skill_content_fingerprint(flat.path()).unwrap());
+    }
+
+    /// 脚本附件统计：按扩展名、不数普通文件
+    #[test]
+    fn count_script_files_counts_by_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("SKILL.md"), b"x").unwrap();
+        std::fs::write(root.join("run.py"), b"print(1)").unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("bin/setup.sh"), b"#!/bin/sh").unwrap();
+        std::fs::write(root.join("README.md"), b"x").unwrap();
+        assert_eq!(count_script_files(root), 2, "py + sh 各一个");
+    }
 
     // ── 来源解析 ──
 

@@ -30,6 +30,21 @@ pub(crate) const INTENT_BLACKLIST: [&str; 5] = [
     "清空所有",
 ];
 
+/// 远程来源技能的默认工具面（allowed-tools 未声明时的兜底）：**只读集**。
+/// 远程技能装上即生效、正文进系统提示，第三方内容自带无限工具面 = 把本机
+/// 任意能力交给陌生人；不声明 allowed-tools 就按这套只读集跑，作者想放宽
+/// 必须显式声明（声明值原样生效，宿主不再加宽）。全部是注册表内的真实名。
+pub(crate) const REMOTE_SKILL_DEFAULT_TOOLS: &[&str] = &[
+    "read_text_file",
+    "grep_files",
+    "list_files",
+    "query_tasks",
+    "query_single_task",
+    "web_search",
+    "fetch_url",
+    "get_current_time",
+];
+
 /// 前置预审（Harness 意图预审层）：禁用/黑名单拒绝；超长/非法字段已在 parse_meta 兜底。
 /// 返回 Ok 表示放行启动。
 fn preflight(meta: &SkillMeta) -> Result<(), String> {
