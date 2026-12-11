@@ -85,14 +85,14 @@
   3. 自查本次改动的新增行里有没有裸用 blanket 降级的写法。
   4. 反向确认防线不是空转：临时在一行上写 `CommandError::from("x")`（不加 `audit-ok`），再跑一次脚本，看它是否拦下；随后删掉这行。
 - **判据**：
-  1. 【可观测】`bash scripts/test-fast.sh` 退出码为 0，且输出里有「✓ [0.5/N] CommandError 降级防线通过」这一行。
+  1. 【可观测】`bash scripts/test-fast.sh` 退出码为 0，且输出里有「✓ CommandError 降级防线通过」这一行（防线本体已抽到 `scripts/check-blanket-downgrade.sh`，test-fast 步骤 0.5 调它）。
   2. 【可核对】自查命令无命中：`git diff --cached -U0 -- '*.rs' | grep '^+' | grep -v '^+++' | grep -v 'audit-ok' | grep -E 'CommandError::from\(|: CommandError = .*\.into\(\)'` 输出为空（无本次改动的未跟踪 `.rs` 文件时同样为空）。
-  3. 【可核对】`grep -n "CommandError 降级防线" -A 25 scripts/test-fast.sh` 命中该防线，且扫描口径含 `CommandError::from(` 与 `: CommandError = .*\.into\(\)` 两种形态。
-  4. 【可核对】反向确认：第 4 步临时加的那行**被拦下**（脚本退出码非 0，并打印命中行与修法提示），证明这道防线有牙齿、不是空转。
-  5. 【可核对】确实需要 blanket 降级的行**行内带 `audit-ok`** 且行尾写明为什么该是内部故障——`grep -rn "audit-ok" src-tauri/src/` 的每一处命中都能答出理由。
-- **证据**：脚本退出码 + 两段终端输出（放行态与拦下态）+ 临时行的 diff
+  3. 【可核对】`grep -n "CommandError::from" scripts/check-blanket-downgrade.sh` 命中该防线，且扫描口径含 `CommandError::from(` 与 `: CommandError = .*\.into\(\)` 两种形态。
+  4. 【可核对】反向注入已**自动化**（判据 4 的执行记录即门禁本身）——`python3 -m pytest tests-audit/audit_blanket_downgrade.py` 四例：注入 blanket 行必被拦（退出码非 0 且打印命中行）、行内带 `audit-ok` 放行、干净工作区通过、`audit-ok` + blanket 的代码行必须带理由。防线本体直跑：`bash scripts/check-blanket-downgrade.sh`。
+  5. 【可核对】确实需要 blanket 降级的行**行内带 `audit-ok`** 且行尾写明为什么该是内部故障——判据 5 已并入上面的自动化第四例（逐行扫 `src-tauri/src`，token + blanket 模式同行而无 ≥6 字符说明即红）。
+- **证据**：`python3 -m pytest tests-audit/audit_blanket_downgrade.py` 输出（四例全绿）+ 防线脚本直跑输出
 - **失败处置**：本卡判据本身即防线；命中即当场修（改成显式变体：`CommandError::Internal` / `DbError` / `LlmApiError{..}` / `InvalidArgument{..}` 等），或在行内加 `audit-ok` 并写明理由
-- **缺口补验**：属 L0 门禁项，不进实机；新增行命中 CommandError::from( 即拦
+- **缺口补验**：属 L0 门禁项，不进实机；新增行命中 CommandError::from( 即拦（反向注入与 audit-ok 核查已接 test-all.sh 门禁，提交即跑）
 
 ### ACC-E-05 · 语义性失败不再降级成不可恢复的内部错误
 
