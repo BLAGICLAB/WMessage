@@ -660,9 +660,32 @@ pub fn run() {
 
             // 清扫上一世遗留的子 agent 僵尸行（running/queued）：进程重启后
             // 没有 runner 会再收尾它们，不清就在子 agent 面板里永远转圈。
-            // 同步执行且必须先于下面的派发器——派发器会把待补派的 queued 行
-            // 置回 running，清扫若在其后跑会把恢复中的行误杀成 failed
-            bot_orchestrator::sweep_zombie_subagents(app.handle());
+            // **必须先于派发器**——派发器会把待补派的 queued 行置回 running，
+            // 清扫若在其后跑会把恢复中的行误杀成 failed。DB 开库是同步 IO，
+            // 挪进 spawn_blocking 不占主线程；派发器的 spawn 挂在清扫完成后
+            //（顺序约束由 chain 保证，不再是「主线程同步跑完才走到下一行」）
+            {
+                let handle = app.handle().clone();
+                let audit_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let h = handle.clone();
+                    let swept = tauri::async_runtime::spawn_blocking(move || {
+                        bot_orchestrator::sweep_zombie_subagents(&h);
+                    })
+                    .await;
+                    if let Err(e) = swept {
+                        audit::write_event(
+                            &audit_handle,
+                            audit::AuditLevel::Warn,
+                            "subagent_zombie_sweep_join_fail",
+                            &[("err", e.to_string())],
+                        );
+                    }
+                    // 统一副作用队列派发器（系统通知投递等）：清扫完成后再起，
+                    // 崩溃遗留的到期行自动补投（at-least-once）
+                    bot::effects::spawn_dispatcher(&handle);
+                });
+            }
 
             // 工作单元启动清扫：working 行的执行现场随进程消失，一律按中断收；
             // 同一连接顺手把上世遗留的 running trace 收尾成 stopped（不收则
@@ -702,10 +725,6 @@ pub fn run() {
             // 溢出文件保留期清扫（同节奏）：指针写进模型上下文的路径有时效，
             // 过期不扫会让 data_dir/overflow 无限涨
             overflow::spawn_sweep(app.handle());
-
-            // 统一副作用队列派发器（系统通知投递等）：启动即扫，崩溃遗留的
-            // 到期行自动补投（at-least-once）
-            bot::effects::spawn_dispatcher(app.handle());
 
             // 启动即预建 AI 产物目录（解析即建，不等首次生成产物才懒建）；
             // 失败只记 WARN 不阻塞启动——生成产物时 gen_dir 还会再试
