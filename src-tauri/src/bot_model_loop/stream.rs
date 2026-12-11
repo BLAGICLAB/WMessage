@@ -4,7 +4,6 @@
 
 use super::{ParsedChunk, StreamError, TokenUsage, ToolCallDelta};
 use crate::bot::registry::claims_mutation;
-use crate::bot::registry::mutating_tools as MUTATING_TOOLS;
 
 /// 会改动任务卡/文件系统的工具（判定「本轮是否真的动手了」）
 ///
@@ -14,7 +13,7 @@ use crate::bot::registry::mutating_tools as MUTATING_TOOLS;
 /// 成败口径走 `ToolStatus::is_success()`——status 是唯一真相源，不再对文本做
 /// 失败前缀匹配（此前 4 类「没执行」的文案匹配不上，会被当成功放行）。
 pub(crate) fn mutation_succeeded(name: &str, result: &crate::bot::registry::ToolResult) -> bool {
-    MUTATING_TOOLS().iter().any(|t| t == &name) && result.status.is_success()
+    crate::bot::registry::is_mutating_tool(name) && result.status.is_success()
 }
 
 /// 变更声称守卫的判定：终稿声称改了东西，而本轮**没有动过手**。

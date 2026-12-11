@@ -1021,9 +1021,7 @@ where
             // 自检触发：变更类工具 + 非子 agent 路径 + 节流(5 轮 1 次)
             // 失败路径写 last_failed_tool/consec_failures/fail_hint_queued，
             // 复用 PREVR 第 1 层既有「换策略」注入
-            if crate::bot::registry::mutating_tools()
-                .iter()
-                .any(|t| *t == name)
+            if crate::bot::registry::is_mutating_tool(name)
                 && stop
                     .session_id()
                     .and_then(|sid| crate::tool_guard::subagent_ctx(Some(sid)))

@@ -1312,3 +1312,11 @@ pub fn mutating_tools() -> Vec<&'static str> {
         .map(|t| t.name)
         .collect()
 }
+
+/// 单个工具名是否变更类：内置查 TOOLS_TABLE，查不到再查已挂载的 MCP 工具
+/// （挂载条目按服务器 annotations / 名字启发式带标记）。此前 MCP 工具永远
+/// 不算变更类——主循环「变更成功后收尾自检」对它们恒不触发。
+pub fn is_mutating_tool(name: &str) -> bool {
+    TOOLS_TABLE.iter().any(|t| t.name == name && t.mutating)
+        || crate::bot::mcp::mount::is_mutating_mounted(name)
+}

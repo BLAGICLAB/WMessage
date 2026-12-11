@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use rmcp::model::{CallToolResult, Tool};
+use rmcp::model::{CallToolResult, Tool, ToolAnnotations};
 use serde_json::json;
 
 use super::config::mcp_tool_name;
@@ -40,6 +40,8 @@ pub struct McpMountedTool {
     pub tool_name: String,
     /// OpenAI function schema（parameters = 服务器给的 inputSchema 原样）
     pub schema: serde_json::Value,
+    /// 变更类标记（服务器 annotations 优先，缺省按名启发式；见 [classify_mutating]）
+    pub mutating: bool,
 }
 
 /// 路由引用：函数名 → 服务器 + 原始工具名。**不含 schema**——路由不需要它
@@ -50,6 +52,8 @@ pub struct McpToolRef {
     pub server_id: String,
     pub server_name: String,
     pub tool_name: String,
+    /// 变更类标记（随挂载条目透传；主循环的自检触发按它判定）
+    pub mutating: bool,
 }
 
 /// 工具结果文本总长上限（字节，与模型循环工具漏斗同源，防爆上下文）
@@ -196,6 +200,86 @@ pub(crate) fn is_blocked_tool_name(tool_name: &str) -> bool {
     BLOCKED_TOOL_NAMES.contains(&tool_name)
 }
 
+/// 变更类名字启发式的动词段（按 `_`/`-`/`.` 分段后全等匹配；命中即判变更类）。
+/// 只做「改环境」类动作的保守清单：查/读/列/搜类不入表——宁漏勿滥，
+/// MCP 工具本来就落「不可核验凭证」的幻觉守卫豁免面，这里误判的代价只是
+/// 多触发一次收尾自检，漏判只是少触发。
+const MUTATING_NAME_HINTS: &[&str] = &[
+    "create",
+    "add",
+    "update",
+    "delete",
+    "remove",
+    "set",
+    "write",
+    "edit",
+    "patch",
+    "insert",
+    "move",
+    "rename",
+    "copy",
+    "submit",
+    "send",
+    "click",
+    "fill",
+    "type",
+    "select",
+    "navigate",
+    "goto",
+    "open",
+    "download",
+    "upload",
+    "install",
+    "uninstall",
+    "apply",
+    "commit",
+    "push",
+    "merge",
+    "rebase",
+    "reset",
+    "restore",
+    "rollback",
+    "cancel",
+    "clear",
+    "flush",
+    "start",
+    "stop",
+    "kill",
+    "toggle",
+    "enable",
+    "disable",
+    "grant",
+    "revoke",
+    "buy",
+    "purchase",
+    "pay",
+    "transfer",
+    "approve",
+];
+
+/// MCP 工具是否变更类（纯函数，可测）。
+/// 服务器 annotations 优先（MCP 规范的 hint 语义）：`read_only_hint=true` 恒否；
+/// `destructive_hint=true` 恒是；**只声明 additive（destructive=false）也算变更**——
+/// 建文件就是改环境；annotations 在但两个 hint 都缺省时按规范的默认
+/// （destructive 默认 true）判是。无 annotations 按工具名分段启发式。
+pub(crate) fn classify_mutating(tool_name: &str, annotations: Option<&ToolAnnotations>) -> bool {
+    if let Some(a) = annotations {
+        if a.read_only_hint == Some(true) {
+            return false;
+        }
+        // destructive 缺省 = true（规范默认），So true/false 两态都判变更
+        return true;
+    }
+    let segments: Vec<String> = tool_name
+        .split(['_', '-', '.'])
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    // 分段内做包含匹配：复合动词段（deleterow / batch_create）也命中
+    segments
+        .iter()
+        .any(|s| MUTATING_NAME_HINTS.iter().any(|h| s.contains(h)))
+}
+
 /// 一台服务器的工具里，宿主会挂给模型的条数（设置页计数用）。
 ///
 /// 与 `build_mounted_tools` 同口径，所以面板上的数字 = 模型真能调到的数量。
@@ -233,6 +317,7 @@ pub(crate) fn build_mounted_tools(
             let func = registry.assign(server_id, server_name, tool_name);
             out.push(McpMountedTool {
                 schema: tool_schema(server_name, &func, t),
+                mutating: classify_mutating(tool_name, t.annotations.as_ref()),
                 func_name: func,
                 server_id: server_id.clone(),
                 server_name: server_name.clone(),
@@ -267,19 +352,31 @@ pub(crate) fn find_mounted(func_name: &str) -> Option<McpToolRef> {
         let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         reg.owner(func_name)?
     };
-    // 服务器显示名：登记簿只存归属，显示名从实时挂载表取；取不到（服务器已删）
-    // 时退回 id（错误文案兜底用，区别于 id 的语义在正常路径上成立）
-    let server_name = mcp_mounted_tools()
+    // 服务器显示名与变更类标记：登记簿只存归属，两者都从实时挂载表取（按
+    // server_id + tool_name 对准）；取不到显示名（服务器已删）时退回 id
+    //（错误文案兜底用，区别于 id 的语义在正常路径上成立）；取不到标记
+    //（服务器已删/离线）判否——离线的工具调用不成功，mutating 标记用不上
+    let live = mcp_mounted_tools()
         .into_iter()
-        .find(|t| t.server_id == server_id)
-        .map(|t| t.server_name)
+        .find(|t| t.server_id == server_id && t.tool_name == tool_name);
+    let server_name = live
+        .as_ref()
+        .map(|t| t.server_name.clone())
         .unwrap_or_else(|| server_id.clone());
+    let mutating = live.map(|t| t.mutating).unwrap_or(false);
     Some(McpToolRef {
         func_name: func_name.to_string(),
         server_id,
         server_name,
         tool_name,
+        mutating,
     })
+}
+
+/// 已挂载的 MCP 工具是否变更类（主循环自检触发与 mutation_succeeded 的判定源）。
+/// 反查不到（未挂载/已删）恒否——内置工具走 `registry::TOOLS_TABLE` 自己的表。
+pub(crate) fn is_mutating_mounted(func_name: &str) -> bool {
+    find_mounted(func_name).map(|r| r.mutating).unwrap_or(false)
 }
 
 // 阶段 4：dispatch 路由桥
@@ -590,6 +687,84 @@ mod tests {
             "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}}
         }))
         .unwrap()
+    }
+
+    fn tool_with_annotations(name: &str, desc: &str, annotations: serde_json::Value) -> Tool {
+        serde_json::from_value(json!({
+            "name": name,
+            "description": desc,
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": annotations,
+        }))
+        .unwrap()
+    }
+
+    /// 变更类判定：annotations 优先于启发式，hint 缺省按规范默认判是；
+    /// 无 annotations 时按工具名分段启发式（查/读类不入表判否）。
+    #[test]
+    fn classify_mutating_annotations_then_name_heuristic() {
+        let ro = json!({"readOnlyHint": true});
+        let destructive = json!({"destructiveHint": true});
+        let additive = json!({"destructiveHint": false});
+        let empty = json!({});
+        // read_only 恒否
+        assert!(!classify_mutating(
+            "whatever",
+            Some(&tool_with_annotations("w", "d", ro).annotations.unwrap())
+        ));
+        // destructive 恒是
+        assert!(classify_mutating(
+            "whatever",
+            Some(
+                &tool_with_annotations("w", "d", destructive)
+                    .annotations
+                    .unwrap()
+            )
+        ));
+        // additive（destructive=false）也是变更——建文件就是改环境
+        assert!(classify_mutating(
+            "whatever",
+            Some(
+                &tool_with_annotations("w", "d", additive)
+                    .annotations
+                    .unwrap()
+            )
+        ));
+        // annotations 在但 hint 全缺省：规范默认 destructive=true
+        assert!(classify_mutating(
+            "snapshot",
+            Some(&tool_with_annotations("s", "d", empty).annotations.unwrap())
+        ));
+        // 无 annotations 走名字启发式
+        assert!(classify_mutating("browser_click", None));
+        assert!(classify_mutating("create_task", None));
+        assert!(classify_mutating("db-delete-row", None));
+        assert!(classify_mutating("db.DELETEROW.v1", None));
+        assert!(!classify_mutating("browser_snapshot", None));
+        assert!(!classify_mutating("search_notes", None));
+        assert!(!classify_mutating("get_weather", None));
+        // 大小写是噪声不是语义
+        assert!(classify_mutating("Browser_Click", None));
+    }
+
+    /// 挂载条目必须带上变更类标记（主循环自检触发的判定源）
+    #[test]
+    fn build_mounted_tools_stamps_mutating_flag() {
+        let tools = vec![
+            tool("browser_snapshot", "只读"),
+            tool("browser_click", "点击"),
+        ];
+        let mounted = build(&[server("srv", "Playwright", tools)]);
+        let snap = mounted
+            .iter()
+            .find(|m| m.tool_name == "browser_snapshot")
+            .unwrap();
+        let click = mounted
+            .iter()
+            .find(|m| m.tool_name == "browser_click")
+            .unwrap();
+        assert!(!snap.mutating, "读类工具不得判变更");
+        assert!(click.mutating, "点击类工具按启发式判变更");
     }
 
     fn server(id: &str, name: &str, tools: Vec<Tool>) -> (String, String, Vec<Tool>) {
@@ -939,6 +1114,7 @@ mod tests {
             server_id: "s1".into(),
             server_name: "fs".into(),
             tool_name: "read".into(),
+            mutating: false,
         };
         for args in ["[1,2]", "\"x\"", "42"] {
             let (out, original) = execute_mcp_direct(&cfg, &mounted, args, Some("s-test")).await;
