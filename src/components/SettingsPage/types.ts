@@ -380,6 +380,8 @@ export type SettingsConfig = {
   archiveAfterDays: string;
   permMode: "ask" | "yolo";
   toolRules: Array<{ tool: string; action: "allow" | "ask" | "deny" }>;
+  /** UI 自动化信任应用名单（应用名一行一个；名单内应用的窗口操作免确认） */
+  uiTrustedApps: string[];
   memoryConsolidation: {
     enabled: boolean;
     interval: string;

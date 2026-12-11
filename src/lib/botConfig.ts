@@ -67,6 +67,8 @@ export interface BotConfigView {
   memoryTuning?: Record<string, number> | null;
   mcpServers?: McpServerConfig[];
   toolRules?: Array<{ tool: string; action: string }> | null;
+  /** UI 自动化信任应用名单（老后端没返 → undefined，前端按空名单兜底） */
+  uiTrustedApps?: string[];
 }
 
 export function getBotConfig(): Promise<BotConfigView> {

@@ -172,6 +172,7 @@ pub async fn bot_get_config(app: AppHandle) -> CommandResult<BotConfigView> {
         vendor_keys,
         verified_vendors: cfg.verified_vendors,
         tool_rules: cfg.tool_rules,
+        ui_trusted_apps: cfg.ui_trusted_apps,
     })
 }
 
@@ -240,6 +241,18 @@ pub(crate) fn sanitize_no_auth_vendors(list: Vec<String>) -> Vec<String> {
 /// （免鉴权判定先于 key 读取）。
 fn drop_vendor_from_no_auth(list: Vec<String>, vendor: &str) -> Vec<String> {
     list.into_iter().filter(|x| x != vendor).collect()
+}
+
+/// UI 自动化信任应用名单清洗（纯函数单测直打）：trim / 去空 / 去重（trim 后字面）。
+/// 判定侧（bot_ui::app_is_trusted_in）按 trim 后字面精确比较（大小写敏感）——
+/// 应用名来自系统枚举，窗口标题会变但 app 名稳定；填错了等同于没加（弹窗照旧），
+/// 不会误放行别的应用。
+pub(crate) fn sanitize_ui_trusted_apps(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    list.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect()
 }
 
 // bot_set_config
@@ -426,6 +439,8 @@ pub(crate) async fn bot_set_config(
     config.allowed_domains = sanitize_allowed_domains(config.allowed_domains.take());
     // 免鉴权厂商名单清洗：trim / 去空 / 去重（空 Vec 合法 = 全部厂商要求 key）
     config.no_auth_vendors = sanitize_no_auth_vendors(config.no_auth_vendors);
+    // UI 自动化信任应用名单清洗：trim / 去空 / 去重（空 Vec 合法 = 全部应用要确认）
+    config.ui_trusted_apps = sanitize_ui_trusted_apps(config.ui_trusted_apps);
     // 写了 key 的厂商同步移出免鉴权名单（互斥）：填 key 表达的就是「这厂商要鉴权」，
     // 名单残留会让新 key 永远发不出去（免鉴权判定先于 key 读取）
     if let Some(v) = key_overwritten.as_deref() {
@@ -1204,6 +1219,7 @@ mod tool_rule_sanitize_tests {
 mod no_auth_vendors_tests {
     use super::{
         anon_probe_hint, drop_vendor_from_no_auth, probe_promotes_vendor, sanitize_no_auth_vendors,
+        sanitize_ui_trusted_apps,
     };
 
     /// 名单清洗：trim / 去空 / 去重（trim 后字面）
@@ -1223,6 +1239,28 @@ mod no_auth_vendors_tests {
             Vec::<String>::new(),
             "全非法 = 空名单（合法值：全部厂商要求 key）"
         );
+    }
+
+    /// UI 信任应用名单清洗：同款 trim / 去空 / 去重（大小写保留——判定侧
+    /// 按字面精确比，这里不归一）
+    #[test]
+    fn sanitize_ui_trusted_apps_trims_dedups_and_drops_empty() {
+        let out = sanitize_ui_trusted_apps(vec![
+            " 微信 ".into(),
+            "微信".into(),   // trim 后重复 → 丢
+            "Finder".into(), // 大小写保留
+            "finder".into(), // 与 Finder 不同字面：都保留
+            "".into(),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                "微信".to_string(),
+                "Finder".to_string(),
+                "finder".to_string()
+            ]
+        );
+        assert_eq!(sanitize_ui_trusted_apps(vec![]), Vec::<String>::new());
     }
 
     /// 匿名探活提示：普通厂商给「去填 key」提示；免鉴权厂商不给（匿名即正常形态）。

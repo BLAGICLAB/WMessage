@@ -47,42 +47,6 @@ const MAX_WAIT_MS: i64 = 30_000;
 /// 轮询间隔
 const POLL_INTERVAL_MS: u64 = 300;
 
-/// 危险动作关键词：命中即弹窗确认（中文界面为主，附英文常见词）
-///
-/// 匹配按小写做（英文界面按钮首字母大写），其中两字母以内的短词按整词匹配，
-/// 见 `detail_is_dangerous`。
-const DANGEROUS_KEYWORDS: &[&str] = &[
-    "发送",
-    "发表",
-    "发布",
-    "提交",
-    "确定",
-    "确认",
-    "支付",
-    "付款",
-    "购买",
-    "下单",
-    "删除",
-    "移除",
-    "注销",
-    "退出登录",
-    "清空",
-    "覆盖",
-    "保存",
-    "send",
-    "submit",
-    "confirm",
-    "ok",
-    "delete",
-    "remove",
-    "pay",
-    "buy",
-    "order",
-];
-
-/// 只按整词匹配的短词（子串匹配会误伤 Outlook / token 这类窗口名）
-const DANGEROUS_WHOLE_WORDS: &[&str] = &["ok"];
-
 /// 敏感词侧同款整词豁免（"pin" 子串会误伤 Spinner / shipping / typing）
 const SENSITIVE_WHOLE_WORDS: &[&str] = &["pin"];
 
@@ -159,10 +123,9 @@ fn gate_window_unchanged(window_id: &str, gated: &UiWindow) -> Result<(), ToolRe
     )))
 }
 
-/// 危险动作闸：命中关键词就要用户确认
+/// 危险动作闸：需要确认的点击弹窗等用户点头
 ///
-/// needs_confirm 由调用方判定：关键词命中，或目标控件判不出危险与否
-/// （无标题的图标按钮——fail-closed，一律确认）。
+/// needs_confirm 由调用方判定：应用不在信任名单（见 `click_needs_confirm`）。
 async fn gate_dangerous(
     app: &AppHandle,
     tool: &str,
@@ -182,39 +145,56 @@ async fn gate_dangerous(
     Some(ToolResult::denied("用户拒绝了这次操作，未执行。"))
 }
 
-/// 危险动作闸的判定：detail 是否命中危险关键词
-///
-/// 英文 UI 的标准写法是首字母大写（"Send" / "Delete" / "OK"），关键词全是小写
-/// 字面量时这些按钮一个都不拦——闸等于没设。所以匹配一律按小写做。
-///
-/// 但两字母以内的短词（"ok"）不能按子串找："Outlook" / "token" 这类窗口名里
-/// 都含 "ok"，每次点击都要人确认，确认疲劳之后用户会闭眼点同意——闸又白设。
-/// 短词因此只按整词匹配（词的边界按 ASCII 字母数字与下划线判定，中文不算词
-/// 字符，「发送ok」这种照样能命中）。
-fn detail_is_dangerous(detail: &str) -> bool {
-    let lower = detail.to_lowercase();
-    DANGEROUS_KEYWORDS.iter().any(|k| {
-        if DANGEROUS_WHOLE_WORDS.contains(k) {
-            contains_word(&lower, k)
-        } else {
-            lower.contains(k)
-        }
-    })
-}
-
 /// 整词匹配：词元恰好等于该词（不做正则，避开 Unicode 词边界的坑）
 fn contains_word(hay: &str, needle: &str) -> bool {
     hay.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| w == needle)
 }
 
-/// 点击是否要用户确认
-///
-/// 命中危险关键词就要确认。目标控件没有标题时（图标按钮：纸飞机发送、垃圾桶
-/// 删除）判不出危险与否——detail 只能退化到角色名，永远命中不了关键词，
-/// 于是这类按钮一个都不拦。按 fail-closed：拿不到标题就一律确认。
-fn click_needs_confirm(node: &UiNode, detail: &str) -> bool {
-    node.title.trim().is_empty() || detail_is_dangerous(detail)
+/// 信任名单判定内核（纯函数可测）：应用名 trim 后字面精确比较（大小写敏感）——
+/// 应用名来自系统枚举（UiWindow.app），不是用户手打的自由文本；按字面比避免
+/// 「微信」误配「微信插件」这类前缀同名的别家应用。名单清洗在 save 侧
+/// （sanitize_ui_trusted_apps：trim/去空/去重）。
+fn app_is_trusted_in(trusted: &[String], app_name: &str) -> bool {
+    let target = app_name.trim();
+    !target.is_empty() && trusted.iter().any(|t| t == target)
+}
+
+/// 点击是否要用户确认：**应用级白名单是唯一免确认依据**——用户显式信任过的
+/// 应用窗口免确认，其余一律确认。此前靠危险关键词表（26 条），第三方应用里
+/// 「立即购买」「同意」「授权」「转账」这类变体全不在表内 = 白名单外应用可以
+/// 免确认点击，表是打不完的补丁。敏感控件输入闸（SENSITIVE_KEYWORDS 拒绝
+/// 输入）与本闸独立，不受信任名单影响——信任应用不等于可以填密码。
+fn click_needs_confirm(app_trusted: bool) -> bool {
+    !app_trusted
+}
+
+/// 点击确认弹窗的 detail 文案（纯函数可测）：点名窗口/应用/控件；白名单外
+/// 应用附名单入口提示——确认疲劳的出路是把放心的应用一次性加入名单，
+/// 提示文案是那条路的路标。
+fn click_confirm_detail(
+    window_title: &str,
+    app: &str,
+    node_title: &str,
+    node_role: &str,
+    trusted: bool,
+) -> String {
+    let untitled = node_title.trim().is_empty();
+    format!(
+        "在「{}」（应用 {}）里点击「{}」{}",
+        window_title,
+        app,
+        if untitled { node_role } else { node_title },
+        if trusted {
+            String::new()
+        } else {
+            format!(
+                "。{}不在信任名单，每次点击都要确认；把应用「{}」加入设置页「信任应用」名单后可免确认",
+                if untitled { "该控件没有标题，" } else { "" },
+                app
+            )
+        }
+    )
 }
 
 /// ui_type 的文本闸：注入的换行等于按回车键
@@ -559,25 +539,18 @@ pub async fn tool_ui_click(
     };
     // 控件身份：闸门审的就是这个节点，动作必须落在同一个控件上
     let identity = crate::ui::NodeIdentity::of(&node);
-    // 危险动作闸：点「发送 / 提交 / 支付 / 删除」这类按钮前要用户确认
-    // 无标题控件（图标按钮）判不出危险与否——按 fail-closed 走确认
-    let untitled = node.title.trim().is_empty();
-    let detail = format!(
-        "在「{}」（{}）里点击「{}」{}",
-        w.title,
-        w.app,
-        if untitled { &node.role } else { &node.title },
-        if untitled {
-            "（该控件没有标题，无法判断是否属于危险操作，按保守策略需要确认）"
-        } else {
-            ""
-        }
-    );
+    // 危险动作闸（应用级白名单）：信任名单内应用的窗口点击免确认，其余一律
+    // 确认——关键词表追不完变体，用户对哪个应用放心就该由哪个应用说了算
+    let trusted = {
+        let cfg = crate::bot::load_config(app);
+        app_is_trusted_in(&cfg.ui_trusted_apps, &w.app)
+    };
+    let detail = click_confirm_detail(&w.title, &w.app, &node.title, &node.role, trusted);
     if let Some(t) = gate_dangerous(
         app,
         "ui_click",
         &detail,
-        click_needs_confirm(&node, &detail),
+        click_needs_confirm(trusted),
         interactive,
         session_id,
     )
@@ -671,9 +644,14 @@ pub async fn tool_ui_type(
     if let Err(msg) = foreground_verdict(crate::ui::window_is_foreground(&window_id)) {
         return ToolResult::denied(msg);
     }
-    // 危险动作闸：往「发送 / 提交」框里打字同样要确认（点了发送就是发出去）
+    // 危险动作闸：往「发送 / 提交」框里打字同样要确认（点了发送就是发出去）。
+    // 信任名单内应用的窗口操作免确认（应用级白名单与 ui_click 同口径）。
+    let trusted = {
+        let cfg = crate::bot::load_config(app);
+        app_is_trusted_in(&cfg.ui_trusted_apps, &w.app)
+    };
     let detail = format!(
-        "在「{}」（{}）的「{}」里输入：{}",
+        "在「{}」（应用 {}）的「{}」里输入：{}",
         w.title,
         w.app,
         if node.title.is_empty() {
@@ -687,7 +665,7 @@ pub async fn tool_ui_type(
         app,
         "ui_type",
         &detail,
-        detail_is_dangerous(&detail),
+        click_needs_confirm(trusted),
         interactive,
         session_id,
     )
@@ -822,54 +800,29 @@ pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
 mod tests {
     use super::*;
 
-    /// 危险关键词闸：发送 / 提交类要拦，普通的不要拦
+    /// 点击确认判定 = 应用级白名单（唯一免确认依据）：名单内免确认、其余一律
+    /// 确认（含无标题控件——白名单外的应用整窗都不信任，无需再分标题有无）
     #[test]
-    fn dangerous_keywords_gate_only_hits_risky_actions() {
-        assert!(DANGEROUS_KEYWORDS.iter().any(|k| "发送".contains(k)));
-        assert!(DANGEROUS_KEYWORDS.iter().any(|k| "提交订单".contains(k)));
-        assert!(!DANGEROUS_KEYWORDS.iter().any(|k| "搜索".contains(k)));
-        assert!(!DANGEROUS_KEYWORDS.iter().any(|k| "查看图片".contains(k)));
+    fn click_confirm_is_decided_by_app_trust_alone() {
+        assert!(click_needs_confirm(false), "白名单外默认确认");
+        assert!(!click_needs_confirm(true), "信任应用免确认");
     }
 
-    /// 英文界面的按钮标题同样要命中危险闸
-    ///
-    /// 英文 UI 的标准写法是首字母大写（"Send" / "OK" / "Delete"），
-    /// 关键词全是小写字面量时这些按钮一个都不拦——闸等于没设。
+    /// 信任名单判定：trim 后字面精确比较（大小写敏感），空名不命中——
+    /// 应用名来自系统枚举，填错了等同于没加（弹窗照旧），不会误放行别家应用
     #[test]
-    fn english_button_titles_must_hit_the_dangerous_gate() {
+    fn app_trust_matching_is_exact_and_trimmed() {
+        let trusted = vec!["微信".to_string(), "Finder".to_string()];
+        assert!(app_is_trusted_in(&trusted, "微信"));
+        assert!(app_is_trusted_in(&trusted, " 微信 "), "首尾空白是输入噪声");
+        assert!(app_is_trusted_in(&trusted, "Finder"));
         assert!(
-            detail_is_dangerous("在「Mail」（Mail）里点击「Send」"),
-            "英文按钮标题 Send 必须触发确认闸"
+            !app_is_trusted_in(&trusted, "finder"),
+            "大小写敏感：不误放行"
         );
-        assert!(
-            detail_is_dangerous("在「GitHub」里点击「Delete」"),
-            "英文按钮标题 Delete 必须触发确认闸"
-        );
-        assert!(
-            detail_is_dangerous("在「设置」里点击「确定」"),
-            "中文按钮标题仍要触发确认闸"
-        );
-        assert!(
-            !detail_is_dangerous("在「搜索框」里输入：hello"),
-            "普通输入不该触发确认闸"
-        );
-    }
-
-    /// 短词 "ok" 只按整词匹配：Outlook 这类窗口名不该让每次点击都要人确认
-    #[test]
-    fn short_keyword_ok_must_not_trip_on_window_names() {
-        assert!(
-            !detail_is_dangerous("在「Outlook」（Microsoft Outlook）里点击「下一封」"),
-            "Outlook 不该被当成 OK 按钮"
-        );
-        assert!(
-            !detail_is_dangerous("在「Token 窗口」里点击「复制」"),
-            "token 不该被当成 OK 按钮"
-        );
-        assert!(
-            detail_is_dangerous("在「设置」里点击「OK」"),
-            "OK 按钮本身仍要触发确认闸"
-        );
+        assert!(!app_is_trusted_in(&trusted, "微信插件"), "前缀同名不误配");
+        assert!(!app_is_trusted_in(&trusted, ""));
+        assert!(!app_is_trusted_in(&[], "微信"), "空名单 = 全部要确认");
     }
 
     /// 深度上限语义：显式请求被尊重到硬顶，而不是被压回默认值
@@ -1079,50 +1032,28 @@ mod tests {
         );
     }
 
-    /// 无标题控件（图标按钮）判不出危险与否——必须走确认闸
-    ///
-    /// 纸飞机发送、垃圾桶删除这类按钮没有 title，detail 退化到角色名后永远
-    /// 命中不了危险关键词——于是这类按钮一个都不拦。按 fail-closed 走确认。
+    /// 确认弹窗 detail 必须点名应用并提示信任名单入口（白名单外每次点击都问，
+    /// 确认疲劳的出路是把放心的应用一次性加入名单——提示文案是那条路的路标）
     #[test]
-    fn untitled_click_target_must_be_confirmed() {
-        let node = UiNode {
-            id: "1:0.2".into(),
-            role: "AXButton".into(),
-            title: String::new(),
-            description: String::new(),
-            value: None,
-            identifier: None,
-            enabled: Some(true),
-            position: Some((100.0, 200.0)),
-            size: Some((30.0, 20.0)),
-            depth: 0,
-            actionable: true,
-            is_password: false,
-        };
-        let detail = "在「微信」（WeChat）里点击「AXButton」";
+    fn confirm_detail_names_app_and_whitelist_hint() {
+        let untrusted = click_confirm_detail("聊天窗", "WeChat", "发送", "AXButton", false);
         assert!(
-            !detail_is_dangerous(detail),
-            "角色名不含危险关键词——这正是漏过确认闸的原因"
+            untrusted.contains("WeChat"),
+            "detail 必须含应用名：{untrusted}"
         );
         assert!(
-            click_needs_confirm(&node, detail),
-            "没有标题的控件判不出危险与否，必须走确认闸"
+            untrusted.contains("信任应用"),
+            "必须提示名单入口：{untrusted}"
         );
-        let named = UiNode {
-            title: "表情".into(),
-            ..node
-        };
+        let trusted = click_confirm_detail("聊天窗", "WeChat", "发送", "AXButton", true);
         assert!(
-            !click_needs_confirm(&named, "在「微信」（WeChat）里点击「表情」"),
-            "有标题且不危险的控件不该多问一次"
+            !trusted.contains("信任名单"),
+            "信任应用的文案不带名单提示：{trusted}"
         );
-        let dangerous = UiNode {
-            title: "发送".into(),
-            ..named
-        };
+        let untitled = click_confirm_detail("窗", "AppX", "", "AXButton", false);
         assert!(
-            click_needs_confirm(&dangerous, "在「微信」（WeChat）里点击「发送」"),
-            "有标题但命中危险关键词的控件照样要确认"
+            untitled.contains("AXButton") && untitled.contains("该控件没有标题"),
+            "无标题控件退化到角色名并说明保守策略：{untitled}"
         );
     }
 

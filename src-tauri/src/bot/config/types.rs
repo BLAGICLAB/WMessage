@@ -247,6 +247,12 @@ pub struct BotConfig {
     ///（bot_set_config 落盘前对比盘上值剔除，见 prune_verified_vendors）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_vendors: Vec<String>,
+    /// UI 自动化的信任应用名单（应用名，与 UiWindow.app 同形态）：名单内应用的
+    /// 窗口点击免确认，其余应用默认确认（此前靠危险关键词表，变体按钮
+    /// 「立即购买」「同意」「转账」不在表内等于白名单外免确认）。
+    /// 空名单 = 所有应用都要确认。落盘前 trim/去空/去重（save 侧清洗）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_trusted_apps: Vec<String>,
     /// 配置 schema 版本（迁移钩子）：缺失就补默认 + 写回（migrate_bot_config_schema）。
     /// 字段级 default 让老配置（无此字段）反序列化即拿到当前版本，「文件里没有这个
     /// key」的判定走 raw JSON（见 migrate_config_value），不靠反序列化结果。
@@ -352,6 +358,7 @@ impl Default for BotConfig {
             disabled_vendors: Vec::new(), // 未配置 = 无厂商被禁用
             no_auth_vendors: Vec::new(), // 未配置 = 无免鉴权厂商（全部要求 key）
             verified_vendors: Vec::new(), // 未配置 = 无厂商通过连接测试
+            ui_trusted_apps: Vec::new(), // 未配置 = 无信任应用（所有 UI 点击都要确认）
             schema_version: BOT_CONFIG_SCHEMA_VERSION, // 新建配置即当前版本
             tool_rules: None,
         }
@@ -520,6 +527,9 @@ pub struct BotConfigView {
     /// per-tool 权限规则表原样透传（设置页授权卡编辑）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_rules: Option<Vec<ToolRule>>,
+    /// UI 自动化信任应用名单原样透传（设置页 bot 分区编辑；空 = 全部应用要确认）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_trusted_apps: Vec<String>,
 }
 
 // 字段上限 + check_len

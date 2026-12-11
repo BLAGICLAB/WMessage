@@ -47,6 +47,8 @@ export function useSettingsActions(params: SettingsActionsParams) {
     disabledVendors: [] as string[],
     // 免鉴权厂商名单（本地模型服务）：请求不带鉴权头、探活匿名 2xx 即转正
     noAuthVendors: [] as string[],
+    // UI 自动化信任应用名单：名单内应用的窗口操作免确认（默认空 = 全部要确认）
+    uiTrustedApps: [] as string[],
     // 连接测试通过的厂商名列表（可用性依据：左栏绿点 + 聊天下拉过滤；
     // key/URL/格式变更由后端置失效）
     verifiedVendors: [] as string[],
@@ -267,6 +269,8 @@ export function useSettingsActions(params: SettingsActionsParams) {
         disabledVendors: c.disabledVendors ?? [],
         // 免鉴权厂商名单（老后端没返 → 空）
         noAuthVendors: c.noAuthVendors ?? [],
+        // UI 自动化信任应用名单（老后端没返 → 空）
+        uiTrustedApps: c.uiTrustedApps ?? [],
         // 连接测试通过的厂商名单（老后端没返 → 空）
         verifiedVendors: c.verifiedVendors ?? [],
         // 界面字体大小：small/standard/large 三档

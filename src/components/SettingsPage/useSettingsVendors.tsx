@@ -303,6 +303,8 @@ export function useSettingsVendors(params: SettingsVendorsParams) {
           apiProvider: c.apiProvider,
           // 规则表透传（空 tool 名/非法 action 由后端 sanitize 清洗）
           toolRules: c.toolRules.length > 0 ? c.toolRules : null,
+          // UI 自动化信任应用名单透传（空数组 = 全部应用要确认；后端 sanitize 清洗）
+          uiTrustedApps: c.uiTrustedApps,
           // 定时记忆整理：原样透传（后端 serde default 兜底缺字段）
           memoryConsolidation: c.memoryConsolidation,
           //  记忆可控开关：原样透传
