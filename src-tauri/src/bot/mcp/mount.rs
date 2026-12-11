@@ -379,6 +379,137 @@ pub(crate) fn is_mutating_mounted(func_name: &str) -> bool {
     find_mounted(func_name).map(|r| r.mutating).unwrap_or(false)
 }
 
+// ── 能力层收编：首调确认 + 目的地闸（调远端之前的两道闸）──────────────────
+
+/// 过目的地闸的 MCP 工具类（名字分段包含匹配，与 classify_mutating 同套路）：
+/// 导航/下载/抓取类工具会把「模型塞进参数的 URL」交给外部执行——那是数据
+/// 外传的通道，与 http_request/fetch_url 同一风险面（此前 MCP 是暗道：
+/// `check_destination` 唯一调用点在 bot_web/http.rs，Playwright 的
+/// browser_navigate 可任意出网）。其余 MCP 工具的 URL 参数不过闸——
+/// 不是出口语义。
+const MCP_NAV_NAME_HINTS: &[&str] = &["navigate", "goto", "download", "fetch", "browse", "url"];
+
+pub(crate) fn is_nav_class_tool(tool_name: &str) -> bool {
+    tool_name.split(['_', '-', '.']).any(|s| {
+        MCP_NAV_NAME_HINTS
+            .iter()
+            .any(|h| s.to_ascii_lowercase().contains(h))
+    })
+}
+
+/// 从入参 JSON 里收集 http(s) URL 字符串（递归数组/对象；其他标量不参与）
+fn collect_arg_urls(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => {
+            if s.starts_with("http://") || s.starts_with("https://") {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_arg_urls(x, out)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| collect_arg_urls(x, out)),
+        _ => {}
+    }
+}
+
+/// 会话级首调批准缓存：(session_id, server_id)。批准记会话——对一台外部
+/// 服务器的信任是一次会话内的决定，新会话重新问。无配置世代：服务器删除后
+/// 条目无害（工具不可达），同 id 重装沿用当次批准可接受（用户已对这台服务器
+/// 说过「允许」）。
+static SERVER_CONFIRM_GRANTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+> = std::sync::OnceLock::new();
+
+fn confirm_grants() -> &'static std::sync::Mutex<std::collections::HashSet<(String, String)>> {
+    SERVER_CONFIRM_GRANTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn server_granted(sid: &str, server_id: &str) -> bool {
+    confirm_grants()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(sid.to_string(), server_id.to_string()))
+}
+
+fn grant_server(sid: &str, server_id: &str) {
+    confirm_grants()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((sid.to_string(), server_id.to_string()));
+}
+
+/// 服务器首调确认（全部 MCP 工具，调远端之前）：新服务器第一次被调用弹一次
+/// 确认，批准记会话。无人值守（interactive=false：程序页运行 / eval）不弹窗
+/// 直接拒；yolo 档是用户显式全放行，整层跳过（与目的地闸同口径）。
+/// 返回 Some = 已拒（调用方直接返回）；None = 放行。
+async fn confirm_server_once(
+    app: &tauri::AppHandle,
+    mounted: &McpToolRef,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> Option<crate::bot::registry::ToolResult> {
+    let sid = session_id.unwrap_or("");
+    if server_granted(sid, &mounted.server_id) {
+        return None;
+    }
+    if !interactive {
+        return Some(crate::bot::registry::ToolResult::denied(format!(
+            "外部 MCP 服务器「{}」未被批准过，无人值守场景不弹确认窗、本次调用拒绝；请改用内置工具或让会话内用户先批准",
+            mounted.server_name
+        )));
+    }
+    if crate::bot::perm_mode(app) == crate::bot::PermMode::Yolo {
+        grant_server(sid, &mounted.server_id);
+        return None;
+    }
+    let detail = format!(
+        "外部 MCP 服务器「{}」将被首次调用（工具 {}）。批准仅本会话内有效；长期信任请在设置页管理该服务器。",
+        mounted.server_name, mounted.func_name
+    );
+    if !crate::bot_slash::ask_user_confirm(app, "mcp", &detail, interactive, session_id).await {
+        return Some(crate::bot::registry::ToolResult::denied(format!(
+            "用户未批准首次调用外部 MCP 服务器「{}」；如需继续请用户确认，或改用内置工具",
+            mounted.server_name
+        )));
+    }
+    grant_server(sid, &mounted.server_id);
+    None
+}
+
+/// 目的地闸（导航/下载类 MCP 工具，调远端之前）：扫入参里的 URL 型字符串，
+/// 逐个过 `check_destination`（白名单 / 会话授权 / 按次确认与 http_request
+/// 完全同一套，含 yolo 与无人值守分支）。只闸**入参**——服务器内部重定向
+/// 宿主不可见，那是 2-10 专项的边界。返回 Some = 已拒。
+async fn destination_gate_for_mcp(
+    app: &tauri::AppHandle,
+    name: &str,
+    mounted: &McpToolRef,
+    args_value: &serde_json::Value,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> Option<crate::bot::registry::ToolResult> {
+    if !is_nav_class_tool(&mounted.tool_name) {
+        return None;
+    }
+    let mut urls = Vec::new();
+    collect_arg_urls(args_value, &mut urls);
+    for url in urls {
+        let Some(host) = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+        else {
+            continue; // 非 http(s) 或无 host 的串不参与（闸是出口语义）
+        };
+        if let crate::bot_web::DestOutcome::Denied { reason, .. } =
+            crate::bot_web::check_destination(app, name, &host, interactive, session_id).await
+        {
+            return Some(crate::bot::registry::ToolResult::denied(format!(
+                "MCP 工具 {name} 的入参 URL（{url}）被目的地闸拒绝：{reason}"
+            )));
+        }
+    }
+    None
+}
+
 // 阶段 4：dispatch 路由桥
 
 /// MCP 工具面的配置严格读取（路径注入，纯 IO 可单测）。
@@ -415,6 +546,7 @@ pub(crate) async fn execute_mcp_tool(
     name: &str,
     args: &str,
     session_id: Option<&str>,
+    interactive: bool,
 ) -> crate::bot::registry::ToolResult {
     // elicitation 桥接（D-7）：进程级 app 注册（幂等）——spawn_service 构造
     // ElicitBridge 时取用；早期发现阶段未注册时 elicitation 自动 Decline
@@ -445,6 +577,27 @@ pub(crate) async fn execute_mcp_tool(
     let server = servers.into_iter().find(|s| s.id == mounted.server_id);
     match server {
         Some(cfg) if cfg.enabled => {
+            // 能力层收编：两道闸都在调远端之前，先到先拒。
+            // 1) 服务器首调确认（全部 MCP 工具，批准记会话）
+            if let Some(denied) = confirm_server_once(app, &mounted, interactive, session_id).await
+            {
+                return denied;
+            }
+            // 2) 导航/下载类工具的 URL 型入参过目的地闸（与 http_request 同一套）
+            let args_for_gate: serde_json::Value =
+                serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+            if let Some(denied) = destination_gate_for_mcp(
+                app,
+                name,
+                &mounted,
+                &args_for_gate,
+                interactive,
+                session_id,
+            )
+            .await
+            {
+                return denied;
+            }
             let (out, original_bytes) = execute_mcp_direct(&cfg, &mounted, args, session_id).await;
             if original_bytes > MAX_RESULT_BYTES {
                 audit_mcp_over_budget(app, name, &mounted.server_name, original_bytes);
@@ -765,6 +918,49 @@ mod tests {
             .unwrap();
         assert!(!snap.mutating, "读类工具不得判变更");
         assert!(click.mutating, "点击类工具按启发式判变更");
+    }
+
+    /// 导航/下载类工具判定（目的地闸的触发面）：名字分段包含匹配。
+    /// browser_* 全族命中（含 browse 片段）——闸的真正起效靠 URL 参数存在，
+    /// snapshot/tabs 这类无 URL 参数的工具天然空过，判进闸类无害。
+    #[test]
+    fn nav_class_tool_matching() {
+        assert!(is_nav_class_tool("browser_navigate"));
+        assert!(is_nav_class_tool("browser_tabs"));
+        assert!(is_nav_class_tool("goto_page"));
+        assert!(is_nav_class_tool("download_file"));
+        assert!(is_nav_class_tool("fetch_page"));
+        assert!(is_nav_class_tool("open_url"));
+        assert!(is_nav_class_tool("read-url"));
+        assert!(!is_nav_class_tool("list_files"));
+        assert!(!is_nav_class_tool("get_weather"));
+    }
+
+    /// 入参 JSON 里的 URL 收集：递归数组/对象、只收 http(s)；顺序随 Map
+    /// 遍历序（非插入序）语义无关——按集合比
+    #[test]
+    fn collect_arg_urls_walks_nested_values() {
+        let v = serde_json::json!({
+            "url": "https://a.com/x",
+            "nested": { "links": ["https://b.com", "ftp://c.com", "not a url"] },
+            "n": 3,
+        });
+        let mut out = Vec::new();
+        collect_arg_urls(&v, &mut out);
+        out.sort();
+        assert_eq!(
+            out,
+            vec!["https://a.com/x".to_string(), "https://b.com".to_string()]
+        );
+    }
+
+    /// 会话级首调批准缓存：grant 后命中、跨 server_id 不串
+    #[test]
+    fn server_confirm_grants_are_session_scoped() {
+        grant_server("sess-1", "srv-a");
+        assert!(server_granted("sess-1", "srv-a"));
+        assert!(!server_granted("sess-2", "srv-a"), "别的会话不继承");
+        assert!(!server_granted("sess-1", "srv-b"), "别的服务器不继承");
     }
 
     fn server(id: &str, name: &str, tools: Vec<Tool>) -> (String, String, Vec<Tool>) {

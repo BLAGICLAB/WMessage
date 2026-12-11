@@ -18,6 +18,9 @@ mod html;
 mod http;
 mod search;
 
+// 目的地闸的跨模块消费面（MCP 工具层的导航/下载类入参过同一道闸）
+pub use destination::{check_destination, DestOutcome};
+
 const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 // 传输闸：防恶意超大响应打爆内存（Content-Length 可撒谎，必须流式封顶）。

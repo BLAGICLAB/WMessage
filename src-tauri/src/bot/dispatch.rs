@@ -805,11 +805,12 @@ async fn execute_tool_impl(
         // 反查挂载表命中则调远端；编造的 mcp_* 名在路由内仍回「未知工具」。
         // 审计（tool.call/tool.return）已在函数出入口统一发出，无需重复。
         // session_id 穿给 elicitation 桥接（D-7）：bot-ask 事件按会话归属盖章。
+        // interactive 穿给能力层两道闸（首调确认 / 目的地闸）：无人值守 fail-closed。
         None => {
             run_tool_panic_isolated(
                 app,
                 name,
-                crate::bot::mcp::mount::execute_mcp_tool(app, name, args, session_id),
+                crate::bot::mcp::mount::execute_mcp_tool(app, name, args, session_id, interactive),
             )
             .await
         }
