@@ -433,6 +433,32 @@ pub(crate) fn permission_gap_notice(missing: &str) -> String {
     )
 }
 
+/// 首启检查卡探针（设置页引导卡用）：辅助功能 / 屏幕录制 / 模型目录三项的
+/// 后端状态。通知授权由前端插件自查、API Key 在 bot_get_config 的
+/// hasApiKey——都不在此。非 macOS：两项权限恒 true（无对应授权体系）。
+#[tauri::command]
+pub fn onboarding_probe() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: CGPreflightScreenCaptureAccess 是无参数纯查询 C 函数，只读授权状态；
+        // accessibility 经 ui::accessibility_trusted 的安全封装，unsafe 在那一层
+        let screen_recording = unsafe { CGPreflightScreenCaptureAccess() };
+        serde_json::json!({
+            "accessibility": crate::ui::accessibility_trusted(),
+            "screenRecording": screen_recording,
+            "modelDir": crate::memory::embed::model_dir_available(),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        serde_json::json!({
+            "accessibility": true,
+            "screenRecording": true,
+            "modelDir": crate::memory::embed::model_dir_available(),
+        })
+    }
+}
+
 /// 截取主显示器画面 → AI_Gen_Files/wm-screen-<时间戳>.png，返回路径。
 /// 模型拿到路径后可接着 ocr_image 读屏上文字（读屏上内容不需要视觉模型）。
 pub async fn tool_screenshot(app: &AppHandle, _args: &str) -> ToolResult {

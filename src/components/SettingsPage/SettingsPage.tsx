@@ -25,6 +25,7 @@ import GraphSettingsPanel from "./GraphSettingsPanel";
 import { UsageStatsCard } from "./UsageStatsCard";
 import { OperationHistoryTab } from "./OperationHistoryTab";
 import { GeneralSection } from "./GeneralSection";
+import { OnboardingCard } from "./OnboardingCard";
 import { DataSection } from "./DataSection";
 import { BotCoreSection } from "./BotCoreSection";
 import { MemorySection } from "./MemorySection";
@@ -328,6 +329,8 @@ export function SettingsPage({
                 toggleAutostart={toggleAutostart}
                 autostartBusy={autostartBusy}
               />
+              {/* 首启检查卡：权限/模型/API Key 五项状态，「知道了」后不再出现 */}
+              <OnboardingCard hasApiKey={config.hasApiKey} />
             </section>
           )}
           {mountedSections.has("data") && (

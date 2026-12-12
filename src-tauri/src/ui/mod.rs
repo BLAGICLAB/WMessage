@@ -29,6 +29,16 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+/// 本进程是否已获辅助功能权限（首启检查卡用；非 macOS 恒 true——无对应授权体系）
+#[cfg(target_os = "macos")]
+pub fn accessibility_trusted() -> bool {
+    macos::accessibility_trusted()
+}
+#[cfg(not(target_os = "macos"))]
+pub fn accessibility_trusted() -> bool {
+    true
+}
+
 /// 可接管的窗口
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

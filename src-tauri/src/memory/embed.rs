@@ -82,6 +82,11 @@ fn resolve_model_dir() -> Option<std::path::PathBuf> {
     pick_model_dir(env_dir.as_deref(), exe_dir, dev_dir)
 }
 
+/// 模型目录是否就位（首启检查卡的「模型目录」项用；只查存在性，不加载引擎）
+pub fn model_dir_available() -> bool {
+    resolve_model_dir().is_some()
+}
+
 fn load_engine() -> Result<Engine, String> {
     let dir = resolve_model_dir()
         .ok_or_else(|| format!("模型目录缺失（已检查 {MODEL_DIR_ENV} / exe 同目录 / 仓库根）"))?;
