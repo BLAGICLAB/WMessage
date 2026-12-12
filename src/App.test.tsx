@@ -144,6 +144,8 @@ describe("App", () => {
       if (cmd === "bot_sessions_load")
         return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_get_config")
         return { baseUrl: "", model: "", hasApiKey: false };
       return defaultInvokeImpl(cmd);
@@ -188,6 +190,8 @@ describe("App", () => {
       if (cmd === "bot_sessions_load")
         return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_get_config")
         return { baseUrl: "", model: "", hasApiKey: false };
       // 挂起不返回 → 这一轮一直在途，便于观察切设置期间的增量

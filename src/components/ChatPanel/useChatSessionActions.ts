@@ -14,6 +14,9 @@ import type { ChatDraft } from "./chatDrafts";
 import * as streamState from "./streamState";
 import * as planStore from "./planStore";
 import * as askStore from "./askStore";
+import * as pager from "./historyPager";
+
+const PAGE_SIZE = pager.PAGE_SIZE;
 import type { ConfirmOptions } from "../../lib/useConfirm";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
@@ -82,8 +85,9 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       // 停止反馈是上一段会话的事：切走就收起来
       setStopNotice(null);
       try {
-        const rows = await invoke<
-          {
+        // 首屏只取最近 PAGE_SIZE 条（长会话性能面）；「加载更早」按游标翻页
+        const page = await invoke<{
+          rows: {
             msgId?: string | null;
             role: string;
             content: string;
@@ -92,19 +96,31 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
             toolsJson?: string | null;
             fileChangesJson?: string | null;
             traceId?: number | null;
-          }[]
-        >("bot_history_load", { sessionId: sid });
+          }[];
+          hasMore: boolean;
+          oldestOrd: number | null;
+        }>("bot_history_load_page", {
+          sessionId: sid,
+          limit: PAGE_SIZE,
+          beforeOrd: null,
+        });
         // 等待期间用户已切到别的会话：丢弃过期响应（后到的慢响应不得盖掉新会话的加载结果）
         if (sessionIdRef.current !== sid) return;
-        let msgs = rowsToMsgs(rows, sid);
+        let msgs = rowsToMsgs(page.rows, sid);
         // 切回正在回复的会话：接回在途回合（用户消息 + 已流出的正文）——
         // 库里只有上一轮收尾时的内容，不接回来用户会以为消息被吞了
         msgs = mergeInflight(msgs, sid);
         setMessages(msgs);
+        pager.setPagerState({
+          sid,
+          oldestOrd: page.oldestOrd,
+          hasMore: page.hasMore,
+          loading: false,
+        });
         // 历史到位后再回灌：后端还跑着的那一轮，按序补齐（顺序反了会被历史盖掉）
         void resumeInflight(sid);
       } catch (e) {
-        handleCommandError(e, "bot_history_load", { silent: true });
+        handleCommandError(e, "bot_history_load_page", { silent: true });
       }
     },
     [sessionId, mergeInflight, resumeInflight],

@@ -7,7 +7,7 @@
 // 公开 import 路径保持稳定：外部仍 `import { ChatPanel } from "./components/ChatPanel"`，
 // Vite 解析到 `./ChatPanel/index.tsx` → 透传 `./ChatPanel`。
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, emit } from "@tauri-apps/api/event";
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, ListTodo } from "lucide-react";
@@ -21,6 +21,7 @@ import { execTaskDedup, finishedExecTasks, SUBAGENT_STATUS } from "./constants";
 import { useAutoGrow } from "./useChatUi";
 import { useDismissable } from "../../lib/useDismissable";
 import * as streamState from "./streamState";
+import * as historyPager from "./historyPager";
 import { SessionRail } from "./SessionRail";
 import { ContextRail } from "./ContextRail";
 import { MessageList } from "./MessageList";
@@ -390,6 +391,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     loadFinalText,
     resumeInflight,
     rowsToMsgs,
+    loadOlder,
   } = useChatHistory({
     enabled,
     mergeInflight,
@@ -399,6 +401,11 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setSessions,
     streamHandlersRef,
   });
+  // 分页状态订阅（useSyncExternalStore：模块级 store 与组件渲染的既有接法）
+  const pagerState = useSyncExternalStore(
+    historyPager.subscribePager,
+    historyPager.getPagerState,
+  );
   useDismissable(modelMenuOpen, () => setModelMenuOpen(false), [
     modelBtnRef,
     modelDropdownRef,
@@ -511,6 +518,8 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
       // 围观期间用户已切走：丢弃过期历史，防旧会话消息刷进当前视图
       if (sessionIdRef.current !== sid) return;
       setMessages(mergeInflight(rowsToMsgs(rows, sid), sid));
+      // 全量视图没有游标：「加载更早」隐藏（执行会话本身短命，不欠翻页）
+      historyPager.setPagerState({ sid, oldestOrd: null, hasMore: false, loading: false });
       // 历史到位后再回灌（顺序反了会被历史盖掉）
       void resumeInflight(sid);
     } catch (e) {
@@ -552,8 +561,16 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
             if (load) {
               load
                 .then((rows) => {
-                  if (sessionIdRef.current === sid)
+                  if (sessionIdRef.current === sid) {
                     setMessages(rowsToMsgs(rows, sid ?? undefined));
+                    // 全量视图没有游标：「加载更早」隐藏（同 openExecSession 口径）
+                    historyPager.setPagerState({
+                      sid,
+                      oldestOrd: null,
+                      hasMore: false,
+                      loading: false,
+                    });
+                  }
                 })
                 .catch(() => {});
               // 独立订阅清守卫：先 catch 再 finally，避免 finally 链 unhandled rejection
@@ -921,6 +938,19 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
         contextK={models.find((m) => m.id === activeModelId)?.contextK}
       />
 
+      {/* 加载更早：分页游标还有更早消息时才出现（长会话首屏只取最近 200 条） */}
+      {pagerState.sid === sessionId && pagerState.hasMore && (
+        <div className="flex justify-center pb-1">
+          <button
+            type="button"
+            className="btn-sm-action nm-outset text-[11px]"
+            disabled={pagerState.loading}
+            onClick={() => void loadOlder()}
+          >
+            {pagerState.loading ? "加载中…" : "加载更早的消息"}
+          </button>
+        </div>
+      )}
       <MessageList
         scrollRef={scrollRef}
         messages={messages}

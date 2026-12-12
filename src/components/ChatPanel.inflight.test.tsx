@@ -120,6 +120,8 @@ describe("在途回合（切走再切回不丢消息）", () => {
         if (cmd === "bot_sessions_load") return sessions;
         if (cmd === "bot_history_load")
           return db.get(String(args?.sessionId)) ?? [];
+        if (cmd === "bot_history_load_page")
+          return { rows: [], hasMore: false, oldestOrd: null };
         if (cmd === "bot_history_save") {
           db.set(
             String(args?.sessionId),
@@ -568,6 +570,8 @@ describe("终态清场权与赛跑防线", () => {
           return [{ id: "s1", title: "会话一" }];
         if (cmd === "bot_history_load")
           return db.get(String(args?.sessionId)) ?? [];
+        if (cmd === "bot_history_load_page")
+          return { rows: [], hasMore: false, oldestOrd: null };
         if (cmd === "bot_history_save") {
           db.set(
             String(args?.sessionId),
@@ -661,8 +665,9 @@ describe("终态清场权与赛跑防线", () => {
       "死轮不得复活（会卡 busy 到看门狗兜底）",
     ).toBe(false);
     expect(streamState.metaOf("s1")).toBeUndefined();
+    // 首屏走分页命令、收尾刷库走全量——两个历史命令合计计次
     const loads = mocks.invokeMock.mock.calls.filter(
-      (c) => c[0] === "bot_history_load",
+      (c) => c[0] === "bot_history_load" || c[0] === "bot_history_load_page",
     ).length;
     expect(loads, "过期快照按收尾收口（loadFinalText 刷库）").toBeGreaterThan(
       1,

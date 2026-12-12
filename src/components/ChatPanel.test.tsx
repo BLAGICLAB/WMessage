@@ -45,6 +45,8 @@ const defaultInvoke = async (cmd: string) => {
       return { id: "s-new", title: "新对话" };
     case "bot_history_load":
       return [];
+    case "bot_history_load_page":
+      return { rows: [], hasMore: false, oldestOrd: null };
     case "bot_history_save":
     case "bot_history_clear":
     case "bot_session_delete":
@@ -196,6 +198,8 @@ describe("ChatPanel", () => {
       // 有一条助手消息当宿主，否则条带无处可挂
       if (cmd === "bot_history_load")
         return [{ role: "assistant", content: "已派发", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "assistant", content: "已派发", refsJson: null }], hasMore: false, oldestOrd: 0 };
       if (cmd === "list_subagents")
         return [
           { id: "sa_1", status: "running", objective: "整理周报" },
@@ -241,6 +245,8 @@ describe("ChatPanel", () => {
         return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load")
         return [{ role: "assistant", content: "已派发", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "assistant", content: "已派发", refsJson: null }], hasMore: false, oldestOrd: 0 };
       if (cmd === "list_subagents")
         return [
           { id: "sa_1", status: "succeeded", objective: "已完成的子 agent" },
@@ -273,6 +279,8 @@ describe("ChatPanel", () => {
         return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load")
         return [{ role: "assistant", content: "已派发", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "assistant", content: "已派发", refsJson: null }], hasMore: false, oldestOrd: 0 };
       if (cmd === "list_subagents")
         return [
           {
@@ -339,6 +347,8 @@ describe("ChatPanel", () => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load")
         return [{ role: "assistant", content: "已派发", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "assistant", content: "已派发", refsJson: null }], hasMore: false, oldestOrd: 0 };
       if (cmd === "list_subagents")
         return finished
           ? [{ id: "sa_1", status: "succeeded", objective: "整理周报" }]
@@ -385,6 +395,7 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page") return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "list_subagents")
         return spawned
           ? [{ id: "sa_2", status: "queued", objective: "整理周报" }]
@@ -418,6 +429,8 @@ describe("ChatPanel", () => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load")
         return [{ role: "assistant", content: "已派发", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "assistant", content: "已派发", refsJson: null }], hasMore: false, oldestOrd: 0 };
       if (cmd === "list_subagents")
         return [{ id: "sa_9", status: "running", objective: "整理周报" }];
       return defaultInvoke(cmd);
@@ -492,6 +505,22 @@ describe("ChatPanel", () => {
             ]),
           },
         ];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+          { role: "user", content: "整理周报", refsJson: null },
+          {
+            role: "assistant",
+            content: "已派发",
+            refsJson: null,
+            toolsJson: JSON.stringify([
+              { id: "t1", name: "spawn_subagent", done: true },
+            ]),
+          },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
       if (cmd === "list_subagents")
         return [{ id: "sa_1", status: "running", objective: "整理周报" }];
       return defaultInvoke(cmd);
@@ -667,8 +696,10 @@ describe("ChatPanel", () => {
     // 一步直点即切换
     await user.click(railSession("另一个"));
     await waitFor(() => {
-      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load_page", {
         sessionId: "s2",
+        limit: 200,
+        beforeOrd: null,
       });
     });
     await waitFor(() => {
@@ -689,6 +720,15 @@ describe("ChatPanel", () => {
           { msgId: "m1", role: "user", content: "原始问题", refsJson: null },
           { msgId: "m2", role: "assistant", content: "原始回答", refsJson: null },
         ];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+          { msgId: "m1", role: "user", content: "原始问题", refsJson: null },
+          { msgId: "m2", role: "assistant", content: "原始回答", refsJson: null },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
       return defaultInvoke(cmd);
     });
     mocks.listenMock.mockImplementation(async (event: string, cb: unknown) => {
@@ -752,6 +792,15 @@ describe("ChatPanel", () => {
           { msgId: "m1", role: "user", content: "保留行", refsJson: null },
           { msgId: "m2", role: "assistant", content: "待删行", refsJson: null },
         ];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+          { msgId: "m1", role: "user", content: "保留行", refsJson: null },
+          { msgId: "m2", role: "assistant", content: "待删行", refsJson: null },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
       return defaultInvoke(cmd);
     });
     mocks.listenMock.mockImplementation(async (event: string, cb: unknown) => {
@@ -795,6 +844,7 @@ describe("ChatPanel", () => {
       if (cmd === "bot_sessions_load")
         return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page") return { rows: [], hasMore: false, oldestOrd: null };
       // 回合挂起不返回：占位气泡保持流式中
       if (cmd === "bot_chat") return new Promise(() => {});
       return defaultInvoke(cmd);

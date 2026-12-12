@@ -13,6 +13,8 @@ export const chatDefaultInvoke = async (cmd: string) => {
       return { id: "s-new", title: "新对话" };
     case "bot_history_load":
       return [];
+    case "bot_history_load_page":
+      return { rows: [], hasMore: false, oldestOrd: null };
     case "bot_history_save":
     case "bot_history_clear":
     case "bot_session_delete":

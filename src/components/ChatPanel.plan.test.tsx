@@ -36,6 +36,8 @@ const defaultInvoke = async (cmd: string) => {
       return [{ id: "s1", title: "默认会话" }];
     case "bot_history_load":
       return [];
+    case "bot_history_load_page":
+      return { rows: [], hasMore: false, oldestOrd: null };
     case "bot_plan_state":
       return null;
     case "bot_session_file_changes":

@@ -96,6 +96,14 @@ describe("回灌轮次的终稿兜底", () => {
         if (cmd === "bot_history_load") {
           return finalWritten ? [USER_ROW, FINAL_ROW] : [USER_ROW];
         }
+        if (cmd === "bot_history_load_page") {
+          const rows = finalWritten ? [USER_ROW, FINAL_ROW] : [USER_ROW];
+          return {
+            rows,
+            hasMore: false,
+            oldestOrd: rows.length,
+          };
+        }
         void args;
         return chatDefaultInvoke(cmd);
       },
@@ -127,6 +135,15 @@ describe("回灌轮次的终稿兜底", () => {
         if (cmd === "bot_history_load") {
           if (!finalWritten && Date.now() - t0 > 4000) finalWritten = true;
           return finalWritten ? [USER_ROW, FINAL_ROW] : [USER_ROW];
+        }
+        if (cmd === "bot_history_load_page") {
+          if (!finalWritten && Date.now() - t0 > 4000) finalWritten = true;
+          const rows = finalWritten ? [USER_ROW, FINAL_ROW] : [USER_ROW];
+          return {
+            rows,
+            hasMore: false,
+            oldestOrd: rows.length,
+          };
         }
         void args;
         return chatDefaultInvoke(cmd);

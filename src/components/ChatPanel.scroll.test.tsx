@@ -133,6 +133,8 @@ describe("聊天窗滚动（流式期）", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {}); // 挂起不返回
       return null;
     });
@@ -215,6 +217,8 @@ describe("聊天窗滚动（流式期）", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return { text: "机器人回复", taskRefs: [] };
       return null;
     });
@@ -285,6 +289,8 @@ describe("聊天窗滚动（流式期）", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat")
         return new Promise((_, reject) =>
           setTimeout(() => reject(new Error("boom")), 60),

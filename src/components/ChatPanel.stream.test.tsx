@@ -105,6 +105,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       return null;
     });
@@ -152,6 +154,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat")
         return new Promise((resolve) => {
           settleChat = resolve as typeof settleChat;
@@ -207,6 +211,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return { text: "机器人回复", taskRefs: [] };
       return null;
     });
@@ -272,6 +278,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {}); // 挂起不返回，气泡保持 streaming
       return null;
     });
@@ -316,6 +324,19 @@ describe("ChatPanel", () => {
           },
         ];
       }
+      if (cmd === "bot_history_load_page") {
+        return { rows: [
+          {
+            role: "assistant",
+            content: "思考后的答案",
+            refsJson: null,
+            thinking: "我在想……",
+            toolsJson: JSON.stringify([
+              { id: "t1", name: "search", args: "{}", done: true },
+            ]),
+          },
+        ], hasMore: false, oldestOrd: 0 };
+      }
       return null;
     });
     render(<ChatPanel {...defaultProps} />);
@@ -338,6 +359,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat")
         throw {
           code: "LLM_API_ERROR",
@@ -362,6 +385,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_history_save") return null;
       if (cmd === "bot_chat")
         throw {
@@ -391,6 +416,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_history_save") return null;
       if (cmd === "bot_chat")
         throw {
@@ -443,6 +470,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_execute_task")
         throw {
           code: "TASK_INVALID_STATE",
@@ -543,6 +572,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       return null;
     });
@@ -593,6 +624,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       return null;
     });

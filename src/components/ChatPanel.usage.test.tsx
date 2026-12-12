@@ -190,6 +190,21 @@ describe("ChatPanel", () => {
             toolsJson: null,
           },
         ];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+          {
+            role: "assistant",
+            content: "调研稿已写入 `/Users/x/调研.md`",
+            refsJson: null,
+            thinking: null,
+            toolsJson: null,
+          },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
+
       if (cmd === "bot_preview_text")
         return {
           kind: "text",
@@ -429,6 +444,9 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_history_load")
         return [{ role: "user", content: "查一下上海博士后政策", refsJson: null }];
+        if (cmd === "bot_history_load_page")
+          return { rows: [{ role: "user", content: "查一下上海博士后政策", refsJson: null }], hasMore: false, oldestOrd: 0 };
+
       return chatDefaultInvoke(cmd);
     });
     try {
@@ -612,6 +630,35 @@ describe("ChatPanel", () => {
             toolsJson: null,
           },
         ];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+          {
+            role: "user",
+            content: "损坏引用的问题",
+            refsJson: "{oops-not-json",
+            thinking: null,
+            toolsJson: null,
+          },
+          {
+            role: "assistant",
+            content: "引用也损坏的回答",
+            refsJson: "[{truncated",
+            thinking: null,
+            toolsJson: null,
+          },
+          {
+            role: "assistant",
+            content: "正常回答",
+            refsJson: '[{"id":"t1","title":"引用任务"}]',
+            thinking: null,
+            toolsJson: null,
+          },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
+
       return chatDefaultInvoke(cmd);
     });
     try {
@@ -748,17 +795,22 @@ describe("ChatPanel", () => {
             chatCalls.push(args);
             return chatCalls.length === 1 ? gate1 : gate2;
           case "bot_history_load":
+          case "bot_history_load_page":
             // 真源化投影：非活跃会话不持投影，切回靠 load（答一在库里）
-            return args?.sessionId === "s1"
-              ? [
-                  {
-                    msgId: "m1",
-                    role: "assistant",
-                    content: "答一",
-                    turnStatus: "completed",
-                    refsJson: null,
-                  },
-                ]
+            if (args?.sessionId === "s1") {
+              const row = {
+                msgId: "m1",
+                role: "assistant",
+                content: "答一",
+                turnStatus: "completed",
+                refsJson: null,
+              };
+              return cmd === "bot_history_load_page"
+                ? { rows: [row], hasMore: false, oldestOrd: 0 }
+                : [row];
+            }
+            return cmd === "bot_history_load_page"
+              ? { rows: [], hasMore: false, oldestOrd: null }
               : [];
           default:
             return chatDefaultInvoke(cmd);
@@ -843,17 +895,25 @@ describe("ChatPanel", () => {
           return [{ id: "s1", title: "默认会话" }];
         if (cmd === "bot_history_load") {
           if (args?.sessionId === "s2") return [];
+        }
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s2")
+            return { rows: [], hasMore: false, oldestOrd: null };
           return new Promise((res) => {
             releaseHistory = () =>
-              res([
-                {
-                  role: "user",
-                  content: "s1 的迟到历史",
-                  refsJson: null,
-                  thinking: null,
-                  toolsJson: null,
-                },
-              ]);
+              res({
+                rows: [
+                  {
+                    role: "user",
+                    content: "s1 的迟到历史",
+                    refsJson: null,
+                    thinking: null,
+                    toolsJson: null,
+                  },
+                ],
+                hasMore: false,
+                oldestOrd: 0,
+              });
           });
         }
         return chatDefaultInvoke(cmd);
@@ -926,8 +986,10 @@ describe("ChatPanel", () => {
       });
       // 守卫生效：重建出来的 s3 不进会话列表（视图已被 s2 接管）
       await waitFor(() =>
-        expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
+        expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load_page", {
           sessionId: "s2",
+          limit: 200,
+          beforeOrd: null,
         }),
       );
       expect(screen.queryByText("重建会话")).not.toBeInTheDocument();

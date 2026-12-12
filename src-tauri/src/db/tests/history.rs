@@ -256,3 +256,51 @@ fn bot_history_overwrite_restores_order_and_batch_created_at() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+/// 分页读取：首屏取最近 N 条（正序）+ 游标 + has_more；翻页按 before_ord 向前
+#[test]
+fn history_page_returns_recent_window_with_cursor() {
+    let (dir, mut conn) = setup_bhs_db();
+    conn.execute(
+        "INSERT INTO bot_sessions VALUES ('s1', 'T', 1000, 1000, 0)",
+        [],
+    )
+    .unwrap();
+    let mk = |c: &str| BotMsgRow {
+        msg_id: None,
+        file_changes_json: None,
+        trace_id: None,
+        role: "user".into(),
+        content: c.into(),
+        refs_json: None,
+        thinking: None,
+        tools_json: None,
+        turn_status: None,
+    };
+    let tx = conn.transaction().unwrap();
+    bot_history_save_inner(
+        &tx,
+        "s1",
+        &[mk("一"), mk("二"), mk("三"), mk("四"), mk("五")],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    // 首屏：最近 3 条，正序 = 三/四/五（ord 0..4，ord = 数组下标）；
+    // 窗口之前还有 → has_more；游标 = 三的 ord(2)
+    let page = bot_history_load_page_inner(&conn, "s1", 3, None).unwrap();
+    assert_eq!(page.rows.len(), 3);
+    assert_eq!(page.rows[0].row.content, "三", "首屏必须正序");
+    assert_eq!(page.rows[2].row.content, "五");
+    assert!(page.has_more);
+    assert_eq!(page.oldest_ord, Some(2));
+
+    // 翻页：before_ord=2 → 一/二；之前没有 → has_more=false；游标 = 一的 ord(0)
+    let page2 = bot_history_load_page_inner(&conn, "s1", 3, Some(2)).unwrap();
+    assert_eq!(page2.rows.len(), 2);
+    assert_eq!(page2.rows[0].row.content, "一");
+    assert!(!page2.has_more);
+    assert_eq!(page2.oldest_ord, Some(0));
+
+    fs::remove_dir_all(&dir).ok();
+}

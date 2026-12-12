@@ -378,6 +378,26 @@ describe("ChatPanel", () => {
           },
         ];
       }
+      if (cmd === "bot_history_load_page") {
+        return { rows: [
+          {
+            role: "user",
+            content: "问",
+            refsJson: null,
+            thinking: null,
+            toolsJson: null,
+            turnStatus: null,
+          },
+          {
+            role: "assistant",
+            content: "被打断的答复",
+            refsJson: null,
+            thinking: null,
+            toolsJson: null,
+            turnStatus: "interrupted",
+          },
+        ], hasMore: false, oldestOrd: 0 };
+      }
       return chatDefaultInvoke(cmd);
     });
     render(<ChatPanel {...defaultProps} />);
@@ -465,6 +485,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       if (cmd === "bot_stop") return null;
       return null;
@@ -493,6 +515,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       if (cmd === "bot_stop") return 2;
       return null;
@@ -514,6 +538,8 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat") return new Promise(() => {});
       if (cmd === "bot_stop") return 0;
       return null;

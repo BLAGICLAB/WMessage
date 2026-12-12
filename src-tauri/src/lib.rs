@@ -930,6 +930,7 @@ pub fn run() {
             crate::db::workspace::workspace_export,
             crate::db::workspace::workspace_import,
             crate::db::bot_history::bot_history_load,
+            crate::db::bot_history::bot_history_load_page,
             crate::db::bot_history::bot_history_clear,
             crate::db::bot_sessions::bot_sessions_load,
             crate::db::bot_sessions::bot_session_create,

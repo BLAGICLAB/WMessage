@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { chatDefaultInvoke } from "../../test/chatTestMocks";
 import { render, screen, waitFor } from "@testing-library/react";
 import { ChatPanel } from "./ChatPanel";
+import { PAGE_SIZE } from "./historyPager";
 import { LAST_SESSION_KEY } from "./lastSession";
 import { stubScrollNoop } from "../../test/scrollNoop";
 
@@ -53,6 +54,8 @@ function mockTwoSessions() {
           { id: "s1", title: "上次停留" },
         ];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
       void args;
       return chatDefaultInvoke(cmd);
     },
@@ -72,8 +75,10 @@ describe("刷新后的落点", () => {
     render(<ChatPanel {...defaultProps} />);
     await screen.findAllByText("最近更新");
     await waitFor(() => {
-      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load_page", {
         sessionId: "s1",
+        limit: PAGE_SIZE,
+        beforeOrd: null,
       });
     });
   });
@@ -84,8 +89,10 @@ describe("刷新后的落点", () => {
     render(<ChatPanel {...defaultProps} />);
     await screen.findAllByText("最近更新");
     await waitFor(() => {
-      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load_page", {
         sessionId: "s2",
+        limit: PAGE_SIZE,
+        beforeOrd: null,
       });
     });
   });

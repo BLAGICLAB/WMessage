@@ -169,23 +169,31 @@ pub fn notif_get(
 }
 
 /// 列表（新→旧）；status=None 全量
+/// 通知列表的默认上限：通知表只增不减（服务告警/留档行/提问卡都落这里），
+/// 全量拉取在长使用期会线性变慢——界面按新→旧展示，最新的 500 条足够一屏
+/// 之外的回看走分页。
+const NOTIF_LIST_LIMIT: i64 = 500;
+
 fn notif_list(
     conn: &rusqlite::Connection,
     status: Option<&str>,
+    limit: i64,
 ) -> Result<Vec<NotificationView>, String> {
     ensure_table(conn)?;
-    let (sql, param): (&str, Vec<&str>) = match status {
+    // created_at 存的是 TEXT 时间戳，排序按数值 CAST 后比较——
+    // 纯字典序在位数不一致（时钟回拨到 2001 前等）时会排错
+    let (sql, param): (&str, Vec<Box<dyn rusqlite::types::ToSql>>) = match status {
         Some(s) => (
-            // created_at 存的是 TEXT 时间戳，排序按数值 CAST 后比较——
-            // 纯字典序在位数不一致（时钟回拨到 2001 前等）时会排错
             "SELECT id, kind, title, body, payload, status, created_at, resolved_at
-             FROM notifications WHERE status = ?1 ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC",
-            vec![s],
+             FROM notifications WHERE status = ?1 ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC
+             LIMIT ?2",
+            vec![Box::new(s.to_string()), Box::new(limit)],
         ),
         None => (
             "SELECT id, kind, title, body, payload, status, created_at, resolved_at
-             FROM notifications ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC",
-            vec![],
+             FROM notifications ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC
+             LIMIT ?1",
+            vec![Box::new(limit)],
         ),
     };
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -428,16 +436,19 @@ pub async fn frontend_service_alert(
 
 // tauri 命令
 
-/// 通知列表（新→旧）；status 传 "pending"/"done"/"dismissed"，缺省全量
+/// 通知列表（新→旧）；status 传 "pending"/"done"/"dismissed"，缺省全量。
+/// limit 缺省取 NOTIF_LIST_LIMIT（表只增不减，全量拉取线性变慢；分页留待
+/// 前端接入时按 offset 扩展）。
 #[tauri::command]
 pub async fn notifications_list(
     app: AppHandle,
     status: Option<String>,
+    limit: Option<i64>,
 ) -> CommandResult<Vec<NotificationView>> {
     let r =
         tauri::async_runtime::spawn_blocking(move || -> Result<Vec<NotificationView>, String> {
             let conn = crate::db::open_db(&app).map_err(|e| e.to_string())?;
-            notif_list(&conn, status.as_deref())
+            notif_list(&conn, status.as_deref(), limit.unwrap_or(NOTIF_LIST_LIMIT))
         })
         .await;
     r.map_err(|e| CommandError::from(format!("通知列表线程 join 失败：{e}")))?
@@ -644,8 +655,8 @@ mod tests {
         assert!(!notif_insert(&conn, "memory:s1:1", KIND_MEMORY, "t", "b", &payload).unwrap());
         notif_resolve(&conn, "memory:s1:1", STATUS_DONE).unwrap();
         assert!(!notif_insert(&conn, "memory:s1:1", KIND_MEMORY, "t", "b", &payload).unwrap());
-        assert_eq!(notif_list(&conn, None).unwrap().len(), 1);
-        assert_eq!(notif_list(&conn, None).unwrap()[0].status, STATUS_DONE);
+        assert_eq!(notif_list(&conn, None, 100).unwrap().len(), 1);
+        assert_eq!(notif_list(&conn, None, 100).unwrap()[0].status, STATUS_DONE);
     }
 
     #[test]
@@ -655,7 +666,7 @@ mod tests {
         notif_resolve(&conn, "memory:s9:1", STATUS_DISMISSED).unwrap();
         // 已解决后再 resolve（幂等保护：只改 pending 行）不覆盖 resolved_at 语义
         notif_resolve(&conn, "memory:s9:1", STATUS_DONE).unwrap();
-        let v = notif_list(&conn, None).unwrap();
+        let v = notif_list(&conn, None, 100).unwrap();
         assert_eq!(v[0].status, STATUS_DISMISSED);
     }
 
@@ -681,7 +692,7 @@ mod tests {
         conn.execute("DELETE FROM mem_pending WHERE id = ?1", [pid])
             .unwrap();
         notif_sync_memory(&conn, STATUS_DONE).unwrap();
-        assert_eq!(notif_list(&conn, None).unwrap()[0].status, STATUS_DONE);
+        assert_eq!(notif_list(&conn, None, 100).unwrap()[0].status, STATUS_DONE);
     }
 
     #[test]
@@ -718,7 +729,7 @@ mod tests {
         conn.execute("DELETE FROM mem_pending WHERE id = ?1", [p1])
             .unwrap();
         notif_sync_memory(&conn, STATUS_DONE).unwrap();
-        let v = notif_list(&conn, Some(STATUS_PENDING)).unwrap();
+        let v = notif_list(&conn, Some(STATUS_PENDING), 100).unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].payload["ids"], serde_json::json!([p2]));
     }
@@ -745,10 +756,10 @@ mod tests {
         )
         .unwrap();
         notif_resolve_artifact(&conn, "t1").unwrap();
-        let pending = notif_list(&conn, Some(STATUS_PENDING)).unwrap();
+        let pending = notif_list(&conn, Some(STATUS_PENDING), 100).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "artifact:t2:s2");
-        let done = notif_list(&conn, Some(STATUS_DONE)).unwrap();
+        let done = notif_list(&conn, Some(STATUS_DONE), 100).unwrap();
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].id, "artifact:t1:s1");
     }
@@ -783,12 +794,12 @@ mod tests {
             notif_resolve_service_alert(&conn, "s1", "resource_warning", Some("rss_over_limit"))
                 .unwrap();
         assert_eq!(n, 1);
-        let pending = notif_list(&conn, Some(STATUS_PENDING)).unwrap();
+        let pending = notif_list(&conn, Some(STATUS_PENDING), 100).unwrap();
         let mut ids: Vec<&str> = pending.iter().map(|v| v.id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, vec!["s1:cpu", "s1:vio", "s2:rss"]);
         // 收掉的那条转 done，不丢
-        let done = notif_list(&conn, Some(STATUS_DONE)).unwrap();
+        let done = notif_list(&conn, Some(STATUS_DONE), 100).unwrap();
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].id, "s1:rss");
     }
@@ -821,7 +832,7 @@ mod tests {
         .unwrap();
         let n = notif_resolve_service_alert(&conn, "s1", "port_violation", None).unwrap();
         assert_eq!(n, 1);
-        let pending = notif_list(&conn, Some(STATUS_PENDING)).unwrap();
+        let pending = notif_list(&conn, Some(STATUS_PENDING), 100).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "s1:rss");
     }
@@ -889,7 +900,7 @@ mod tests {
         assert!(archive(1_000), "首次触发入账");
         assert!(archive(2_000), "周期提醒再次触发必须再入一行");
         assert!(!archive(2_000), "完全相同的 id 才幂等跳过");
-        let rows = notif_list(&conn, Some(STATUS_DONE)).unwrap();
+        let rows = notif_list(&conn, Some(STATUS_DONE), 100).unwrap();
         let reminder_rows: Vec<_> = rows.iter().filter(|r| r.kind == KIND_REMINDER).collect();
         assert_eq!(reminder_rows.len(), 2, "两次触发 = 两行留档");
         assert!(

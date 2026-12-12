@@ -54,6 +54,21 @@ pub(crate) fn ensure_bot_messages_identity(conn: &rusqlite::Connection) -> Resul
         .map_err(|e| e.to_string())
 }
 
+/// 历史行映射（bot_history_load / bot_history_load_page 共用的单一映射器）
+fn map_history_row(r: &rusqlite::Row) -> rusqlite::Result<BotMsgRow> {
+    Ok(BotMsgRow {
+        msg_id: r.get::<_, Option<String>>(6)?,
+        role: r.get::<_, String>(0)?,
+        content: r.get::<_, String>(1)?,
+        refs_json: r.get::<_, Option<String>>(2)?,
+        thinking: r.get::<_, Option<String>>(3)?,
+        tools_json: r.get::<_, Option<String>>(4)?,
+        turn_status: r.get::<_, Option<String>>(5)?,
+        trace_id: r.get::<_, Option<i64>>(7)?,
+        file_changes_json: r.get::<_, Option<String>>(8)?,
+    })
+}
+
 /// 加载指定会话的消息（按快照序：行序由 `ord` 恢复，id 只作 ord 雷同的次级
 /// 稳定键——存量行 ord 恒 0，落到 id 序，与旧行为一致）
 pub fn bot_history_load_inner(
@@ -64,22 +79,76 @@ pub fn bot_history_load_inner(
         .prepare("SELECT role, content, refs, thinking, tools, turn_status, msg_id, trace_id, file_changes FROM bot_messages WHERE session_id = ?1 ORDER BY ord, id")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([session_id], |r| {
-            Ok(BotMsgRow {
-                msg_id: r.get::<_, Option<String>>(6)?,
-                role: r.get::<_, String>(0)?,
-                content: r.get::<_, String>(1)?,
-                refs_json: r.get::<_, Option<String>>(2)?,
-                thinking: r.get::<_, Option<String>>(3)?,
-                tools_json: r.get::<_, Option<String>>(4)?,
-                turn_status: r.get::<_, Option<String>>(5)?,
-                trace_id: r.get::<_, Option<i64>>(7)?,
-                file_changes_json: r.get::<_, Option<String>>(8)?,
-            })
-        })
+        .query_map([session_id], map_history_row)
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// 分页行：BotMsgRow 平展 + ord（「加载更早」的游标）。ord 不进 BotMsgRow——
+/// 写路径的 ord 语义是数组下标，混入读回游标会搅浑两套语义。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagedRow {
+    #[serde(flatten)]
+    pub row: BotMsgRow,
+    pub ord: i64,
+}
+
+/// 会话历史分页读取的返回：一页消息（正序，带 ord）+ 该窗口之前是否还有 +
+/// 本页最早的 ord
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub rows: Vec<PagedRow>,
+    pub has_more: bool,
+    pub oldest_ord: Option<i64>,
+}
+
+/// 分页上限（防前端误传巨型 limit 把全量拉取变成常规路径）
+const HISTORY_PAGE_MAX: i64 = 1000;
+
+/// 分页内核（可测）：倒序取 limit+1 条判 has_more，截掉多取的一条后正序返回；
+/// oldest_ord 用同窗口同序的 MIN 查询单独取
+pub(crate) fn bot_history_load_page_inner(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    limit: i64,
+    before_ord: Option<i64>,
+) -> Result<HistoryPage, String> {
+    let clamped = limit.clamp(1, HISTORY_PAGE_MAX);
+    let mut stmt = conn
+        .prepare(
+            "SELECT role, content, refs, thinking, tools, turn_status, msg_id, trace_id, file_changes, ord
+             FROM bot_messages
+             WHERE session_id = ?1 AND (?2 IS NULL OR ord < ?2)
+             ORDER BY ord DESC, id DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let map_paged = |r: &rusqlite::Row| -> rusqlite::Result<PagedRow> {
+        Ok(PagedRow {
+            row: map_history_row(r)?,
+            ord: r.get(9)?,
+        })
+    };
+    let mut rows: Vec<PagedRow> = stmt
+        .query_map(
+            rusqlite::params![session_id, before_ord, clamped + 1],
+            map_paged,
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let has_more = (rows.len() as i64) > clamped;
+    rows.truncate(clamped as usize);
+    rows.reverse();
+    let oldest_ord = rows.first().map(|r| r.ord);
+    Ok(HistoryPage {
+        rows,
+        has_more,
+        oldest_ord,
+    })
 }
 
 #[tauri::command]
@@ -93,6 +162,25 @@ pub async fn bot_history_load<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| CommandError::from(format!("历史读取线程 join 失败：{e}")))?
+}
+
+/// 会话历史分页读取（长会话性能面）：首屏取最近 limit 条，「加载更早」按
+/// 当前最早 ord 向前翻页——长会话全量加载随行数线性变慢是批 4 点名的面。
+/// 全量读取（bot_history_load）保留给终稿等待/回放等正确性路径。
+#[tauri::command]
+pub async fn bot_history_load_page<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    session_id: String,
+    limit: i64,
+    before_ord: Option<i64>,
+) -> CommandResult<HistoryPage> {
+    async_runtime::spawn_blocking(move || {
+        let conn = super::open_db(&app)?;
+        bot_history_load_page_inner(&conn, &session_id, limit, before_ord)
+            .map_err(CommandError::DbError)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("历史分页线程 join 失败：{e}")))?
 }
 
 /// 服务端消息身份生成（uuid v4 文本，与前端 crypto.randomUUID 同格式）。

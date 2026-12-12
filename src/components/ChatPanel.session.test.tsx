@@ -135,6 +135,23 @@ describe("ChatPanel", () => {
                 },
               ]
             : [];
+        // 切换会话走分页命令：s-exec 的行同样从这出（页形态）
+        if (cmd === "bot_history_load_page")
+          return args?.sessionId === "s-exec"
+            ? {
+                rows: [
+                  {
+                    role: "user",
+                    content: "[任务卡执行]\nid=t1\n标题：写报告",
+                    refsJson: null,
+                    thinking: null,
+                    toolsJson: null,
+                  },
+                ],
+                hasMore: false,
+                oldestOrd: 0,
+              }
+            : { rows: [], hasMore: false, oldestOrd: null };
         return null;
       },
     );
@@ -198,6 +215,8 @@ describe("ChatPanel", () => {
                 },
               ]
             : [];
+        if (cmd === "bot_history_load_page")
+          return { rows: [], hasMore: false, oldestOrd: null };
         return null;
       },
     );
@@ -219,8 +238,10 @@ describe("ChatPanel", () => {
         });
       }
     });
-    expect(mocks.invokeMock).not.toHaveBeenCalledWith("bot_history_load", {
+    expect(mocks.invokeMock).not.toHaveBeenCalledWith("bot_history_load_page", {
       sessionId: "s-fail",
+      limit: 200,
+      beforeOrd: null,
     });
     // 迟到的成功任务 open-session：切过去查看最终历史
     await act(async () => {
@@ -256,6 +277,7 @@ describe("ChatPanel", () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page") return { rows: [], hasMore: false, oldestOrd: null };
       if (cmd === "bot_chat")
         return new Promise((r) => {
           releaseChat = r as typeof releaseChat;
@@ -281,8 +303,10 @@ describe("ChatPanel", () => {
       }
     });
     expect(railSession("默认会话")).toBeInTheDocument();
-    expect(mocks.invokeMock).not.toHaveBeenCalledWith("bot_history_load", {
+    expect(mocks.invokeMock).not.toHaveBeenCalledWith("bot_history_load_page", {
       sessionId: "s-exec",
+      limit: 200,
+      beforeOrd: null,
     });
     // 当前轮结束 → 排队跳转兑现为提示 + 按钮
     await act(async () => {
@@ -292,8 +316,10 @@ describe("ChatPanel", () => {
     const btn = await screen.findByText("查看执行对话");
     await user.click(btn);
     await waitFor(() =>
-      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load_page", {
         sessionId: "s-exec",
+        limit: 200,
+        beforeOrd: null,
       }),
     );
   });
@@ -524,6 +550,7 @@ describe("ChatPanel", () => {
         };
       if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
       if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page") return { rows: [], hasMore: false, oldestOrd: null };
       return null;
     });
     render(<ChatPanel {...defaultProps} />);
@@ -569,6 +596,9 @@ describe("ChatPanel", () => {
           case "bot_history_load":
             historyLoads.push(args?.sessionId);
             return [];
+          case "bot_history_load_page":
+            historyLoads.push(args?.sessionId);
+            return { rows: [], hasMore: false, oldestOrd: null };
           case "bot_session_create":
             return { id: "s-new", title: "新对话" };
           default:

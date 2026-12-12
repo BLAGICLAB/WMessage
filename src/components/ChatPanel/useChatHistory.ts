@@ -12,6 +12,7 @@ import * as streamState from "./streamState";
 import * as askStore from "./askStore";
 import { parseTurnStatus } from "./parse";
 import { readLastSessionId } from "./lastSession";
+import * as pager from "./historyPager";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 /** 终稿等待预算（毫秒）。
@@ -269,24 +270,29 @@ export function useChatHistory(params: ChatHistoryParams) {
         // 镜像同步落（同 openExecSession/switchSession/deleteSession）：
         // 流式事件过滤与过期守卫读的是 ref，不能等渲染后的 effect 补
         sessionIdRef.current = cur.id;
-        const rows = await invoke<
-          {
-            msgId?: string | null;
-            role: string;
-            content: string;
-            refsJson?: string | null;
-            thinking?: string | null;
-            toolsJson?: string | null;
-            fileChangesJson?: string | null;
-            traceId?: number | null;
-          }[]
-        >("bot_history_load", { sessionId: cur.id });
+        // 首屏只取最近 PAGE_SIZE 条（长会话全量加载线性变慢是批 4 点名的面）；
+        // 更早的走「加载更早」按游标翻页
+        const page = await invoke<{
+          rows: Parameters<typeof rowsToMsgs>[0];
+          hasMore: boolean;
+          oldestOrd: number | null;
+        }>("bot_history_load_page", {
+          sessionId: cur.id,
+          limit: pager.PAGE_SIZE,
+          beforeOrd: null,
+        });
         // 历史加载期间用户已切走（如 ⌘K 跨窗口跳会话）：过期历史不得盖掉新会话视图
         if (sessionIdRef.current !== cur.id) return;
-        const msgs = mergeInflight(rowsToMsgs(rows ?? [], cur.id), cur.id);
-        if (rows?.length || msgs.length) {
+        const msgs = mergeInflight(rowsToMsgs(page.rows ?? [], cur.id), cur.id);
+        if (page.rows?.length || msgs.length) {
           setMessages(msgs);
         }
+        pager.setPagerState({
+          sid: cur.id,
+          oldestOrd: page.oldestOrd,
+          hasMore: page.hasMore,
+          loading: false,
+        });
         // 尾行是用户消息 = 这一轮的终稿还没落库（后端终稿落库恒在终态事件
         // 之后，刷新完全可能读在落库之前）→ 继续等它，别把半截历史当最终
         // 结果摆在那里（这一轮没等，旧实现直接显示「有问无答」）
@@ -303,9 +309,43 @@ export function useChatHistory(params: ChatHistoryParams) {
     })();
   }, [enabled, mergeInflight, resumeInflight, resumeAllInflight]);
 
+  // 「加载更早」：按 pager 游标向前翻一页，行前插（不触碰在途气泡——它在尾部）
+  const loadOlder = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    const p = pager.getPagerState();
+    if (!enabled || !sid || !p.hasMore || p.loading || p.sid !== sid) return;
+    pager.setPagerState({ loading: true });
+    try {
+      const page = await invoke<{
+        rows: Parameters<typeof rowsToMsgs>[0];
+        hasMore: boolean;
+        oldestOrd: number | null;
+      }>("bot_history_load_page", {
+        sessionId: sid,
+        limit: pager.PAGE_SIZE,
+        beforeOrd: p.oldestOrd,
+      });
+      // 翻页往返期间用户已切走：过期页不得灌进新会话视图
+      if (sessionIdRef.current !== sid) return;
+      const older = rowsToMsgs(page.rows ?? [], sid);
+      if (older.length) {
+        setMessages((prev) => [...older, ...prev]);
+      }
+      pager.setPagerState({
+        oldestOrd: page.oldestOrd,
+        hasMore: page.hasMore,
+        loading: false,
+      });
+    } catch (e) {
+      handleCommandError(e, "bot_history_load_page", { silent: true });
+      pager.setPagerState({ loading: false });
+    }
+  }, [enabled, sessionIdRef, rowsToMsgs, setMessages]);
+
   return {
     loadFinalText,
     resumeInflight,
     rowsToMsgs,
+    loadOlder,
   };
 }
