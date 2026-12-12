@@ -606,3 +606,66 @@
 - **证据**：白名单外确认弹窗截图 + 名单编辑截图 + 敏感输入拒绝行
 - **失败处置**：免确认没生效先核对名单应用名与 list_windows 报的 app 字段是否逐字一致（含大小写）
 - **缺口补验**：实机未跑（白名单外弹窗/加入后免确认/敏感输入仍拒）
+
+### ACC-P-32 · 静默失败转服务告警与 mac 模型解析链
+
+- **SPEC**：6-138
+- **层级**：L1（自动档 `src-tauri/src/memory/embed.rs` 解析链 1 例 + `bot_desktop.rs` 录屏预检源码路径 + `notifications.rs` frontend_service_alert）+ 实机观察
+- **前置**：一台缺权限/缺模型的机器（或临时移走模型目录）
+- **步骤**：
+  1. 系统设置拒绝本应用的通知 → 重启 → 通知中心出现「系统通知未授权」服务告警。
+  2. 移走 bge-small-zh-v1.5 模型目录 → 重启 → 「语义记忆不可用（已降级为关键词模式）」告警，正文带加载失败原因。
+  3. 无屏幕录制权限时让模型截图 → 返回 permission_gap_notice（两项权限一次性说清），**不产壁纸文件**。
+  4. mac 打包版（Contents/Resources 带模型）语义检索正常（不再静默降级）。
+- **判据**：
+  1. 【可核对】打包版解析链——`grep -n "Contents/Resources\|bundle" src-tauri/src/memory/embed.rs` 命中 pick_model_dir 的资源档；`grep -n "pick_model_dir_falls_back_to_bundle_resources" src-tauri/src/memory/embed.rs` 命中锚点。
+  2. 【可核对】录屏预检——`grep -n "CGPreflightScreenCaptureAccess" src-tauri/src/bot_desktop.rs` 命中 platform_capture 内的预检分支（未授权先于 screencapture 返回）。
+  3. 【可核对】通知授权上报——`grep -n "frontend_service_alert" src-tauri/src/notifications.rs` 命中命令 + `grep -n "frontend_service_alert" src/App.tsx` 命中未授权分支调用。
+  4. 【可观测】三条告警都是 KIND_SERVICE_ALERT（通知中心「服务告警」分类可见）。
+- **证据**：三条告警截图 + 无权限截图的工具返回文本
+- **失败处置**：告警没弹先查通知中心 service_alert 过滤；录屏预检误拦先确认系统设置里勾的是否是本应用（开发态签名变化要重勾）
+- **缺口补验**：实机未跑（三条告警在屏/打包版检索）
+
+### ACC-P-33 · 首启检查卡与托盘图标自适应
+
+- **SPEC**：6-139
+- **层级**：L1（自动档 `src/components/SettingsPage/OnboardingCard.test.tsx` 2 例）+ 实机观察
+- **前置**：新装机或清掉 localStorage 的 `wmessage-onboarding-dismissed`
+- **步骤**：
+  1. 进设置页「基础设置」→ 检查卡列五项状态（通知/辅助功能/屏幕录制/API Key/模型目录），未就绪项带授权路径提示。
+  2. 点「知道了」→ 卡消失且 localStorage 落键；重进设置页不再出现。
+  3. macOS 菜单栏托盘图标随系统深浅色切换自动反色（template 图）。
+- **判据**：
+  1. 【可核对】探针命令——`grep -n "onboarding_probe" src-tauri/src/bot_desktop.rs` 命中三项后端探针（macOS 双权限 C 查询 + 模型目录）。
+  2. 【可核对】一次性关闭——`grep -n "wmessage-onboarding-dismissed" src/components/SettingsPage/OnboardingCard.tsx` 命中 localStorage 口径。
+  3. 【可核对】托盘 template——`grep -n "icon_as_template" src-tauri/src/lib.rs` 命中。
+- **证据**：检查卡截图（含未就绪项）+ 深浅色菜单栏对比截图
+- **缺口补验**：实机未跑（新装机流程/托盘观感）
+
+### ACC-P-34 · 数据目录占用展示
+
+- **SPEC**：6-140
+- **层级**：L1（自动档 `src/components/SettingsPage/DbBackupPanel.test.tsx` 1 例）+ 实机观察
+- **步骤**：设置页「数据备份与导出」卡底部 → 占用行（库/产物/程序/overflow/快照各多大，打开面板时快照）。
+- **判据**：
+  1. 【可核对】命令——`grep -n "disk_usage_report" src-tauri/src/db/backup.rs` 命中递归统计与五个条目。
+  2. 【可核对】前端渲染——`grep -n "disk_usage_report" src/components/SettingsPage/DbBackupPanel.tsx` 命中挂载拉取。
+- **证据**：占用行截图 + `du -sh <data_dir>` 对照
+- **缺口补验**：实机未跑（数字核对）
+
+### ACC-P-35 · 长会话分页加载与通知 LIMIT
+
+- **SPEC**：6-141
+- **层级**：L1（自动档 `src-tauri/src/db/tests/history.rs` 分页 1 例 + ChatPanel 组件测试多文件的 mock 覆盖）+ 实机观察
+- **前置**：一个超 200 条消息的会话（或临时把 PAGE_SIZE 调小验证）
+- **步骤**：
+  1. 打开长会话 → 首屏只渲染最近 200 条，顶部出现「加载更早的消息」按钮。
+  2. 点按钮 → 更早的一页插到前面（滚动位置不跳到底），再无更早时按钮消失。
+  3. 通知超 500 条 → 通知页只显示最新 500 条。
+- **判据**：
+  1. 【可核对】分页内核——`grep -n "bot_history_load_page_inner" src-tauri/src/db/bot_history.rs` 命中倒序窗口 + hasMore 判定 + 游标；`grep -n "history_page_returns_recent_window" src-tauri/src/db/tests/history.rs` 命中锚点。
+  2. 【可核对】前端游标——`grep -n "historyPager" src/components/ChatPanel/ChatPanel.tsx` 命中「加载更早」接线；`grep -n "PAGE_SIZE" src/components/ChatPanel/historyPager.ts` 命中窗口常量。
+  3. 【可核对】通知 LIMIT——`grep -n "NOTIF_LIST_LIMIT" src-tauri/src/notifications.rs` 命中 500 上限与 LIMIT 参数。
+- **证据**：长会话首屏截图 + 点「加载更早」前后对比 + 通知页
+- **失败处置**：按钮不出现先确认会话行数确实超 200（分页 has_more 由后端判定）
+- **缺口补验**：实机未跑（长会话流程/通知页）

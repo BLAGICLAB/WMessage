@@ -5,7 +5,7 @@
 >
 > **基线**：取证基线 HEAD `00e10b09`；批 0 执行完 HEAD `11073326`（本地 `main`，未推送）。
 >
-> **状态**：批 0 四条 P0 **已全部执行完**（§三）；批 1 八条 **已全部执行完**（§4.2）；批 2 九条 **已全部执行完**（§5.1，2-10 专项不进本轮维持拍板）；批 3 **已执行完**（§6.1，实机欠账维持台账原状）；批 4 尚未开始。
+> **状态**：批 0 四条 P0、批 1 八条、批 2 九条、批 3、批 4 七条 **全部执行完**（§三 / §4.2 / §5.1 / §6.1 / §7.1；2-10 列专项维持拍板；4-5 任务索引偏离转台账 B-17；实机欠账维持台账与 ACC-P-25~P-35 缺口位）。**本方案全部批次收官。**
 >
 > **行号口径**：各条「证据」里的 `文件:行号` 是**取证当时**的行号。批 0 已改动其中若干文件
 > （`bot/mcp/mount.rs`、`db/paths.rs`、`ui/mod.rs`、`bot_ui.rs`、`bot/services/*`、`bot/procs.rs`），
@@ -186,6 +186,24 @@
 | 4-5 | 任务与通知全表 | `tasks load_all` 无 LIMIT（`db/tasks.rs:571-575`）；`notifications_list` 无 LIMIT（`notifications.rs:178-189`）；trace 已有 500 上限 | 通知页补 LIMIT + 分页；任务表加归档/删除索引，归档与回收站按需查 |
 | 4-6 | 启动链路有同步 DB 调用 | `sweep_zombie_subagents` 同步 `open_db`（`lib.rs:635` → `bot_orchestrator.rs:602-612`） | 挪进 `spawn_blocking` |
 | 4-7 | 无磁盘占用展示 | 全仓无占用入口；`AI_Gen_Files` 无清理（拍板为用户资产） | 设置页加只读体积行（库 / `AI_Gen_Files` / apps / overflow / checkpoints 各多大） |
+
+### 7.1 执行结果（2026-12-12，批 4 七条全落地）
+
+| # | 实际改法 | 与原案的偏离 | 锚点 / 验证 |
+|---|---|---|---|
+| 4-6 | 清扫挪 `spawn_blocking`；派发器 spawn 挂清扫完成之后——顺序约束由 chain 保证 | 保证方式从「同步跑完」改为「chain 完成后再 spawn」，语义等价 | clippy/fmt 绿 |
+| 4-1 | 三处静默失败转服务告警：通知授权被拒 → `frontend_service_alert`（先收后插）；嵌入引擎失败 → `memory::embed::startup_selfcheck`（照 ort_env/db_integrity 口径）；录屏未授权 → `CGPreflightScreenCaptureAccess` 预检直接给 permission_gap_notice | ③从「截图后校验文件」改为「截图前预检」——壁纸是「进程成功+产物非零」挡不住的 | embed 解析链 1 例 |
+| 4-2 | `pick_model_dir` 补 `Contents/Resources/` 档（exe 在 Contents/MacOS 时上翻一层） | 未用 `resource_dir()`（AppHandle 穿线太深）——按 exe 路径推导 bundle 根，纯函数可测 | `pick_model_dir_falls_back_to_bundle_resources` |
+| 4-7 | `disk_usage_report` 命令（库三件 + 产物/程序/溢出/快照递归统计）+ 数据卡只读行 | 无 | DbBackupPanel 1 例 |
+| 4-5 | 通知列表补 `NOTIF_LIST_LIMIT`=500 + limit 参数；**任务索引未做**：tasks 读路径是全表 load + 内存过滤，索引无可服务的查询，按需查属架构改动转台账（B-17） | 任务索引偏离 | notifications 11 例 |
+| 4-4 | `bot_history_load_page`（倒序窗口+ord 游标+hasMore）+ `historyPager` + 「加载更早」按钮；init/switch 走分页，openExecSession/收尾仍全量（按钮诚实隐藏）；全量读取保留给终稿等待/回放 | 未上虚拟列表（取 plan 的「或」分支）；PagedRow 用 serde flatten 附 ord 不搅浑写路径语义 | `history_page_returns_recent_window_with_cursor` + 前端 1318 例 |
+| 4-3 | `onboarding_probe` 命令（辅助功能/屏幕录制 C 查询 + 模型目录）+ `OnboardingCard` 五项状态卡（「知道了」落 localStorage）+ 托盘 `icon_as_template(true)` | 无 | OnboardingCard 2 例 |
+
+**4-5 任务索引的偏离（台账 B-17）**：复核发现 tasks 读路径是**全表 load + 内存过滤**（前端 applyArchiveRule、迁移扫描都在内存做），没有按 archived/deleted 过滤的 SQL 可让索引服务；按需查是把 load 路径拆成「活跃/归档/回收站」的架构改动，超出本批。已登记台账转专项。
+
+**验证汇总**（批 4 收尾）：cargo 全绿 / vitest **1320**（132 文件）/ 65 道对拍全绿；SPEC 6-138~6-141 ↔ 矩阵 ↔ ACC-P-32~P-35 三方对拍；clippy / fmt / tsc / oxlint / knip 全绿。
+
+**批 4 执行期间的连带**：ChatPanel 测试桩批量补 `bot_history_load_page` 分支（11 个测试文件——init/switch 路径走分页后，桩里的非空历史行必须从 page 命令出）；`CommandError::from` 降级防线当场拦住分页命令的 join 错误映射（改显式 Internal——防线有牙的实证）。
 
 ## 八、暂缓项
 

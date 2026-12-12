@@ -1,13 +1,13 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 359 个文件、约 16.0 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 359 个文件、约 16.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1348)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
+├── lib.rs (1381)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
 │                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
 ├── app_state.rs (292)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
 │                        14 张执行期表 + 「全局状态总表」文档；详见 §2.1
@@ -51,7 +51,7 @@ src-tauri/src/
 │   ├── db/tasks/owner_graph_tests.rs (345)       归属归一 + 导入导出信封单测
 │   └── db/tasks/import_bounded_tests.rs (23)    导入文件 bounded 读单测
 │   ├── bot_sessions.rs   BotSession / 会话归属
-│   ├── bot_history.rs (674)   会话聊天记录（断代删除已退役，整段覆盖/追加/upsert/drop/
+│   ├── bot_history.rs (762)   会话聊天记录（断代删除已退役，整段覆盖/追加/upsert/drop/
 │   │                     replace_summary/drop_after 六内核 + 身份两索引迁移）
 │   ├── bot_history/tests.rs (803)   聊天记录层单测（截断审计 / 事务原子性 / 身份数据面锚点 / 接线守卫）
 │   ├── migrations.rs     数据库迁移（历史顶层 migration.rs 已并入）
@@ -480,7 +480,7 @@ src-tauri/src/
 ├── bot_artifacts.rs     产物登记：link_file_to_task → 收尾按 TaskExecOrigin 分流 →
 │                        落「通知中心」artifact_bind 消息（原 artifact-batch-ready 挂件弹窗已下线）→
 │                        通知页勾选 → confirm_artifact_batch 落库 + notif_resolve_artifact 回写
-├── notifications.rs (865) Agent 通知中心：notifications 表持久化消息（INSERT OR IGNORE 幂等，
+├── notifications.rs (911) Agent 通知中心：notifications 表持久化消息（INSERT OR IGNORE 幂等，
 │                        memory_proposal / artifact_bind / task_question 三类决策事件 +
 │                        service_alert 一类服务告警——只告知不决策，条件消失时按
 │                        (serviceId, alertType, warning) 三元组自动撤收）+
@@ -498,7 +498,7 @@ src-tauri/src/
 │                        注入全程持全局互斥；每次动作留审计 +
 │                        动作前后各一张截图（落 AI_Gen_Files）
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
-│   ├── ui/mod.rs (1167) UiWindow / UiNode / NodeIdentity 数据模型 + 总开关（ui_get_enabled /
+│   ├── ui/mod.rs (1177) UiWindow / UiNode / NodeIdentity 数据模型 + 总开关（ui_get_enabled /
 │   │                 ui_set_enabled：flag 内容必须与系统凭据存储里的随机令牌对得上才算开启，
 │   │                 unix 建即 0600；切换写 ui_automation_toggle、启动自检写
 │   │                 ui_automation_flag_rejected 审计）+
@@ -513,7 +513,7 @@ src-tauri/src/
 │                     无 Invoke 才退回坐标点击）+ SendInput 注输入；
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
-├── bot_desktop.rs (742) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
+├── bot_desktop.rs (782) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
 │                        （文件进系统剪贴板，读白名单闸，复用 platform::copy_file 的
