@@ -649,7 +649,7 @@
 - **步骤**：设置页「数据备份与导出」卡底部 → 占用行（库/产物/程序/overflow/快照各多大，打开面板时快照）。
 - **判据**：
   1. 【可核对】命令——`grep -n "disk_usage_report" src-tauri/src/db/backup.rs` 命中递归统计与五个条目。
-  2. 【可核对】前端渲染——`grep -n "disk_usage_report" src/components/SettingsPage/DbBackupPanel.tsx` 命中挂载拉取。
+  2. 【可核对】前端渲染——`grep -n "disk_usage_report" src/storage.ts` 命中挂载拉取。
 - **证据**：占用行截图 + `du -sh <data_dir>` 对照
 - **缺口补验**：实机未跑（数字核对）
 
