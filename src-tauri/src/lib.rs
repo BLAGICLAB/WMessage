@@ -792,8 +792,7 @@ pub fn run() {
 
                     TrayIconBuilder::with_id("main-tray")
                         .icon(icon)
-                        // macOS 菜单栏图标随深浅色自适应（template 图：系统按主题着色，
-                        // 黑色原图在浅色菜单栏才是对的，深色菜单栏里会糊成一片）
+                        // template 图：macOS 菜单栏随深浅色自适应
                         .icon_as_template(true)
                         .tooltip("WMessage")
                         .menu(&menu)
