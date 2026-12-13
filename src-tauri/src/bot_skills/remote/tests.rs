@@ -401,3 +401,35 @@ fn e2e_install_from_github() {
         Err(e) => eprintln!("github e2e 未跑通（环境相关）: {e}"),
     }
 }
+
+/// V288 锚点：allowed-tools 未声明的远程技能必须兜底到只读默认集（不得留空，
+/// 不得含写盘工具）；作者显式声明则原样生效（含写工具——放宽是作者的显式决定）。
+#[test]
+fn undeclared_allowed_tools_fall_back_to_readonly_set() {
+    let mut none: Vec<String> = Vec::new();
+    apply_remote_default_tools(&mut none);
+    assert!(
+        !none.is_empty(),
+        "未声明必须兜底到只读默认集，不得留空（留空 = 全工具面）"
+    );
+    assert_eq!(
+        none,
+        crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
+        "兜底集与 REMOTE_SKILL_DEFAULT_TOOLS 逐字一致"
+    );
+    assert!(
+        !none.iter().any(|t| t == "write_file"),
+        "只读默认集不得含 write_file"
+    );
+
+    let mut declared = vec!["write_file".to_string()];
+    apply_remote_default_tools(&mut declared);
+    assert_eq!(
+        declared,
+        vec!["write_file"],
+        "显式声明原样生效，不被默认集覆盖"
+    );
+}

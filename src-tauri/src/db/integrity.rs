@@ -67,8 +67,18 @@ pub(crate) enum CheckOutcome {
     Errored(String),
 }
 
-/// quick_check 解析内核（可测）：干净时 SQLite 返回单行 "ok"；异常时每行一条
-/// 问题。空结果视为干净（pragma 不产空集，防御性兜底）。
+/// 问题行分类（纯函数可测）：干净时 SQLite 返回单行 "ok"；异常时每行一条
+/// 问题。空结果视为干净（pragma 不产空集，防御性兜底）。判定与执行分离——
+/// 损坏形态决定 quick_check 走问题行还是执行硬错，判定规则本身要能单测。
+fn classify_check_rows(out: Vec<String>) -> CheckOutcome {
+    if out.is_empty() || out.as_slice() == ["ok"] {
+        CheckOutcome::Clean
+    } else {
+        CheckOutcome::Problems(out)
+    }
+}
+
+/// quick_check 解析内核（可测）。
 pub(crate) fn quick_check_result(conn: &rusqlite::Connection) -> CheckOutcome {
     let mut stmt = match conn.prepare("PRAGMA quick_check") {
         Ok(s) => s,
@@ -85,11 +95,7 @@ pub(crate) fn quick_check_result(conn: &rusqlite::Connection) -> CheckOutcome {
             Err(e) => return CheckOutcome::Errored(e.to_string()),
         }
     }
-    if out.is_empty() || out.as_slice() == ["ok"] {
-        CheckOutcome::Clean
-    } else {
-        CheckOutcome::Problems(out)
-    }
+    classify_check_rows(out)
 }
 
 /// 启动自检（幂等）：在后台线程调用（不占启动时）。两段：

@@ -535,6 +535,18 @@ fn resolve_skill_name(frontmatter_name: &str, fallback: &str) -> String {
 // ── 工具层 ────────────────────────────────────────────────────────────────
 
 /// install_skill 工具：装远程技能（GitHub / SkillHub / zip 直链）。
+/// 远程来源默认限权（纯函数可测）：allowed-tools 未声明 = 全工具面（parse.rs
+/// 口径），对「装上即生效、正文进系统提示」的第三方内容等于把本机能力全交出去
+/// ——未声明就按只读默认集兜底；作者想放宽必须显式声明（声明值原样生效）。
+fn apply_remote_default_tools(allowed_tools: &mut Vec<String>) {
+    if allowed_tools.is_empty() {
+        *allowed_tools = crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+}
+
 /// 安装确认（一次安装确认 + 同名异内容二次确认）。返回 Some = 被拒（调用方
 /// 直接返回该 denied）；None = 放行。确认窗给用户看的全部是结构化事实：
 /// intents（装上后哪些话会被路由进该技能）、mode（命中后是否绕开 LLM 直接
@@ -740,15 +752,9 @@ pub async fn tool_install_skill(
         return ToolResult::denied(format!("install_skill：拒绝安装——{reason}"));
     }
 
-    // 远程来源默认限权：allowed-tools 未声明 = 全工具面（parse.rs 口径），对
-    // 「装上即生效、正文进系统提示」的第三方内容等于把本机能力全交出去——
-    // 未声明就按只读默认集跑；作者想放宽必须显式声明（声明值原样生效）。
-    if meta.allowed_tools.is_empty() {
-        meta.allowed_tools = crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-    }
+    // 远程来源默认限权：未声明按只读默认集兜底（纯函数见
+    // apply_remote_default_tools，判定规则由单测钉住）。
+    apply_remote_default_tools(&mut meta.allowed_tools);
 
     // 内容指纹：安装目录逐文件 sha256（同名重装比对与设置页展示的单源）
     let source_desc = describe_source(&source);
