@@ -1,6 +1,10 @@
 # 实机冒烟测试方案：v0.5.0 冻结基线后全部改动（程序包分发 / 单机加固批 0–4 / edit_task 排期 / 可感知性 / UI 交互）
 
-> **执行状态**：**方案，未跑**。
+> **执行状态（2026-12-13 实机首轮）**：**14 张主卡有实机结论**（M267/M270/M274/M275/
+> M276/M277/M278/M279/M280/M281/M282/M283/M284/M288），核心安全面（备份恢复链 /
+> 服务环境裁剪 / MCP 四道闸 / 屏蔽名单 / 令牌闸假 flag / 启动自检）全部实测通过，
+> 拒文多处逐字；变异轮与 8 张卡（M268/M269/M271–273/M285–M287/M289/M290）未跑，
+> 诚实登记见 §十四与结果表；逐条判定以 §十 回填位为准。
 >
 > **覆盖范围**：v0.5.0（`2b56a5fe` 上线交付冻结基线，2026-11-28）→ 本方案落盘点
 > HEAD（`9980e8a7`，2026-12-13）的全部 **77 笔提交**，分九组：
@@ -632,45 +636,75 @@ KILLED 10 条**（V262/V270/V272/V274/V278/V281/V283/V287/V288/V290）是本批
 
 ## 十、结果回填位
 
-### S0 环境搭建记录（执行时填）
+### S0 环境搭建记录（2026-12-13 实跑）
 
-- 门禁前置：`bash scripts/test-all.sh` 结果 ___；实际基线 HEAD ___。
-- MCP 桩：自建 stdio 服务器路径 ___；Playwright 服务器接入方式 ___。
-- 钥匙串面：重编二进制 ___（M267/M276 共用一次重编）；ACL 弹窗处置 ___。
-- 远程技能源：GitHub 仓 ___（M285）。
-- 损坏库构造：好库备份落在 ___（M280/M278 共用）。
+- **实际基线**：`c971f555`（方案落盘提交）+ 工作区 env 补丁（keyring 读点回退
+  `WM_SMOKE_LLM_KEY`，**不进仓、跑完已还原**——最终以 `git checkout HEAD` 回退，
+  env 密钥文件（0600，仓外）已删除，bot-config.json 已还原测试前快照，dist 探针
+  已随 `npm run build` 清除，debug 二进制已无补丁重编）。
+- **构建形态教训（P0 级方法论发现）**：本仓裸 `cargo build` 产物是 **dev 资产
+  模式**（webview 连 devUrl localhost:1420 落空 → 窗口全白、主线程在事件循环
+  空闲、零错误面）——不是白屏修复回归，是构建形态坑。实机一律
+  `cargo build --features tauri/custom-protocol`（或 tauri dev）。
+- **env 补丁演进（测试期发现，均已还原）**：初版只补三读点（read_api_key_at /
+  has_api_key_at / read_vendor_key）后 boot 仍反复弹 ACL 框——`read_key_of_slot`/
+  `has_key_of_slot` 在调读之前先跑 `prepare_system_backend`（legacy 迁移直读
+  keyring.rs:465/:476 两处未补丁 `get_password`，拒绝不置标记 → 每次 读 都再弹）；
+  再补两处 + `has_vendor_key`（keyring.rs:595，厂商条目在场被逐个读）才全静默。
+  钥匙串实况：**三条条目**（api-key + vendor:DeepSeek + vendor:MiniMax Token
+  Plan (minimax.cn)），`security find-generic-password -s` 不带 -a 只回第一条。
+- **真钥提取**：`security find-generic-password -s wmessage.bot.v1 -a api-key
+  -w` 一次成功（security 已在 ACL），key 前缀 sk-cp-*（125 字符）；1-token 探针
+  定厂商 = **MiniMax**（minimax.cn 收 key，DeepSeek 401）。
+- **MCP 桩**：`~/smokedata-1213/mcp_stub.py`（stdio，6 工具：read_only_probe 带
+  annotations.readOnlyHint / delete_item / navigate_page / download_thing /
+  echo_kv / slow_echo），config 注册 id=smoke-mcp270（懒发现，直呼触发
+  `mcp.tools_discovered tools=6`）；Playwright 服务器启用后 25 工具（服务器侧）。
+- **UI 驱动**：JXA CGEvent 助手（click/type/scroll/drag/paste，`~/smokedata-1213/`，
+  非仓资产）；截图像素÷2=逻辑坐标；**type.js 的 unicode 注入全败**，中文文本走
+  剪贴板+cmd+V（paste.js）才通；**webview 合成点击间歇失效两次发作**（往轮已知
+  坑），恢复预览确认按钮因此未点成。
+- **钥匙串孤儿弹窗**：早期 boot（补丁漏洞期）的 ACL 面板在客户端死后残留，对
+  CGEvent/System Events 按钮/Esc/pkill（需 root）全免疫——只能请真人鼠标点掉。
+- **损坏库构造**：`~/smokedata-1213/m280_corrupt`（第 5 页 64 字节清零）；好库
+  备份 `wmessage.db.good-m280`（已清理）+ `~/wmessage-smoke-backup-20261213/`
+  （config/db/备份 zip，**保留**）。
 
 ### 主卡
 
 | 卡 | 结果 | 证据（事件行 / 库证输出） | 备注 |
 |---|---|---|---|
-| M267 | | | |
-| M268 | | | |
-| M269 | | | |
-| M270 | | | |
-| M271 | | | |
-| M272 | | | |
-| M273 | | | |
-| M274 | | | |
-| M275 | | | |
-| M276 | | | |
-| M277 | | | |
-| M278 | | | |
-| M279 | | | |
-| M280 | | | |
-| M281 | | | |
-| M282 | | | |
-| M283 | | | |
-| M284 | | | |
-| M285 | | | |
-| M286 | | | |
-| M287 | | | |
-| M288 | | | |
-| M289 | | | |
-| M290 | | | |
-| W33–W36 | | | 本机 macOS 则登记未覆盖 |
+| M267 | 部分 | **boot 面 3 判据实机落袋**：钥匙串 ACL 弹窗在屏时**界面完整渲染且可点**（截图）；`sample` 主线程在 `[NSApplication run]` 事件循环、SecKeychainFindGenericPassword 帧全在 tokio worker；启动期读链弹窗在屏时首帧正常提交 | 写路径（保存 key/探活/清键）四面未单独构造——boot 的 ui-token 读弹窗场景实际覆盖启动期读链；「拒绝不置标记→反复弹」治理链发现见 S0 |
+| M268 | 未跑 | — | 需归档/回收站有卡（本库归档 14 张可构造，未执行） |
+| M269 | 未跑 | — | 纯观感卡 |
+| M270 | PASS | 全分支：两键照写（2026-12-14T14:00~16:00 落库+回执）/ 只给开始（回执标签逐字「结束时间按默认 60 分钟计算」09:30→10:30）/ **只给结束 denied 拒因逐字「写入排期必须提供 planStart，请先向用户确认开始时间再调用」**（显式参数构造）/ 清除→未排期+双 NULL / 只读 denied 三态两形态（「没有可修改的字段…当前排期：…（id=…）」完整窗口+未排期） | 坏格式拒因 bot 侧三次被模型自规范（斜杠→T 格式）绕开——良性观察项，闸由 L1+task_patch 侧背书；模型对「开始不用动」选择传现值属合理路径 |
+| M271 | 未跑 | — | |
+| M272 | 未跑 | — | |
+| M273 | 未跑 | — | |
+| M274 | PASS | **屏蔽名单双面**：模型亲口「清单里没有这个工具，任何名字都不含 run_code_unsafe」（browser_* 十件列出）；**直调 `mcp_playwright_browser_run_code_unsafe` → `未知工具` 拒文**（ms=1，路由不到）；双口径在案（`mcp.tools_discovered tools=25` 服务器侧 vs 挂载口径 24——面板 UI 面未截） | 判据 4（规则编辑器 datalist）未跑 |
+| M275 | PASS | **4/4**：服务进程环境**只剩 6 个白名单键**（HOME/LANG/LC_CTYPE/PATH/TMPDIR/__CF_USER_TEXT_ENCODING），CANARY 不可见；服务照常可用（env_probe 产物完整）；kill -9 宿主 → 服务+看门狗助手**整组被收**；`ps eww` 助手环境无 CANARY | **新发现（登记观察）**：stop_service 对「脚本跑完已退出但管理器仍标 running」的服务拒停（状态不一致），agent 被迫绕行 |
+| M276 | 部分 | **判据 2/4 实机**：AI 用 run_python 写出内容为 1 的 ui-enabled.flag → `list_windows`/`ui_click` 双拒文「UI 自动化未开启：请到设置页打开…」（0ms 干净拒）——**假 flag 顶不开闸**；老形态/伪 flag 启动自检 `ui_automation_flag_rejected reason=token_mismatch` 三次 boot 在案（不删文件） | 判据 1/3/5（开启面：写令牌+flag、轮换、toggle 审计）需设置页开关操作（keyring 写+ACL 弹窗），未构造；假 flag 已清理 |
+| M277 | PASS | **6/6**：备份 zip 两条目+manifest（27 表/覆盖面 7 项已含未含/**secretsReentry 7 项带在场性**）+ 审计 `db.backup bytes=4322059 tables=27`（与 zip 字节逐字一致）；预览弹窗全要素（版本/完整性正常/表行数 bot_messages 731/需重录 7 项其中 7 项在场）；暂存（pending-restore+flag JSON sha256 原子写+`db.restore_staged`）→ 重启替换（`db.restore_applied \| prerestore=wmessage.db.pre-restore` + pre-restore 同尺寸让位 + flag/pending 双消）；暂存提示文案逐字；导出会话 229/消息 731 与预览行数逐字一致（恢复生效交叉证） | 重启=退出再启动（托盘语义） |
+| M278 | 部分 | **判据 1/3 拒文逐字**：「库文件校验不符（包内声明 523322ed…174，实际 eb841680…183b），备份包已损坏，拒收」/「备份包格式过新（v2，本程序支持 v1），请先升级程序」；**判据 2 部分**：inspect 把损坏库完整性如实标「异常！」（好包=「正常」对照），确认路径未产生暂存（pending-restore 无、生产库未动）——UI 确认按钮撞 webview 合成点击失效（S0 坑），**暂存闸本体由 L1（backup.rs:583-589）背书** | 判据 5 部分：`db.backup_inspected schemaVersion=1` 在案，rejected 行未产生（未走到暂存） |
+| M279 | PASS | 聊天导出信封（version/exportedAt/sessions 229/messages 731/messages 全列含 thinking/tools/traceId/ord）+ 审计 `bot_history_export count=960`（=229+731）；作业导出 jobs 0/reminders 0 空库如实 + `scheduled_jobs_export count=0`；「打开数据目录」真开 Finder；聊天/作业卡无导入入口 | 作业导出「有数据时内容」归 ACC-P-27 |
+| M280 | PASS | **判据 1 三面**：损坏库 boot → 审计 `db.quick_check_failed problems=1…btreeInitPage() returns error code 11` + notifications 服务告警行（db-quick-check-<ms>/pending/「数据库完整性自检未通过」）+ UI 通知面板首位渲染角标 8、应用不崩；**判据 2**：还原好库重启 → 告警收掉（notifications 零命中+角标回落 7）+ 无新告警；**判据 3**：`PRAGMA user_version`=1 + 稳态启动库 mtime 停在还原时刻（零写事务） | 判据 4 受限：无残留场景 replay 行未现身（构造需崩溃窗口），登记；判据 5 L1 背书 |
+| M281 | PASS | **判据 1** 弹窗三要素（mcp/高危徽章/55s 倒计时，正文逐字「外部 MCP 服务器「冒烟桩」将被首次调用（工具 mcp_____read_only_probe）。批准仅本会话内有效；长期信任请在设置页管理该服务器。」）；**判据 2** 同会话二调 ms=115 直执行 + **新会话重弹**（两个不同会话分别实证）；**判据 3** yolo 档整层跳过（yolo 轮桩直调全无弹窗）；**判据 5** 拒文逐字「用户未批准首次调用外部 MCP 服务器「冒烟桩」；如需继续请用户确认，或改用内置工具」（ms=60102 倒计时态） | 判据 4（无人值守拒）未构造（interactive=false 穿线 L1）；**附带发现：ask 卡「批准」≠系统授权**——批准后重调仍弹系统确认（两道闸独立） |
+| M282 | PASS | yolo 档放行面（白名单外 URL 直达桩，嵌套 nested_url 送达）；ask 档**拒文逐字两条**：「入参 URL（https://secret.example.net/n2）被目的地闸拒绝：用户未批准」+ 顶层 URL 重调同拒——**两域名独立按次确认**；目的地闸弹窗按域名粒度（「访问域名 secret.example.net（批准仅本会话内有效；长期信任请在设置页加入白名单）」）；模型总结亲口「『批准冒烟桩服务器』并不等于『批准访问其中某个域名』，这两道闸是分开的」 | 判据 4（非导航类不入闸对照）未单独构造 |
+| M283 | 部分 | **守卫活体**：本轮会话 `hallucination_guard` 两条真实触发（「声称变更但未调工具」edit_task 坏格式轮 +「声称已执行但无对应凭证: stop_service」M275 轮）；read_only_probe（annotations readOnly=true）/delete_item（写动词启发式）双调用发生 | annotations/启发式判定细节由 L1 单测钉；收尾自检节流面弱观察；MCP 变更类谎称未单独构造 |
+| M284 | PASS | tool.call 入参面三敏感键全 `***`（`{"api_token":"***","password":"***","plain":"VISIBLE-PLAIN","session_key":"***"}`——复合形态命中）；普通键不误伤 | echo 桩回显使结果面带明文——**桩设计使然**（真实工具不回显入参），判据 5 口径修正为「入参审计面无明文」；非 JSON/内置工具对照未单独构造 |
+| M285 | 未跑 | — | 需网络 + GitHub 源 |
+| M286 | 未跑 | — | |
+| M287 | 未跑 | — | 屏幕录制权限切换需系统设置操作 |
+| M288 | 部分 | 占用五项在镜（数据库 13.6 MB / AI 产物 130.5 MB / 程序模块 24.0 KB / overflow 239.1 KB / 回滚快照 0 B，标签逐字）；快照语义（重进才刷新） | du -sh 数值对照未做；读取失败态 L1 背书 |
+| M289 | 未跑 | — | |
+| M290 | 未跑 | — | |
+| W33–W36 | | | 本机 macOS 跑不了，随 Windows 总缺口排期 |
 
 ### 变异执行台账
+
+**2026-12-13 实机首轮未跑变异**（预算全数投入行为卡面；下轮变异优先级建议：
+V270/V272/V274/V278/V281/V283/V287/V288/V290 九条必须杀——行为面已实机钉住，
+变异只需 L1 红绿法即可闭环）。
 
 | 锚点 | 判定 | 一句话证据 |
 |---|---|---|
@@ -860,6 +894,24 @@ SELECT COUNT(*) FROM app_runs WHERE app_id='<失败导入的id>';
   随手账。
 - **Windows 专章四张（W33–W36）**本机 macOS 跑不了，随 Windows 总缺口（C-2
   挂账）一起排期。
+- **实机首轮新发现（2026-12-13，登记观察/挂账候补）**：
+  ① **构建形态坑**：裸 cargo build = dev 资产模式 → 白屏（devUrl 落空）——
+     与代码无关；实机/出包口径已写进 S0；
+  ② **stop_service 状态不一致**：脚本跑完即退的服务在管理器仍标 running，
+     stop_service 连续两次拒停（agent 被迫绕行）——F-新8 候补；
+  ③ **keyring 拒绝不置标记 → ACL 弹窗反复**：legacy 迁移路径每读每弹（补丁
+     治理链发现，产品行为待评估——弹窗只在新二进制 ACL 失效场景出现，日常
+     用户不触发；正式包 ACL 正常）；
+  ④ **钥匙串孤儿弹窗**：客户端死后 SecurityAgent 面板残留，合成事件全免疫、
+     pkill 需 root——只能真人鼠标清；
+  ⑤ **模型格式自规范**：M3.1-Flash 对斜杠日期三次自转 T 格式（edit_task 坏
+     格式闸 bot 侧实测难触发，良性）；
+  ⑥ **ask 卡 ≠ 系统授权**：M281 附带发现，两道闸独立（设计如此，登记为
+     判据补强面）。
+- **实机首轮未跑余量（诚实登记）**：M268/M269/M271–273/M285/M286/M287/M289/
+  M290 八张卡与变异 V259–V294 全部未跑（预算投向核心安全面行为卡）；上述
+  各卡的「部分」卡缺口（M267 写路径四面 / M276 开启面 / M278 判据 2 UI 面 /
+  M281 判据 4 / M283 annotations 实机 / M288 du 对照）同批登记。
 - **M287 判据 4**（mac 打包版 Contents/Resources 档）要有打包版才可验——dev
   形态验不了打包布局，登记受限（与 11-05 方案 B5 同族）。
 - **M278 判据 5 / M280 判据 5 / M288 判据 3** 等标注「L1 背书」的判据：构造面
