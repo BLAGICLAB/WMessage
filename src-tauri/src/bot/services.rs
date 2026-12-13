@@ -489,8 +489,8 @@ use observe::{evaluate_resources, write_resource_warning};
 use serialize::total_rss_mb;
 #[cfg(test)]
 use start::{
-    build_command, classify_ready_failure, exited_event_kv, head_chars, ready_failure_message,
-    resolve_ready_failure, tail_chars, ReadyFailureSnapshot, ReadyOutcome,
+    build_command, classify_ready_failure, exited_event_kv, head_chars, promote_running,
+    ready_failure_message, resolve_ready_failure, tail_chars, ReadyFailureSnapshot, ReadyOutcome,
 };
 
 #[cfg(test)]

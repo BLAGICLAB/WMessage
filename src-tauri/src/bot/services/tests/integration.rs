@@ -328,6 +328,56 @@ fn every_allowlisted_launcher_has_a_construction_arm() {
     }
 }
 
+/// 打印完就退的脚本不得被登记成「运行中」。
+///
+/// readyPattern 命中与进程退出几乎同时发生：watcher 已经把状态翻成终态，就绪路径
+/// 若再无条件写 Running，就会把终态盖掉——watcher 线程此时已经结束，此后没有任何
+/// 写点能纠正它，`stop_service` 会对死 pid 永远报「进程仍在运行」，名额也被永久占住。
+#[test]
+fn print_and_exit_script_is_never_registered_as_running() {
+    let Some((py, _)) = long_running_launcher() else {
+        eprintln!("跳过：环境里没有 python3");
+        return;
+    };
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    app.manage(crate::app_state::AppState::default());
+
+    // 不 flush：stdout 是文件（块缓冲），文本要到进程退出才落盘——命中时进程已经不在了。
+    let req = StartRequest {
+        command: py,
+        args: vec!["-c".to_string(), "print('READY')".to_string()],
+        cwd: std::env::temp_dir(),
+        name: String::new(),
+        ready_pattern: Some("READY".to_string()),
+        ready_timeout_secs: 10,
+        session_id: None,
+    };
+    let err = match do_start(&handle, &req) {
+        Ok(out) => panic!(
+            "打印完就退的脚本不得被登记成运行中的服务（id={}，状态={:?}）",
+            out.id,
+            list_all(&handle)[0].state
+        ),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("启动后立即退出"),
+        "失败归因要点名「它自己退了」，不能落到「未就绪」那支：{err}"
+    );
+
+    let all = list_all(&handle);
+    assert!(
+        all.iter().all(|s| !s.state.is_active()),
+        "登记表里不许留下活动态的僵尸行：{all:?}"
+    );
+    // 留着行也只能是已退出：再停一次如实报「已经退了」，不是「进程仍在运行」。
+    for s in &all {
+        let o = stop_service(&handle, &s.id, "test").expect("已退出的服务再停一次不报错");
+        assert_eq!(o.method, "already_exited");
+    }
+}
+
 /// AI 拉起的服务子进程不得继承宿主全量环境：宿主里放一个伪造密钥，子进程必须
 /// 看不见它，而 PATH 这类地基变量必须还在（裁剪退化成「环境清空」的话服务起不来）。
 ///

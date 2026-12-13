@@ -208,7 +208,7 @@ pub(crate) fn do_start<R: tauri::Runtime>(
     );
 
     // 就绪判定
-    let outcome = match &req.ready_pattern {
+    let mut outcome = match &req.ready_pattern {
         Some(pattern) => wait_ready_pattern(app, &entry, pattern, req.ready_timeout_secs, &id),
         None => {
             std::thread::sleep(Duration::from_millis(LIVENESS_CONFIRM_MS));
@@ -223,6 +223,13 @@ pub(crate) fn do_start<R: tauri::Runtime>(
             }
         }
     };
+
+    // 就绪提升（原子）：状态已不是 Starting 就拒绝——watcher 在就绪判定之后把进程
+    // 记成了终态（打印完就退 / 启动窗口里被停），归入「启动后立即退出」失败处理。
+    let ready_snapshot = tail_text(&stdout_path, READY_SNAPSHOT_BYTES);
+    if outcome == ReadyOutcome::Ready && !promote_running(&entry, &ready_snapshot) {
+        outcome = ReadyOutcome::Exited;
+    }
 
     if outcome != ReadyOutcome::Ready {
         // 就绪超时 / 提前退出：主动收掉这个服务，别留半死不活的东西
@@ -286,13 +293,7 @@ pub(crate) fn do_start<R: tauri::Runtime>(
         return Err(msg);
     }
 
-    // 就绪：固化 stdout 尾部快照（不参与后续截断）+ 记审计
-    let ready_snapshot = tail_text(&stdout_path, READY_SNAPSHOT_BYTES);
-    {
-        let mut guard = entry.lock().unwrap_or_else(|e| e.into_inner());
-        guard.ready_snapshot = Some(ready_snapshot.clone());
-        guard.state = ServiceState::Running;
-    }
+    // 就绪：记审计（状态与 stdout 尾部快照已在上面原子提升）
     crate::audit::write_event(
         app,
         AuditLevel::Info,
@@ -307,6 +308,23 @@ pub(crate) fn do_start<R: tauri::Runtime>(
     );
 
     Ok(StartOutcome { id })
+}
+
+/// 就绪提升（原子 compare-and-set）：只有状态仍是 `Starting` 才写 `Running`
+/// 并固化 stdout 尾部快照。返回是否提升成功。
+///
+/// 状态不是 `Starting` 就必须拒绝：watcher 线程在就绪判定之后已经把进程记成了终态
+/// （打印完就退的脚本、或启动窗口里被停）。此时无条件写 `Running` 会把终态覆盖掉，
+/// 而 watcher 线程已经结束，此后没有任何写点能纠正它——`stop_service` 会对死 pid
+/// 永远报「进程仍在运行」，并发名额也被这条僵尸行永久占住。
+pub(super) fn promote_running(entry: &ServiceEntry, ready_snapshot: &str) -> bool {
+    let mut guard = entry.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.state != ServiceState::Starting {
+        return false;
+    }
+    guard.ready_snapshot = Some(ready_snapshot.to_string());
+    guard.state = ServiceState::Running;
+    true
 }
 
 /// 就绪判定的结果。
