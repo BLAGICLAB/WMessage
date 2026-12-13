@@ -441,6 +441,43 @@ fn grant_server(sid: &str, server_id: &str) {
 /// 确认，批准记会话。无人值守（interactive=false：程序页运行 / eval）不弹窗
 /// 直接拒；yolo 档是用户显式全放行，整层跳过（与目的地闸同口径）。
 /// 返回 Some = 已拒（调用方直接返回）；None = 放行。
+/// 首调确认三段决策（纯函数可测）：grant 缓存命中 → Allow；无人值守（没人看
+/// 弹窗）→ Deny——静默调用外部服务器不可接受，这是能力层最后一条闸；yolo 是
+/// 用户显式全放行 → AllowGrant（放行并记会话缓存）；其余 → Ask（弹确认窗）。
+/// 顺序即语义：grant 优先于无人值守、无人值守优先于 yolo。
+#[derive(Debug)]
+enum FirstCallDecision {
+    Allow,
+    AllowGrant,
+    Deny(String),
+    Ask { detail: String },
+}
+
+fn first_call_decision(
+    granted: bool,
+    interactive: bool,
+    yolo: bool,
+    server_name: &str,
+    func_name: &str,
+) -> FirstCallDecision {
+    if granted {
+        return FirstCallDecision::Allow;
+    }
+    if !interactive {
+        return FirstCallDecision::Deny(format!(
+            "外部 MCP 服务器「{server_name}」未被批准过，无人值守场景不弹确认窗、本次调用拒绝；请改用内置工具或让会话内用户先批准"
+        ));
+    }
+    if yolo {
+        return FirstCallDecision::AllowGrant;
+    }
+    FirstCallDecision::Ask {
+        detail: format!(
+            "外部 MCP 服务器「{server_name}」将被首次调用（工具 {func_name}）。批准仅本会话内有效；长期信任请在设置页管理该服务器。"
+        ),
+    }
+}
+
 async fn confirm_server_once(
     app: &tauri::AppHandle,
     mounted: &McpToolRef,
@@ -448,31 +485,34 @@ async fn confirm_server_once(
     session_id: Option<&str>,
 ) -> Option<crate::bot::registry::ToolResult> {
     let sid = session_id.unwrap_or("");
-    if server_granted(sid, &mounted.server_id) {
-        return None;
-    }
-    if !interactive {
-        return Some(crate::bot::registry::ToolResult::denied(format!(
-            "外部 MCP 服务器「{}」未被批准过，无人值守场景不弹确认窗、本次调用拒绝；请改用内置工具或让会话内用户先批准",
-            mounted.server_name
-        )));
-    }
-    if crate::bot::perm_mode(app) == crate::bot::PermMode::Yolo {
-        grant_server(sid, &mounted.server_id);
-        return None;
-    }
-    let detail = format!(
-        "外部 MCP 服务器「{}」将被首次调用（工具 {}）。批准仅本会话内有效；长期信任请在设置页管理该服务器。",
-        mounted.server_name, mounted.func_name
+    let yolo = crate::bot::perm_mode(app) == crate::bot::PermMode::Yolo;
+    let decision = first_call_decision(
+        server_granted(sid, &mounted.server_id),
+        interactive,
+        yolo,
+        &mounted.server_name,
+        &mounted.func_name,
     );
-    if !crate::bot_slash::ask_user_confirm(app, "mcp", &detail, interactive, session_id).await {
-        return Some(crate::bot::registry::ToolResult::denied(format!(
-            "用户未批准首次调用外部 MCP 服务器「{}」；如需继续请用户确认，或改用内置工具",
-            mounted.server_name
-        )));
+    match decision {
+        FirstCallDecision::Allow => None,
+        FirstCallDecision::AllowGrant => {
+            grant_server(sid, &mounted.server_id);
+            None
+        }
+        FirstCallDecision::Deny(text) => Some(crate::bot::registry::ToolResult::denied(text)),
+        FirstCallDecision::Ask { detail } => {
+            if !crate::bot_slash::ask_user_confirm(app, "mcp", &detail, interactive, session_id)
+                .await
+            {
+                return Some(crate::bot::registry::ToolResult::denied(format!(
+                    "用户未批准首次调用外部 MCP 服务器「{}」；如需继续请用户确认，或改用内置工具",
+                    mounted.server_name
+                )));
+            }
+            grant_server(sid, &mounted.server_id);
+            None
+        }
     }
-    grant_server(sid, &mounted.server_id);
-    None
 }
 
 /// 目的地闸（导航/下载类 MCP 工具，调远端之前）：扫入参里的 URL 型字符串，
@@ -961,6 +1001,41 @@ mod tests {
         assert!(server_granted("sess-1", "srv-a"));
         assert!(!server_granted("sess-2", "srv-a"), "别的会话不继承");
         assert!(!server_granted("sess-1", "srv-b"), "别的服务器不继承");
+    }
+
+    /// V283 锚点（首调三段决策矩阵，顺序即语义）：grant 命中放行（优先）；
+    /// 无人值守直接拒（不得落到 yolo/确认窗）；yolo 放行并记缓存；其余进
+    /// 确认窗（文案点名服务器与工具 + 「批准仅本会话内有效」）。
+    #[test]
+    fn first_call_decision_matrix() {
+        use FirstCallDecision::*;
+        // grant 命中：放行且优先于一切（无人值守也放）
+        assert!(matches!(
+            first_call_decision(true, false, false, "srv", "tool"),
+            Allow
+        ));
+        // 无人值守：直接拒（yolo 也不放——没人在场时 yolo 无意义）
+        match first_call_decision(false, false, true, "冒烟桩", "mcp_____probe") {
+            Deny(text) => {
+                assert!(text.contains("无人值守场景不弹确认窗"), "实际 {text}");
+                assert!(text.contains("冒烟桩"), "拒文点名服务器");
+            }
+            other => panic!("无人值守必须 Deny，实际 {other:?}"),
+        }
+        // yolo：显式全放行，记缓存
+        assert!(matches!(
+            first_call_decision(false, true, true, "srv", "tool"),
+            AllowGrant
+        ));
+        // 其余：进确认窗，文案三要素
+        match first_call_decision(false, true, false, "冒烟桩", "mcp_____probe") {
+            Ask { detail } => {
+                assert!(detail.contains("冒烟桩"), "点名服务器");
+                assert!(detail.contains("mcp_____probe"), "点名工具");
+                assert!(detail.contains("批准仅本会话内有效"), "会话级语义");
+            }
+            other => panic!("默认应进确认窗，实际 {other:?}"),
+        }
     }
 
     fn server(id: &str, name: &str, tools: Vec<Tool>) -> (String, String, Vec<Tool>) {
