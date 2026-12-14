@@ -345,7 +345,7 @@ src-tauri/src/
 │   ├── bot/services/serialize.rs (114) 序列化面：服务条目 → JSON（给模型看）+
 │   │                        受管服务全景快照（合计 RSS / 合计告警 / 本平台能否采样；
 │   │                        采不到时给 null 而不是 0——「没判」不是「没占用」）
-│   ├── bot/services/start.rs (528) 启动面：白名单逐臂构造（源码层不存在「变量 → 进程名」
+│   ├── bot/services/start.rs (546) 启动面：白名单逐臂构造（源码层不存在「变量 → 进程名」
 │   │                        的路径）+ 登记表占位（查与占在同一把锁里完成）+
 │   │                        就绪等待（stdout 匹配正则 / 无 pattern 时的短存活确认）+
 │   │                        就绪失败归因（端口违规 > 非法正则 > 进程自己退 > 等超时；
@@ -364,7 +364,7 @@ src-tauri/src/
 │   │                        审计行分得清「我们杀的」与「它自己退的」
 │   ├── bot/services/tests/canary.rs (291) 采集金丝雀：采样自称成功却看不见宿主必在监听的端口
 │   │                        = 采集失明；盲 / 空的区分、转折审计、巡检先过金丝雀再进判定
-│   ├── bot/services/tests/integration.rs (356) 集成用例：真起一个受管服务、真停它、
+│   ├── bot/services/tests/integration.rs (406) 集成用例：真起一个受管服务、真停它、
 │   │                        setsid 逃逸子孙回收、不继承 run_python 的 rlimit
 │   ├── bot/services/tests/logs.rs (72) 日志截断：截断后保尾、低于上限不动、
 │   │                        append 续写不留空洞
@@ -372,7 +372,7 @@ src-tauri/src/
 │   │                        采样一轮、告警落审计与通知中心、采不到 ≠ 没占用
 │   ├── bot/services/tests/port_gate.rs (173) 端口 / 监听地址闸：flag 解析、loopback 判定、
 │   │                        L1-L3 判据、动态保留集
-│   └── bot/services/tests/state.rs (45) 启动白名单与状态机：白名单逐臂构造 +
+│   └── bot/services/tests/state.rs (113) 启动白名单与状态机：白名单逐臂构造 +
 │   │                        只有活着的状态算占名额
 ├── bot/config/          BotConfig/ApiProvider/PermMode/KeySlot（bot-config.json，key 走系统 keyring）；
 │   ├── bot/config/mod.rs  模块声明
