@@ -6,6 +6,24 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-14（周一）v0.6.0 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `898eb771`）：
+- `wmessage_0.6.0_x64-setup.exe` 91,816,870 B，SHA256
+  `230e90b23e5cc7e14e2c946976f2bdeff88e18a6973a16bb08814576302c5891`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.6.0 → 固定资产 URL）；Release v0.6.0
+  已建并标 Latest（v0.5.0 用户应用内检查更新可达）
+
+**签名变量名再纠偏**：11-19 注记的 `TAURI_SIGNING_PRIVATE_PASSWORD` 是错名，
+12-01 已纠正为 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（空串恒要设）+ 密钥内容
+直传；本次仍先错按旧名设了一次（构建末尾签名步必炸），停掉重起一次过——
+密钥姿势以 12-01 记录为准，11-19 注记作废。
+
+**预检链一次过**：stage-windows-bundle.sh（staging 191 文件 + Windows 目标
+类型检查）零断点——cfg(windows) 面自 11-19 前置拦截以来两轮出包无新断；
+B5（Windows 实机装机冒烟）继续挂账。
+
 ## 2026-12-01（周一）v0.5.0 出包记录：Windows 安装版（tag 前移 + 更新签名）
 
 **tag 前移**：v0.5.0 tag 原指 11-28 冻结点（2b56a5fe），冻结后 17 提交（6 笔
