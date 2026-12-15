@@ -49,7 +49,8 @@ pub fn archive_core(conn: &Connection, id: &str, now_ms: i64) -> Result<App, Com
 }
 
 /// 恢复归档程序 → **草稿**（不是 enabled）：恢复只是把程序放回程序页让它能看见
-/// 能试跑，重新上架得用户满意后由 AI 走 `apps_update_files` 或程序页上架流程
+/// 能试跑，重新上架得用户满意后由 AI 走 `apps_update_files` 或用户在程序页
+/// 点「上架」（`publish_core`）
 pub fn unarchive_core(conn: &Connection, id: &str, now_ms: i64) -> Result<App, CommandError> {
     let cur = db_apps::get_app(conn, id)
         .map_err(CommandError::DbError)?
@@ -66,6 +67,38 @@ pub fn unarchive_core(conn: &Connection, id: &str, now_ms: i64) -> Result<App, C
     let next = App {
         status: mc::STATUS_DRAFT.into(),
         enabled_at: None,
+        updated_at: now_ms,
+        ..cur
+    };
+    db_apps::upsert_app(conn, &next).map_err(CommandError::DbError)?;
+    Ok(next)
+}
+
+// ── 草稿上架（程序页用户动作，纯函数核心，Tauri 命令直调，单测直打） ──
+
+/// 草稿 → 已启用：用户试跑满意后自己在卡片上点。
+///
+/// 只改生命周期（status / enabled_at / updated_at），不碰脚本与附加文件，
+/// **不记版本快照**——上架不是内容变更，版本历史里多一条同内容快照只会误导；
+/// 也不校验是否成功运行过（软约束：确认框里提示，由用户判断）。
+/// 归档程序拒绝（先恢复成草稿再上架）；已是 enabled 幂等返回且不动 updated_at。
+pub fn publish_core(conn: &Connection, id: &str, now_ms: i64) -> Result<App, CommandError> {
+    let cur = db_apps::get_app(conn, id)
+        .map_err(CommandError::DbError)?
+        .ok_or_else(|| CommandError::TaskNotFound(id.to_string()))?;
+    if cur.status == mc::STATUS_ARCHIVED {
+        return Err(CommandError::DomainRule {
+            domain: "apps".into(),
+            reason: format!("程序「{id}」已归档，请先在程序页恢复成草稿再上架"),
+        });
+    }
+    if cur.status == mc::STATUS_ENABLED {
+        return Ok(cur);
+    }
+    let next = App {
+        status: mc::STATUS_ENABLED.into(),
+        // 口径同 update_app_core：非 enabled → enabled 写当前时刻
+        enabled_at: Some(now_ms),
         updated_at: now_ms,
         ..cur
     };

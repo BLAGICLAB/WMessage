@@ -890,6 +890,7 @@ pub fn run() {
             crate::apps::commands::apps_create,
             crate::apps::commands::apps_archive,
             crate::apps::commands::apps_unarchive,
+            crate::apps::commands::apps_publish,
             crate::apps::commands::apps_list_archived,
             crate::apps::commands::apps_delete,
             crate::apps::commands::apps_runs_list,

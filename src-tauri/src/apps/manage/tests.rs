@@ -89,6 +89,67 @@ fn create_builds_contract_dirs() {
     }
 }
 
+#[test]
+fn publish_moves_draft_to_enabled_without_new_version_snapshot() {
+    let (tmp, conn) = temp_db();
+    let dir = tmp.path().join("wage");
+    let (id, name, desc, icon, schema, script, files, manual) = create_args("wage");
+    create_app_core(
+        &dir, &conn, &id, &name, &desc, &icon, &schema, &script, &files, &manual, None, 1,
+    )
+    .unwrap();
+    assert_eq!(
+        db_apps::list_app_version_metas(&conn, "wage", 100)
+            .unwrap()
+            .len(),
+        1,
+        "创建后应只有一条版本快照"
+    );
+
+    let next = publish_core(&conn, "wage", 50).unwrap();
+    assert_eq!(next.status, "enabled");
+    assert_eq!(next.enabled_at, Some(50));
+    assert_eq!(next.updated_at, 50);
+    assert_eq!(next.created_at, 1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app.py")).unwrap(),
+        script,
+        "上架不该碰脚本"
+    );
+    assert_eq!(
+        db_apps::list_app_version_metas(&conn, "wage", 100)
+            .unwrap()
+            .len(),
+        1,
+        "上架是生命周期动作，不产生版本快照"
+    );
+    let stored = db_apps::get_app(&conn, "wage").unwrap().unwrap();
+    assert_eq!(stored.status, "enabled");
+}
+
+#[test]
+fn publish_is_idempotent_for_enabled_and_rejects_archived() {
+    let (_tmp, conn) = temp_db();
+    let enabled = seed_enabled(&conn, "done");
+    // 已启用：幂等返回，不动 updated_at（否则按最近更新排序会凭空跳）
+    let again = publish_core(&conn, &enabled.id, 200).unwrap();
+    assert_eq!(again.status, mc::STATUS_ENABLED);
+    assert_eq!(again.updated_at, 1000);
+    assert_eq!(again.enabled_at, Some(1000));
+
+    // 归档程序不受理上架（先恢复成草稿）
+    let archived = seed_enabled(&conn, "old");
+    archive_core(&conn, &archived.id, 100).unwrap();
+    let err = publish_core(&conn, &archived.id, 200).unwrap_err();
+    assert!(err.to_string().contains("已归档"), "{err}");
+    assert_eq!(
+        db_apps::get_app(&conn, "old").unwrap().unwrap().status,
+        mc::STATUS_ARCHIVED
+    );
+
+    assert!(publish_core(&conn, "no-such-app", 200).is_err());
+}
+
 /// 更新与回滚同样补齐契约目录：目录被用户误删后，下一次写盘就要恢复
 #[test]
 fn update_and_restore_rebuild_missing_contract_dirs() {

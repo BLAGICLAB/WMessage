@@ -324,6 +324,20 @@ pub async fn apps_unarchive(app: AppHandle, id: String) -> CommandResult<App> {
     .map_err(|e| CommandError::from(format!("程序恢复线程 join 失败：{e}")))?
 }
 
+/// 草稿上架（程序页用户动作）：用户试跑满意后点卡片上的「上架」，
+/// 草稿 → 已启用。只改生命周期、不记版本快照；归档程序拒绝（先恢复）
+#[tauri::command]
+pub async fn apps_publish(app: AppHandle, id: String) -> CommandResult<App> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _g = crate::db::lock_db_write();
+        let conn = crate::db::open_db(&app2).map_err(CommandError::DbError)?;
+        crate::apps::manage::publish_core(&conn, &id, crate::db::now_ms())
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("程序上架线程 join 失败：{e}")))?
+}
+
 /// 彻底删除归档程序：库内三张表的行 + 程序目录全部抹掉，不可逆。
 /// 只受理已归档程序——归档视图里那个删除键是唯一入口。
 #[tauri::command]

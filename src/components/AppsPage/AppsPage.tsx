@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
+  ArrowUp,
   Boxes,
   Check,
   CircleX,
@@ -33,6 +34,7 @@ import {
   openAppOutput,
   parseInputSchema,
   pickInputFiles,
+  publishApp,
   restoreAppVersion,
   runApp,
   unarchiveApp,
@@ -121,6 +123,27 @@ export function AppsPage() {
       reload();
     } catch (e) {
       handleCommandError(e, "恢复程序");
+    }
+  };
+
+  const handlePublish = async (a: App) => {
+    const lastRun = lastRuns[a.id];
+    // 软约束：不拦上架，只在还没有成功运行记录时把这件事说清
+    const noSuccessYet =
+      lastRun === null || (lastRun !== undefined && lastRun.status !== "ok");
+    const ok = await confirm({
+      title: "上架程序",
+      message: noSuccessYet
+        ? `把「${a.name}」从草稿上架为已启用？\n注意：还没有成功运行记录，建议先点「运行」试跑通过再上架。`
+        : `把「${a.name}」从草稿上架为已启用？上架后草稿徽章消失，之后仍可继续修改。`,
+      okLabel: "上架",
+    });
+    if (!ok) return;
+    try {
+      await publishApp(a.id);
+      reload();
+    } catch (e) {
+      handleCommandError(e, "上架程序");
     }
   };
 
@@ -275,6 +298,7 @@ export function AppsPage() {
               lastRun={lastRuns[a.id]}
               running={running === a.id}
               onRun={() => void handleRun(a)}
+              onPublish={() => void handlePublish(a)}
               onArchive={() => handleArchive(a)}
               onExport={() => setExportTarget(a)}
               onChanged={reload}
@@ -326,6 +350,7 @@ function AppCard({
   running,
   archived,
   onRun,
+  onPublish,
   onArchive,
   onExport,
   onRestore,
@@ -338,6 +363,8 @@ function AppCard({
   /** 已归档视图：不显示运行按钮，历史/回滚也不开放；给恢复 + 彻底删除 */
   archived?: boolean;
   onRun?: () => void;
+  /** 草稿上架（仅草稿卡显示；确认后草稿 → 已启用） */
+  onPublish?: () => void;
   /** 程序页的垃圾桶 = 归档（脚本与数据保留，可在「已归档」里恢复） */
   onArchive?: () => void;
   /** 导出成 zip 包（发给同事） */
@@ -409,6 +436,17 @@ function AppCard({
               <Play size={12} aria-hidden />
             )}
             {running ? "运行中…" : "运行"}
+          </button>
+        )}
+        {!archived && app.status === "draft" && onPublish && (
+          <button
+            type="button"
+            className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-3 text-xs font-medium text-[var(--t1)]"
+            onClick={onPublish}
+            title="试跑满意后上架为已启用（上架后草稿徽章消失，仍可继续修改）"
+          >
+            <ArrowUp size={12} aria-hidden />
+            上架
           </button>
         )}
         <div className="flex-1" />

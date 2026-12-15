@@ -87,6 +87,12 @@ export function unarchiveApp(id: string): Promise<App> {
   return invoke<App>("apps_unarchive", { id });
 }
 
+/** 草稿上架（程序页用户动作）：试跑满意后自己点，草稿 → 已启用。
+ *  只改生命周期、不产生版本快照；归档程序后端拒绝（先恢复成草稿）。 */
+export function publishApp(id: string): Promise<App> {
+  return invoke<App>("apps_publish", { id });
+}
+
 /** 彻底删除归档程序：库内三张表的行 + 程序目录全部抹掉，**不可逆**。
  *  后端只受理已归档程序——归档视图里那个删除键是唯一入口。
  *  `data/`（AI 预置）、`input/`（你自己放的数据）、`output/`（产物）都在目录内，

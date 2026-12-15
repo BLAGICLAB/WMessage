@@ -188,6 +188,78 @@ describe("AppsPage", () => {
     expect(screen.getByText("3 个")).toBeInTheDocument();
   });
 
+  it("草稿卡有「上架」按钮（已启用卡没有）：确认后调 apps_publish，上架后徽章消失", async () => {
+    const user = userEvent.setup();
+    let apps = APPS;
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_publish") {
+        apps = apps.map((a) =>
+          a.id === args?.id
+            ? { ...a, status: "enabled", enabledAt: 123 }
+            : a,
+        );
+        return Promise.resolve(apps.find((a) => a.id === args?.id));
+      }
+      if (cmd === "apps_list_active") return Promise.resolve(apps);
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await screen.findByText("竞品截图归档");
+    // 只有草稿卡有「上架」；两张已启用卡没有
+    expect(screen.getAllByRole("button", { name: /^上架$/u })).toHaveLength(1);
+    // 草稿还没有成功运行记录 → 确认文案里如实提示（但不拦上架）
+    await user.click(screen.getByRole("button", { name: /^上架$/u }));
+    expect(askMock).toHaveBeenCalled();
+    const confirmText = JSON.stringify(askMock.mock.calls[0]);
+    expect(confirmText).toContain("还没有成功运行记录");
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_publish", {
+        id: "ai-draft",
+      }),
+    );
+    // 上架后重拉列表：草稿徽章与上架按钮都消失
+    await waitFor(() =>
+      expect(screen.queryByText("草稿")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: /^上架$/u }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("草稿已有成功运行记录时，上架确认不再提示先试跑", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_runs_list") {
+        if (args?.appId === "ai-draft") return Promise.resolve([RUN_OK]);
+        return routeInvoke(cmd, args ?? {});
+      }
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await screen.findByText("竞品截图归档");
+    // 等每条卡的上次运行查询落地（ai-draft 也有成功记录了）
+    await waitFor(() =>
+      expect(screen.getAllByText(/上次成功/)).toHaveLength(2),
+    );
+    await user.click(screen.getByRole("button", { name: /^上架$/u }));
+    expect(askMock).toHaveBeenCalled();
+    const confirmText = JSON.stringify(askMock.mock.calls[0]);
+    expect(confirmText).not.toContain("还没有成功运行记录");
+  });
+
+  it("取消上架确认就不发 apps_publish", async () => {
+    const user = userEvent.setup();
+    askMock.mockResolvedValue(false);
+    render(<AppsPage />);
+    await screen.findByText("竞品截图归档");
+    await user.click(screen.getByRole("button", { name: /^上架$/u }));
+    expect(askMock).toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "apps_publish",
+      expect.anything(),
+    );
+  });
+
   it("点「运行」调 apps_run 并显示完成横幅（含耗时与摘要）", async () => {
     render(<AppsPage />);
     await screen.findByText("工资单匹配");
