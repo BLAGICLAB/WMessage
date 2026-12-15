@@ -23,6 +23,7 @@ use crate::py::runtime::{self, PyRunResult};
 pub mod commands;
 pub mod manage;
 pub mod package;
+pub mod session;
 
 /// runner 结果（含哨兵解析 + 产物路径）。serde camelCase 出给前端
 #[derive(Serialize, Debug, Clone)]
@@ -120,8 +121,15 @@ pub fn run(
     let run_id = {
         let _g = db::lock_db_write();
         let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
-        db::record_app_run(&conn, &app.id, now_ms, "running", process_generation())
-            .map_err(|e| e.to_string())?
+        db::record_app_run(
+            &conn,
+            &app.id,
+            now_ms,
+            "running",
+            process_generation(),
+            "batch",
+        )
+        .map_err(|e| e.to_string())?
     };
     crate::audit_event!(
         app_handle,
@@ -129,6 +137,7 @@ pub fn run(
         "apps.run_started",
         "app" => app.id.clone(),
         "run_id" => run_id,
+        "kind" => "batch",
         "timeout_secs" => timeout_secs.map(|s| s.to_string()).unwrap_or_default(),
     );
     let started = Instant::now();
@@ -256,6 +265,229 @@ pub fn run(
         truncated,
         duration_ms,
     })
+}
+
+/// 把 session 的 done 结果拼成与 batch 哨兵同形的 `resultJson`：
+/// summary 单独给出时补成对象里的 `summary` 键，非对象 result 包进 `result` 键。
+fn session_result_json(
+    summary: Option<&str>,
+    result: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (summary, result) {
+        (_, Some(serde_json::Value::Object(mut o))) => {
+            if let Some(s) = summary {
+                o.entry("summary".to_string())
+                    .or_insert_with(|| serde_json::Value::String(s.to_string()));
+            }
+            Some(serde_json::Value::Object(o))
+        }
+        (Some(s), Some(other)) => Some(serde_json::json!({"summary": s, "result": other})),
+        (Some(s), None) => Some(serde_json::json!({"summary": s})),
+        (None, Some(other)) => Some(other),
+        (None, None) => None,
+    }
+}
+
+/// 跑一个 session 程序的完整生命周期：登记 running 行 → NDJSON 会话 →
+/// 结算终态行（ok / failed / timeout / stopped）→ 返回与 batch 同形的结果。
+///
+/// 与 batch `run` 的差别只在执行器：进程启动共用 `py::runtime` 的沙箱启动路径，
+/// 产物目录同样经 `argv[2]` 传入并建好。
+#[allow(clippy::too_many_arguments)]
+pub fn run_session(
+    app: &App,
+    script_rel: &str,
+    params: Option<&str>,
+    timeout_secs: Option<u64>,
+    app_handle: &AppHandle,
+    stop: Option<&StopToken>,
+    host: &mut dyn FnMut(&serde_json::Value) -> Option<session::SessionAction>,
+) -> Result<AppRunResult, String> {
+    let now_ms = db::now_ms();
+    let dir = app_dir(app_handle, &app.id);
+    let script_abs = dir.join(script_rel_path(script_rel)?);
+    if !script_abs.exists() {
+        return Err(format!(
+            "脚本文件不存在：{}（app_dir={}）",
+            script_abs.display(),
+            dir.display()
+        ));
+    }
+    ensure_contract_dirs(&dir).map_err(|e| format!("建程序目录失败：{e}"))?;
+    sweep_stale_runs(app_handle);
+    let run_id = {
+        let _g = db::lock_db_write();
+        let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
+        db::record_app_run(
+            &conn,
+            &app.id,
+            now_ms,
+            "running",
+            process_generation(),
+            "session",
+        )
+        .map_err(|e| e.to_string())?
+    };
+    crate::audit_event!(
+        app_handle,
+        crate::audit::AuditLevel::Info,
+        "apps.run_started",
+        "app" => app.id.clone(),
+        "run_id" => run_id,
+        "kind" => "session",
+        "timeout_secs" => timeout_secs.map(|s| s.to_string()).unwrap_or_default(),
+    );
+    let started = Instant::now();
+    let output_dir = dir.join("output").join(run_id.to_string());
+    if let Err(e) = std::fs::create_dir_all(&output_dir) {
+        mark_run_failed(
+            app_handle,
+            run_id,
+            started.elapsed().as_millis() as i64,
+            "failed",
+            &format!("建产物目录失败：{e}"),
+        );
+        return Err(format!("建产物目录失败：{e}"));
+    }
+    let script_text = match std::fs::read_to_string(&script_abs) {
+        Ok(t) => t,
+        Err(e) => {
+            mark_run_failed(
+                app_handle,
+                run_id,
+                started.elapsed().as_millis() as i64,
+                "failed",
+                &format!("读脚本失败：{e}"),
+            );
+            return Err(format!("读脚本失败：{e}"));
+        }
+    };
+    let mut audit = |line: &str| crate::py::audit::py_audit(app_handle, line);
+    match session::run(
+        &script_text,
+        params,
+        &dir,
+        &output_dir,
+        timeout_secs,
+        stop,
+        host,
+        &mut audit,
+    ) {
+        Ok(out) => {
+            let duration_ms = out.duration_ms;
+            let summary_raw = out.summary.or_else(|| {
+                out.result
+                    .as_ref()
+                    .and_then(|r| r.get("summary"))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.to_string())
+            });
+            let result_json = session_result_json(summary_raw.as_deref(), out.result);
+            let summary = bound_summary(summary_raw, run_id);
+            {
+                let _g = db::lock_db_write();
+                let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
+                if let Err(e) = db::finish_app_run(
+                    &conn,
+                    run_id,
+                    now_ms.saturating_add(duration_ms as i64),
+                    duration_ms as i64,
+                    "ok",
+                    summary.as_deref(),
+                ) {
+                    eprintln!("[apps] 回写会话运行结果失败，行暂留 running（清扫兜底）：{e}");
+                    return Err(e.to_string());
+                }
+                crate::audit_event!(
+                    app_handle,
+                    crate::audit::AuditLevel::Info,
+                    "apps.run_finished",
+                    "app" => app.id.clone(),
+                    "run_id" => run_id,
+                    "status" => "ok",
+                    "duration_ms" => duration_ms as i64,
+                );
+            }
+            Ok(AppRunResult {
+                run_id,
+                app_id: app.id.clone(),
+                output_dir: output_dir.to_string_lossy().to_string(),
+                result_json,
+                summary,
+                stdout: String::new(),
+                stderr: out.stderr,
+                exit_code: Some(0),
+                truncated: out.truncated,
+                duration_ms,
+            })
+        }
+        Err(e)
+            if matches!(
+                e.kind,
+                session::SessionFailKind::StartFailed
+                    | session::SessionFailKind::Timeout
+                    | session::SessionFailKind::Stopped
+            ) =>
+        {
+            let (status, summary) = match e.kind {
+                session::SessionFailKind::StartFailed => {
+                    ("failed", format!("运行启动失败：{}", e.msg))
+                }
+                session::SessionFailKind::Timeout => ("timeout", e.msg.clone()),
+                session::SessionFailKind::Stopped => ("stopped", e.msg.clone()),
+                session::SessionFailKind::Script => unreachable!(),
+            };
+            mark_run_failed(
+                app_handle,
+                run_id,
+                started.elapsed().as_millis() as i64,
+                status,
+                &summary,
+            );
+            Err(summary)
+        }
+        Err(e) => {
+            // 脚本/协议失败与 batch 的 exit_code != 0 同口径：落 failed 行 + 返回失败结果
+            let duration_ms = e.duration_ms;
+            let summary = bound_summary(Some(e.msg), run_id);
+            {
+                let _g = db::lock_db_write();
+                let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
+                if let Err(err) = db::finish_app_run(
+                    &conn,
+                    run_id,
+                    now_ms.saturating_add(duration_ms as i64),
+                    duration_ms as i64,
+                    "failed",
+                    summary.as_deref(),
+                ) {
+                    eprintln!("[apps] 回写会话失败结果失败，行暂留 running（清扫兜底）：{err}");
+                    return Err(err.to_string());
+                }
+                crate::audit_event!(
+                    app_handle,
+                    crate::audit::AuditLevel::Info,
+                    "apps.run_finished",
+                    "app" => app.id.clone(),
+                    "run_id" => run_id,
+                    "status" => "failed",
+                    "duration_ms" => duration_ms as i64,
+                );
+            }
+            Ok(AppRunResult {
+                run_id,
+                app_id: app.id.clone(),
+                output_dir: output_dir.to_string_lossy().to_string(),
+                result_json: None,
+                summary,
+                stdout: String::new(),
+                stderr: e.stderr,
+                exit_code: Some(1),
+                truncated: e.truncated,
+                duration_ms,
+            })
+        }
+    }
 }
 
 /// 失败态回写（DB 层，纯函数便于单测）：把 running 行改成终态。
@@ -536,6 +768,35 @@ mod tests {
             "{}",
             got.chars().count()
         );
+    }
+    /// session done 结果合成与 batch 哨兵同形：summary 补键不覆写、非对象包 result
+    #[test]
+    fn session_result_json_merges_summary_and_wraps_non_objects() {
+        assert_eq!(
+            session_result_json(Some("完成"), Some(serde_json::json!({"score": 2}))),
+            Some(serde_json::json!({"score": 2, "summary": "完成"}))
+        );
+        assert_eq!(
+            session_result_json(
+                Some("外层"),
+                Some(serde_json::json!({"summary": "内层", "n": 1}))
+            ),
+            Some(serde_json::json!({"summary": "内层", "n": 1})),
+            "result 自带的 summary 不被外层覆盖"
+        );
+        assert_eq!(
+            session_result_json(Some("完成"), Some(serde_json::json!([1, 2]))),
+            Some(serde_json::json!({"summary": "完成", "result": [1, 2]}))
+        );
+        assert_eq!(
+            session_result_json(Some("完成"), None),
+            Some(serde_json::json!({"summary": "完成"}))
+        );
+        assert_eq!(
+            session_result_json(None, Some(serde_json::json!({"a": 1}))),
+            Some(serde_json::json!({"a": 1}))
+        );
+        assert_eq!(session_result_json(None, None), None);
     }
     /// 运行记录必须按失败种类如实上报：超时不是「启动失败」
     #[test]

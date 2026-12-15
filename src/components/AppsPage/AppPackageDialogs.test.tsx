@@ -29,6 +29,7 @@ const APP: App = {
   createdAt: 1,
   updatedAt: 1,
   timeoutSecs: null,
+  runtime: "batch",
 };
 
 function preview(over: Partial<PackagePreview> = {}): PackagePreview {
@@ -47,6 +48,7 @@ function preview(over: Partial<PackagePreview> = {}): PackagePreview {
         scriptPath: "app.py",
         manual: "把流水放进 input/",
         timeoutSecs: 300,
+        runtime: "batch",
         version: 7,
       },
       includesData: true,

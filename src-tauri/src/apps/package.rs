@@ -66,6 +66,9 @@ pub struct PackagedApp {
     pub script_path: String,
     pub manual: String,
     pub timeout_secs: Option<u64>,
+    /// 运行方式：batch（旧包缺省）/ session
+    #[serde(default = "crate::db::apps::default_batch")]
+    pub runtime: String,
     /// 导出时的程序版本号（`app_versions` 最大版本）
     pub version: i64,
 }
@@ -323,6 +326,7 @@ pub fn export_package_core(
             script_path: SCRIPT_ENTRY.to_string(),
             manual: app.manual.clone(),
             timeout_secs: app.timeout_secs,
+            runtime: app.runtime.clone(),
             version,
         },
         includes_data: include_data,
@@ -596,6 +600,7 @@ pub fn load_package(pkg: &Path, work_dir: &Path) -> Result<LoadedPackage, Comman
             reason,
         }
     })?;
+    manage::validate_runtime(&manifest.app.runtime)?;
 
     Ok(LoadedPackage {
         manifest,
@@ -707,7 +712,7 @@ pub fn import_package_core(
     }
 
     let m = &loaded.manifest.app;
-    let created = manage::create_app_core(
+    let created = manage::create_app_core_with_runtime(
         dir,
         conn,
         id,
@@ -719,6 +724,7 @@ pub fn import_package_core(
         &[],
         &m.manual,
         m.timeout_secs,
+        &m.runtime,
         now_ms,
     );
     let app = match created {

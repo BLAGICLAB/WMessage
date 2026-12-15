@@ -85,14 +85,27 @@ pub async fn apps_run(app: AppHandle, args: RunArgs) -> CommandResult<AppRunResu
         tauri::async_runtime::spawn_blocking(move || {
             let guard = crate::bot::StopGuard::new(&app2, false, None);
             let token = guard.token();
-            let r = apps_runner::run(
-                &a,
-                &a.script_path,
-                args.params.as_deref(),
-                Some(timeout),
-                &app2,
-                Some(&token),
-            );
+            let mut no_host = |_: &serde_json::Value| None;
+            let r = if a.runtime == mc::RUNTIME_SESSION {
+                apps_runner::run_session(
+                    &a,
+                    &a.script_path,
+                    args.params.as_deref(),
+                    Some(timeout),
+                    &app2,
+                    Some(&token),
+                    &mut no_host,
+                )
+            } else {
+                apps_runner::run(
+                    &a,
+                    &a.script_path,
+                    args.params.as_deref(),
+                    Some(timeout),
+                    &app2,
+                    Some(&token),
+                )
+            };
             drop(guard);
             r
         })
@@ -232,6 +245,9 @@ pub struct CreateArgs {
     pub status: String,
     /// 声明的单次运行时长（秒）：None = 未声明（运行时用内置默认）
     pub timeout_secs: Option<u64>,
+    /// 运行方式：batch（缺省）/ session（常驻多轮交互）
+    #[serde(default)]
+    pub runtime: Option<String>,
 }
 
 #[tauri::command]
@@ -462,6 +478,7 @@ fn build_app_from_create(app: &AppHandle, args: &CreateArgs) -> Result<App, Comm
     } else {
         None
     };
+    let runtime = crate::apps::manage::normalize_runtime(args.runtime.as_deref())?;
     // M2 起 manifest 契约统一强制（id 分量 / 字段长度 / inputSchema 合法性），
     // 手工上架与 AI 上架同规（`docs/APP-DEV-CONVENTIONS.md` §2）
     crate::apps::manage::validate_app_id(&args.id)?;
@@ -494,6 +511,7 @@ fn build_app_from_create(app: &AppHandle, args: &CreateArgs) -> Result<App, Comm
         created_at: now,
         updated_at: now,
         timeout_secs: crate::apps::manage::normalize_declared_timeout(args.timeout_secs),
+        runtime,
     })
 }
 
@@ -511,6 +529,8 @@ pub mod manifest_contract {
     pub const STATUS_DRAFT: &str = "draft";
     pub const STATUS_ENABLED: &str = "enabled";
     pub const STATUS_ARCHIVED: &str = "archived";
+    pub const RUNTIME_BATCH: &str = "batch";
+    pub const RUNTIME_SESSION: &str = "session";
 }
 
 #[cfg(test)]
@@ -551,5 +571,6 @@ mod tests {
         )
         .expect("缺 timeoutSecs 的旧载荷要能反序列化");
         assert_eq!(args.timeout_secs, None);
+        assert_eq!(args.runtime, None, "缺 runtime 的旧载荷按缺省 batch 处理");
     }
 }

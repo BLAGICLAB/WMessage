@@ -28,6 +28,7 @@ fn seed_enabled(conn: &Connection, id: &str) -> App {
         created_at: 1000,
         updated_at: 1000,
         timeout_secs: None,
+        runtime: "batch".into(),
     };
     db_apps::upsert_app(conn, &app).unwrap();
     app
@@ -623,7 +624,7 @@ fn delete_removes_all_three_tables_and_the_directory() {
         &dir, &conn, &id, &name, &desc, &icon, &schema, &script, &files, &manual, None, 1,
     )
     .unwrap();
-    db_apps::record_app_run(&conn, &id, 2, "ok", "gen-test").unwrap();
+    db_apps::record_app_run(&conn, &id, 2, "ok", "gen-test", "batch").unwrap();
     std::fs::create_dir_all(dir.join("input")).unwrap();
     std::fs::write(dir.join("input").join("本月.xlsx"), b"x").unwrap();
     archive_core(&conn, &id, 3).unwrap();

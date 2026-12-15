@@ -26,7 +26,8 @@ pub const APPS_DDL: &str = "CREATE TABLE IF NOT EXISTS apps (
    enabled_at     INTEGER,
    created_at     INTEGER NOT NULL,
    updated_at     INTEGER NOT NULL,
-   timeout_secs   INTEGER
+   timeout_secs   INTEGER,
+   runtime        TEXT NOT NULL DEFAULT 'batch'
  );";
 
 /// app_runs 表单源 DDL：每次运行的元数据（产物路径在 `data_dir/apps/<id>/output/<run_id>/`）
@@ -38,7 +39,8 @@ pub const APP_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS app_runs (
    duration_ms    INTEGER,
    status         TEXT NOT NULL,
    summary        TEXT,
-   owner_boot_id  TEXT
+   owner_boot_id  TEXT,
+   kind           TEXT NOT NULL DEFAULT 'batch'
  );";
 
 /// app_versions 表单源 DDL：程序本体版本快照（每次创建/更新/回滚存一份完整内容）。
@@ -56,8 +58,14 @@ pub const APP_VERSIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS app_versions (
    manual         TEXT NOT NULL,
    source         TEXT NOT NULL,
    created_at     INTEGER NOT NULL,
+   runtime        TEXT NOT NULL DEFAULT 'batch',
    UNIQUE(app_id, version)
  );";
+
+/// 缺省运行方式 / 运行种类：老程序与老包没有 runtime 字段时一律按 batch 读
+pub fn default_batch() -> String {
+    "batch".into()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +93,9 @@ pub struct App {
     /// 写侧钳到 apps 域独立的 `APPS_MAX_TIMEOUT_SECS`（1800s，不走 run_python
     /// 工具路径的 600s 钳制——声明值 = 生效值）。
     pub timeout_secs: Option<u64>,
+    /// 运行方式：`batch`（默认，一次性脚本）| `session`（常驻多轮交互）
+    #[serde(default = "default_batch")]
+    pub runtime: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -97,14 +108,17 @@ pub struct AppRun {
     pub duration_ms: Option<i64>,
     pub status: String,
     pub summary: Option<String>,
+    /// 运行种类：`batch` | `session`
+    #[serde(default = "default_batch")]
+    pub kind: String,
 }
 
 pub fn upsert_app(conn: &rusqlite::Connection, a: &App) -> Result<(), String> {
     conn.execute(
         "INSERT INTO apps (
             id, name, description, icon, input_schema, script_path, manual, status,
-            enabled_at, created_at, updated_at, timeout_secs
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            enabled_at, created_at, updated_at, timeout_secs, runtime
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(id) DO UPDATE SET
             name=excluded.name,
             description=excluded.description,
@@ -115,7 +129,8 @@ pub fn upsert_app(conn: &rusqlite::Connection, a: &App) -> Result<(), String> {
             status=excluded.status,
             enabled_at=excluded.enabled_at,
             updated_at=excluded.updated_at,
-            timeout_secs=excluded.timeout_secs",
+            timeout_secs=excluded.timeout_secs,
+            runtime=excluded.runtime",
         rusqlite::params![
             a.id,
             a.name,
@@ -129,6 +144,7 @@ pub fn upsert_app(conn: &rusqlite::Connection, a: &App) -> Result<(), String> {
             a.created_at,
             a.updated_at,
             a.timeout_secs,
+            a.runtime,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -170,7 +186,7 @@ pub fn list_archived_apps(conn: &rusqlite::Connection) -> Result<Vec<App>, Strin
 fn list_by_status(conn: &rusqlite::Connection, where_clause: &str) -> Result<Vec<App>, String> {
     let sql = format!(
         "SELECT id, name, description, icon, input_schema, script_path, manual, status,
-                enabled_at, created_at, updated_at, timeout_secs
+                enabled_at, created_at, updated_at, timeout_secs, runtime
          FROM apps WHERE {where_clause} ORDER BY updated_at DESC"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -189,6 +205,7 @@ fn list_by_status(conn: &rusqlite::Connection, where_clause: &str) -> Result<Vec
                 created_at: r.get(9)?,
                 updated_at: r.get(10)?,
                 timeout_secs: r.get(11)?,
+                runtime: r.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -200,7 +217,7 @@ pub fn get_app(conn: &rusqlite::Connection, id: &str) -> Result<Option<App>, Str
     let mut stmt = conn
         .prepare(
             "SELECT id, name, description, icon, input_schema, script_path, manual, status,
-                    enabled_at, created_at, updated_at, timeout_secs
+                    enabled_at, created_at, updated_at, timeout_secs, runtime
              FROM apps WHERE id = ?1",
         )
         .map_err(|e| e.to_string())?;
@@ -219,22 +236,26 @@ pub fn get_app(conn: &rusqlite::Connection, id: &str) -> Result<Option<App>, Str
                 created_at: r.get(9)?,
                 updated_at: r.get(10)?,
                 timeout_secs: r.get(11)?,
+                runtime: r.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
     rows.next().transpose().map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn record_app_run(
     conn: &rusqlite::Connection,
     app_id: &str,
     started_at: i64,
     status: &str,
     owner_boot_id: &str,
+    kind: &str,
 ) -> Result<i64, String> {
     conn.execute(
-        "INSERT INTO app_runs (app_id, started_at, status, owner_boot_id) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![app_id, started_at, status, owner_boot_id],
+        "INSERT INTO app_runs (app_id, started_at, status, owner_boot_id, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![app_id, started_at, status, owner_boot_id, kind],
     )
     .map_err(|e| e.to_string())?;
     Ok(conn.last_insert_rowid())
@@ -264,7 +285,7 @@ pub fn list_app_runs(
 ) -> Result<Vec<AppRun>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, app_id, started_at, finished_at, duration_ms, status, summary
+            "SELECT id, app_id, started_at, finished_at, duration_ms, status, summary, kind
              FROM app_runs WHERE app_id = ?1
              ORDER BY id DESC LIMIT ?2",
         )
@@ -279,6 +300,7 @@ pub fn list_app_runs(
                 duration_ms: r.get(4)?,
                 status: r.get(5)?,
                 summary: r.get(6)?,
+                kind: r.get(7)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -306,6 +328,9 @@ pub struct AppVersion {
     /// create / update / restore
     pub source: String,
     pub created_at: i64,
+    /// 运行方式随内容契约入快照（回滚恢复内容时一并恢复）
+    #[serde(default = "default_batch")]
+    pub runtime: String,
 }
 
 /// 版本列表行（不含 script/manual 大文本）
@@ -335,8 +360,8 @@ pub fn insert_app_version(conn: &rusqlite::Connection, v: &AppVersion) -> Result
     conn.execute(
         "INSERT INTO app_versions (
             app_id, version, name, description, icon, input_schema, script, manual,
-            source, created_at
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            source, created_at, runtime
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         rusqlite::params![
             v.app_id,
             v.version,
@@ -348,6 +373,7 @@ pub fn insert_app_version(conn: &rusqlite::Connection, v: &AppVersion) -> Result
             v.manual,
             v.source,
             v.created_at,
+            v.runtime,
         ],
     )
     .map(|_| ())
@@ -393,7 +419,7 @@ pub fn get_app_version(
     let mut stmt = conn
         .prepare(
             "SELECT id, app_id, version, name, description, icon, input_schema, script,
-                    manual, source, created_at
+                    manual, source, created_at, runtime
              FROM app_versions WHERE app_id = ?1 AND version = ?2",
         )
         .map_err(|e| e.to_string())?;
@@ -411,6 +437,7 @@ pub fn get_app_version(
                 manual: r.get(8)?,
                 source: r.get(9)?,
                 created_at: r.get(10)?,
+                runtime: r.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?;

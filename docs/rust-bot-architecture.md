@@ -1,13 +1,13 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 359 个文件、约 16.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 361 个文件、约 16.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1380)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
+├── lib.rs (1381)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
 │                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
 ├── app_state.rs (292)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
 │                        14 张执行期表 + 「全局状态总表」文档；详见 §2.1
@@ -642,11 +642,16 @@ src-tauri/src/
 ├── apps/manage.rs       领域核 + 三个 bot 工具（apps_list / apps_create / apps_update_files，
 │                        整文件集提交）+ manifest 校验 + 版本快照/回滚/滚动 100 版
 ├── apps/manage/tests.rs apps 领域单测（manifest 校验 / 版本快照 / 回滚 / 文件集提交）
-├── apps/package.rs (1101) 程序包：导出打 zip（manifest.json + app.py + 可选 data/）、
+├── apps/manage/runtime_tests.rs (286) runtime 字段单测（老库迁移缺省 / 非法值拒绝 /
+│                        版本快照与回滚恢复）
+├── apps/session.rs (1001) 程序 session 运行时：常驻 Python 子进程 + stdin/stdout
+│                        NDJSON 协议 v1（SessionMachine / 单行 64KB 限长 / 连续坏行
+│                        终止 / UI 预算 / 超时停止收尾；与 batch 共用 py 沙箱启动路径）
+├── apps/package.rs (1107) 程序包：导出打 zip（manifest.json + app.py + 可选 data/）、
 │                        载入校验（条目白名单 / 包级限额 / sha256 / 格式版本）、
 │                        预览、导入落草稿（复用 create_app_core，失败回滚不留半份）、
 │                        依赖扫描（ast 扫 import + 环境探针映射）；三个 tauri 命令
-├── apps/package/tests.rs (557) 程序包锚点单测（导出往返 / 白名单 / zip slip / 改包 /
+├── apps/package/tests.rs (648) 程序包锚点单测（导出往返 / 白名单 / zip slip / 改包 /
 │                        id 冲突 / 孤儿目录 / 回滚 / 依赖分类）
 │
 │─ 路由/守卫
@@ -1020,10 +1025,12 @@ flowchart TD
 ### `apps/`
 - `apps/commands.rs`
 - `apps/manage.rs`
+- `apps/manage/runtime_tests.rs`
 - `apps/manage/tests.rs`
 - `apps/mod.rs`
 - `apps/package.rs`
 - `apps/package/tests.rs`
+- `apps/session.rs`
 
 ### `bot/`
 - `bot/compaction.rs`

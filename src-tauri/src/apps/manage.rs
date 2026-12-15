@@ -223,6 +223,29 @@ pub fn declared_timeout_clamped(raw: Option<u64>) -> bool {
     }
 }
 
+/// runtime 取值校验：只接受 batch（默认，一次性脚本）或 session（常驻多轮交互）
+pub fn validate_runtime(raw: &str) -> Result<(), CommandError> {
+    if matches!(raw, mc::RUNTIME_BATCH | mc::RUNTIME_SESSION) {
+        return Ok(());
+    }
+    Err(CommandError::InvalidArgument {
+        field: "runtime".into(),
+        value: raw.to_string(),
+        reason: "runtime 只接受 batch 或 session".into(),
+    })
+}
+
+/// 创建路径的 runtime 归一化：缺省 = batch（老程序/老载荷无需带这个字段）
+pub fn normalize_runtime(raw: Option<&str>) -> Result<String, CommandError> {
+    match raw {
+        None => Ok(mc::RUNTIME_BATCH.into()),
+        Some(v) => {
+            validate_runtime(v)?;
+            Ok(v.to_string())
+        }
+    }
+}
+
 /// inputSchema 校验：合法 JSON + 文件夹/表单二选一 + 表单字段 type 三选一 +
 /// key 非空且不重复（M2 新增；`docs/APP-DEV-CONVENTIONS.md` §3/§5）
 pub fn validate_input_schema(raw: &str) -> Result<(), String> {
@@ -566,6 +589,7 @@ pub fn ensure_app_absent(conn: &Connection, id: &str) -> Result<(), CommandError
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create_app_core(
     dir: &Path,
     conn: &Connection,
@@ -580,10 +604,44 @@ pub fn create_app_core(
     timeout_secs: Option<u64>,
     now_ms: i64,
 ) -> Result<App, CommandError> {
+    create_app_core_with_runtime(
+        dir,
+        conn,
+        id,
+        name,
+        description,
+        icon,
+        input_schema,
+        script,
+        files,
+        manual,
+        timeout_secs,
+        mc::RUNTIME_BATCH,
+        now_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_app_core_with_runtime(
+    dir: &Path,
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    description: &str,
+    icon: &str,
+    input_schema: &str,
+    script: &str,
+    files: &[(String, String)],
+    manual: &str,
+    timeout_secs: Option<u64>,
+    runtime: &str,
+    now_ms: i64,
+) -> Result<App, CommandError> {
     validate_app_id(id)?;
     ensure_app_absent(conn, id)?;
     validate_manifest_meta(name, description, icon, manual)?;
     validate_input_schema(input_schema).map_err(reason_to_invalid())?;
+    validate_runtime(runtime)?;
     validate_script(script)?;
     let extra = validate_extra_files(files)?;
     // 建目录契约（data/ input/ output/ 一并建好，幂等）——顺带建出程序目录本身
@@ -602,6 +660,7 @@ pub fn create_app_core(
         created_at: now_ms,
         updated_at: now_ms,
         timeout_secs: normalize_declared_timeout(timeout_secs),
+        runtime: runtime.to_string(),
     };
     // 落库 + 版本快照同一事务：快照写不进去 = 整体没发生（库是真相源）
     let tx = conn
@@ -643,6 +702,7 @@ pub fn record_app_version(
         manual: a.manual.clone(),
         source: source.to_string(),
         created_at: now_ms,
+        runtime: a.runtime.clone(),
     };
     db_apps::insert_app_version(conn, &v).map_err(CommandError::DbError)?;
     db_apps::trim_app_versions(conn, &a.id, APP_VERSIONS_KEEP).map_err(CommandError::DbError)
@@ -690,6 +750,12 @@ pub fn restore_version_core(
         // 声明的运行时长**不进版本快照**：回滚回的是内容与 manifest，
         // 运行预算属于当前这台机器上的运行条件，回滚不该顺手改掉它
         timeout_secs: cur.timeout_secs,
+        // runtime 属于内容契约（executor 形态），随快照回滚恢复
+        runtime: if snap.runtime.is_empty() {
+            mc::RUNTIME_BATCH.to_string()
+        } else {
+            snap.runtime.clone()
+        },
     };
     let tx = conn
         .unchecked_transaction()
@@ -722,6 +788,41 @@ pub fn update_app_core(
     timeout_secs: Option<u64>,
     now_ms: i64,
 ) -> Result<App, CommandError> {
+    update_app_core_with_runtime(
+        dir,
+        conn,
+        id,
+        script,
+        files,
+        name,
+        description,
+        icon,
+        input_schema,
+        manual,
+        status,
+        timeout_secs,
+        None,
+        now_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_app_core_with_runtime(
+    dir: &Path,
+    conn: &Connection,
+    id: &str,
+    script: Option<&str>,
+    files: &[(String, String)],
+    name: Option<&str>,
+    description: Option<&str>,
+    icon: Option<&str>,
+    input_schema: Option<&str>,
+    manual: Option<&str>,
+    status: Option<&str>,
+    timeout_secs: Option<u64>,
+    runtime: Option<&str>,
+    now_ms: i64,
+) -> Result<App, CommandError> {
     let cur = db_apps::get_app(conn, id)
         .map_err(CommandError::DbError)?
         .ok_or_else(|| CommandError::TaskNotFound(id.to_string()))?;
@@ -752,6 +853,7 @@ pub fn update_app_core(
         && manual.is_none()
         && status.is_none()
         && timeout_secs.is_none()
+        && runtime.is_none()
     {
         return Err(CommandError::InvalidArgument {
             field: "id".into(),
@@ -775,6 +877,13 @@ pub fn update_app_core(
             s.to_string()
         }
         None => cur.input_schema.clone(),
+    };
+    let runtime = match runtime {
+        Some(r) => {
+            validate_runtime(r)?;
+            r.to_string()
+        }
+        None => cur.runtime.clone(),
     };
     validate_manifest_meta(name, description, icon, manual)?;
     if let Some(s) = script {
@@ -803,6 +912,7 @@ pub fn update_app_core(
         created_at: cur.created_at,
         updated_at: now_ms,
         timeout_secs,
+        runtime,
     };
     // 落库 + 版本快照同一事务（口径同创建核）
     let tx = conn
@@ -857,6 +967,23 @@ fn timeout_field(v: &serde_json::Value) -> Result<Option<u64>, CommandError> {
                 value: val.to_string(),
                 reason: "timeoutSecs 必须是整数秒（非负；0 = 取消声明）".into(),
             }),
+    }
+}
+
+/// runtime 入参：缺省/null = 未传（创建=batch，更新=保持不变）；字符串须为 batch/session
+fn runtime_field(v: &serde_json::Value) -> Result<Option<String>, CommandError> {
+    match v.get("runtime") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => {
+            let r = s.trim();
+            validate_runtime(r)?;
+            Ok(Some(r.to_string()))
+        }
+        Some(other) => Err(CommandError::InvalidArgument {
+            field: "runtime".into(),
+            value: other.to_string(),
+            reason: "runtime 只接受 batch 或 session".into(),
+        }),
     }
 }
 
@@ -959,10 +1086,15 @@ pub async fn tool_apps_create(app: &AppHandle, args: &str) -> ToolResult {
         Ok(t) => t,
         Err(e) => return ToolResult::denied(format!("apps_create：{e}")),
     };
+    let runtime = match runtime_field(&v) {
+        Ok(Some(r)) => r,
+        Ok(None) => mc::RUNTIME_BATCH.to_string(),
+        Err(e) => return ToolResult::denied(format!("apps_create：{e}")),
+    };
     crate::bot::audit_log(
         app,
         &format!(
-            "apps_create | {} | files: {} timeout: {}",
+            "apps_create | {} | files: {} timeout: {} runtime: {}",
             crate::bot::escape_for_log(&id, 100),
             files.len(),
             crate::bot::escape_for_log(
@@ -971,6 +1103,7 @@ pub async fn tool_apps_create(app: &AppHandle, args: &str) -> ToolResult {
                     .unwrap_or_else(|| "-".into()),
                 20
             ),
+            crate::bot::escape_for_log(&runtime, 20),
         ),
     );
     let owned = app.clone();
@@ -981,7 +1114,7 @@ pub async fn tool_apps_create(app: &AppHandle, args: &str) -> ToolResult {
         // fs + 事务写，与其他写口同闸串行（页面手工上架可并发）
         let _g = crate::db::lock_db_write();
         let conn = db::open_db(&owned).map_err(|e| e.to_string())?;
-        create_app_core(
+        create_app_core_with_runtime(
             &dir,
             &conn,
             &id,
@@ -993,6 +1126,7 @@ pub async fn tool_apps_create(app: &AppHandle, args: &str) -> ToolResult {
             &files,
             &manual,
             timeout_secs,
+            &runtime,
             db::now_ms(),
         )
         .map_err(|e| e.to_string())
@@ -1056,10 +1190,15 @@ pub async fn tool_apps_update_files(app: &AppHandle, args: &str) -> ToolResult {
         Ok(t) => t,
         Err(e) => return ToolResult::denied(format!("apps_update_files：{e}")),
     };
+    // runtime 缺省 = 保持不变
+    let runtime = match runtime_field(&v) {
+        Ok(r) => r,
+        Err(e) => return ToolResult::denied(format!("apps_update_files：{e}")),
+    };
     crate::bot::audit_log(
         app,
         &format!(
-            "apps_update_files | {} | script: {} files: {} status: {} timeout: {}",
+            "apps_update_files | {} | script: {} files: {} status: {} timeout: {} runtime: {}",
             crate::bot::escape_for_log(&id, 100),
             script.is_some(),
             files.len(),
@@ -1070,6 +1209,7 @@ pub async fn tool_apps_update_files(app: &AppHandle, args: &str) -> ToolResult {
                     .unwrap_or_else(|| "-".into()),
                 20
             ),
+            crate::bot::escape_for_log(runtime.as_deref().unwrap_or("-"), 20),
         ),
     );
     let owned = app.clone();
@@ -1079,7 +1219,7 @@ pub async fn tool_apps_update_files(app: &AppHandle, args: &str) -> ToolResult {
         // fs 重写 + 事务落库，与其他写口同闸串行（页面回滚/手工上架可并发）
         let _g = crate::db::lock_db_write();
         let conn = db::open_db(&owned).map_err(|e| e.to_string())?;
-        update_app_core(
+        update_app_core_with_runtime(
             &dir,
             &conn,
             &id,
@@ -1092,6 +1232,7 @@ pub async fn tool_apps_update_files(app: &AppHandle, args: &str) -> ToolResult {
             manual.as_deref(),
             status.as_deref(),
             timeout_secs,
+            runtime.as_deref(),
             db::now_ms(),
         )
         .map_err(|e| e.to_string())
@@ -1129,3 +1270,6 @@ pub async fn tool_apps_update_files(app: &AppHandle, args: &str) -> ToolResult {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod runtime_tests;

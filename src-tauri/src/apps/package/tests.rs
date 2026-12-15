@@ -25,6 +25,7 @@ fn app_row(id: &str) -> App {
         created_at: 1000,
         updated_at: 1000,
         timeout_secs: Some(300),
+        runtime: "batch".into(),
     }
 }
 
@@ -81,6 +82,15 @@ fn write_raw_zip(path: &Path, entries: &[(&str, &[u8])]) {
 }
 
 fn manifest_json(files: &[(&str, &[u8])], format_version: u32) -> Vec<u8> {
+    manifest_json_with_runtime(files, format_version, None)
+}
+
+/// 手搓清单（`runtime: None` = 老版本导出器，无该字段）。
+fn manifest_json_with_runtime(
+    files: &[(&str, &[u8])],
+    format_version: u32,
+    runtime: Option<&str>,
+) -> Vec<u8> {
     let files: Vec<serde_json::Value> = files
         .iter()
         .map(|(p, c)| {
@@ -91,16 +101,20 @@ fn manifest_json(files: &[(&str, &[u8])], format_version: u32) -> Vec<u8> {
             })
         })
         .collect();
+    let mut app = serde_json::json!({
+        "id": "demo", "name": "n", "description": "", "icon": "📦",
+        "inputSchema": r#"{"kind":"folder"}"#, "scriptPath": "app.py",
+        "manual": "", "timeoutSecs": null, "version": 1
+    });
+    if let Some(runtime) = runtime {
+        app["runtime"] = serde_json::json!(runtime);
+    }
     serde_json::to_vec(&serde_json::json!({
         "format": PACKAGE_FORMAT,
         "formatVersion": format_version,
         "exportedAt": 1,
         "exportedBy": { "appVersion": "0.5.0", "platform": std::env::consts::OS },
-        "app": {
-            "id": "demo", "name": "n", "description": "", "icon": "📦",
-            "inputSchema": r#"{"kind":"folder"}"#, "scriptPath": "app.py",
-            "manual": "", "timeoutSecs": null, "version": 1
-        },
+        "app": app,
         "includesData": false,
         "files": files,
         "deps": { "python": [], "unknownImports": [], "scanned": true },
@@ -129,6 +143,83 @@ fn export_without_data_writes_manifest_and_script_only() {
     assert_eq!(loaded.manifest.app.timeout_secs, Some(300));
     assert_eq!(loaded.script, SCRIPT);
     assert!(loaded.data_files.is_empty(), "默认不带 data/");
+}
+
+#[test]
+fn export_writes_runtime_and_session_round_trips_into_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_db_tmp, conn) = temp_db();
+    let dir = make_app_dir(tmp.path(), "demo", &[]);
+    let out = tmp.path().join("demo-v3.zip");
+    let mut app = app_row("demo");
+    app.runtime = "session".into();
+
+    export_package_core(
+        &app,
+        3,
+        &dir,
+        false,
+        PackageDeps::default(),
+        1_700_000_000_000,
+        exported_by(),
+        &out,
+    )
+    .unwrap();
+
+    let f = File::open(&out).unwrap();
+    let mut archive = zip::ZipArchive::new(f).unwrap();
+    let mut manifest_entry = archive.by_name("manifest.json").unwrap();
+    let mut raw = String::new();
+    manifest_entry.read_to_string(&mut raw).unwrap();
+    let raw_manifest: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        raw_manifest["app"]["runtime"], "session",
+        "导出清单带 runtime"
+    );
+
+    let loaded = load_package(&out, &tmp.path().join("work")).unwrap();
+    assert_eq!(loaded.manifest.app.runtime, "session");
+
+    let dest = tmp.path().join("apps").join("demo");
+    let created = import_package_core(&dest, &conn, &loaded, None, 1).unwrap();
+    assert_eq!(created.runtime, "session");
+    let row = db::apps::get_app(&conn, "demo").unwrap().unwrap();
+    assert_eq!(row.runtime, "session");
+}
+
+#[test]
+fn legacy_package_without_runtime_defaults_to_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("legacy.zip");
+    let manifest = manifest_json(&[("app.py", SCRIPT.as_bytes())], 1);
+    write_raw_zip(
+        &pkg,
+        &[
+            ("manifest.json", manifest.as_slice()),
+            ("app.py", SCRIPT.as_bytes()),
+        ],
+    );
+
+    let loaded = load_package(&pkg, &tmp.path().join("work")).unwrap();
+    assert_eq!(loaded.manifest.app.runtime, "batch");
+}
+
+#[test]
+fn load_rejects_invalid_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("bad-runtime.zip");
+    let manifest =
+        manifest_json_with_runtime(&[("app.py", SCRIPT.as_bytes())], 1, Some("interactive"));
+    write_raw_zip(
+        &pkg,
+        &[
+            ("manifest.json", manifest.as_slice()),
+            ("app.py", SCRIPT.as_bytes()),
+        ],
+    );
+
+    let err = load_package(&pkg, &tmp.path().join("work")).unwrap_err();
+    assert!(err.to_string().contains("runtime"), "{err}");
 }
 
 #[test]

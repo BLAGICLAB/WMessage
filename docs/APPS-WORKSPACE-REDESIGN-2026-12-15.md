@@ -4,8 +4,9 @@
 > 不连大模型、不花 token、同输入必同输出（见 `docs/APPS-DESIGN-2026-10-15.md`）。
 > 本文只改「程序怎么跑、结果怎么呈现、页面怎么组织」。
 >
-> 状态：**批 0 已落地（2026-12-15）；批 1 起待实施**。当前程序运行仍是 batch
-> 一次性脚本；`session` 运行时与声明式 UI 协议是后续批次，不是已上线能力。
+> 状态：**批 0、批 1 已落地（2026-12-15）；批 2 起待实施**。当前程序运行默认仍是
+> batch 一次性脚本；`session` 已有常驻进程驱动骨架（批 1），声明式节点渲染、
+> `action` 交互与工作台会话展示是批 2 才接入的能力。
 
 ## 一、现状与问题
 
@@ -150,9 +151,15 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
    - 节点全部按数据渲染：文本转义、无 HTML 注入、无任意 JS；样式继承宿主
      主题 token。
    - `file.path` 只允许 `output/<run_id>/` 下的相对路径，越界拒绝。
-- 会话限额：沿用 `timeoutSecs` 作为会话硬上限；空闲超时（批 1 可先按总超时
-  一刀切）；会话结束/程序页离开/应用退出时杀进程组。输出总量沿用 64KB 上限
-  （`session` 的 UI 消息总量另设上限，防刷屏）。
+- 会话限额（批 1 落地值）：沿用 `timeoutSecs` 作为会话硬上限；空闲超时批 1
+  按总超时一刀切（不另设空闲计时）；会话结束/程序页离开/应用退出时杀进程组。
+  单行协议消息 > **64KB** 立即终止并记失败（`truncated=true`）；非法 JSON 行
+  忽略并计数、**连续 3 行**非法终止（合法 JSON 清零计数）；`ui` 消息累计
+  **256KB** 上限防刷屏（超限终止并记 `truncated=true`）；`ready` 的
+  `protocol` 必须为 1（否则拒绝）；stderr 只作诊断日志，不参与协议解析。
+- 批 1 落地边界：`apps_run` 对 `session` 程序走会话驱动（`apps/session.rs`）
+  但宿主传 no-op 回调——只消费 `ready`/`ui`/`done`/`error` 与 `done` 结算，
+  不向程序回发 `action`；声明式节点渲染器与交互通道在批 2 接入。
 - 审批范围：session 不开放网络、不开放 shell；与 batch 相同无额外权限。
 
 ### 3.4 数据与兼容
@@ -167,7 +174,7 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 | 批 | 内容 | 锚点测试 |
 |---|---|---|
 | 0（已落地） | 程序库/工作台拆分；卡片主操作收敛；表单字段收集与校验；结果画布（resultJson/stdout/stderr/截断）；右栏历史/版本 | 表单 required 拦截、number 以数字传递、文件夹保序、取消选文件提示、失败不谎报完成、历史/版本/回滚/上架/归档/删除回归 |
-| 1 | manifest `runtime` + DB 迁移 + 创建/更新/导入导出/版本快照透传 + session 驱动骨架（进程/NDJSON/超时/收尾）+ `app_runs.kind` | 老数据缺省 batch；非法 runtime 拒绝；NDJSON 正常/坏行/超时/停止/单行超限；session 与 batch 共用沙箱；运行行落入终态 |
+| 1（已落地） | manifest `runtime` + DB 迁移 + 创建/更新/导入导出/版本快照透传 + session 驱动骨架（进程/NDJSON/超时/收尾）+ `app_runs.kind` | 老数据缺省 batch；非法 runtime 拒绝；NDJSON 正常/坏行/超时/停止/单行超限；session 与 batch 共用沙箱；运行行落入终态 |
 | 2 | 声明式节点渲染器（8 节点）+ 会话工作台接入 + action 回传 + file 越界拒绝 + 未知节点降级 | 每节点渲染；未知节点降级；action payload；文件路径越界拒；会话结束 UI 置终态 |
 | 3 | 聊天内嵌 inline 卡片 + `apps_invoke` / 定时调用 + PiP（小游戏可选） | 聊天结果卡、定时运行记录 |
 | 4（可选） | 沙箱 Web 运行时（iframe HTML，仅富交互/游戏特例） | sandbox/CSP/消息桥/能力拒绝 |
@@ -187,6 +194,62 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 - 表单字段收集直接在前端工作台完成，`runApp` 的 `params` 语义不变
   （JSON 写入 `params.json`）；开发规范 §3 的「弹窗收集」文案同步为工作台输入区。
 - 后端本批不改；`apps_run` / `##RESULT##` / 文件夹模式顺序保持原样。
+
+## 五之二、批 1 落地位置（2026-12-15）
+
+- **DB 迁移**（`db/apps.rs` + `db/mod.rs`）：`apps.runtime`、`app_runs.kind`、
+  `app_versions.runtime` 三列均 `TEXT NOT NULL DEFAULT 'batch'`，由
+  `ensure_columns` 对老库补列（重复执行幂等）；`AppRun.kind` / `AppVersion.runtime`
+  随之读写。`record_app_run` 新增 `kind` 参数（batch 路径传 `"batch"`，
+  session 路径传 `"session"`）。
+- **manifest 与管理核**（`apps/manage.rs`、`apps/commands.rs`）：新增
+  `validate_runtime` / `normalize_runtime`（只收 `batch` / `session`，缺省
+  `batch`；非法值返回 `InvalidArgument(field=runtime)`）。`create_app_core` 保留
+  为 batch 包装，新增 `create_app_core_with_runtime`；`update_app_core` 保留为
+  「不改 runtime」包装，新增 `update_app_core_with_runtime`（显式传值才校验并改，
+  无变更判断纳入 runtime）。`record_app_version` 写 `runtime`；`restore_version_core`
+  从快照恢复 `runtime`（老快照空值按 batch），`timeoutSecs` 仍保持当前值。
+  `apps_create` 命令（`build_app_from_create`）与 bot 工具 `apps_create` /
+  `apps_update_files` 参数 schema 已加 `runtime`（enum batch/session）。
+- **程序包**（`apps/package.rs`）：`PackagedApp.runtime` 用 serde 缺省值
+  `"batch"` 读旧包；导出写入当前程序 runtime；`load_package` 调
+  `validate_runtime` 拒非法值；`import_package_core` 走
+  `create_app_core_with_runtime`。`formatVersion` 维持 1。
+- **共享沙箱与常驻进程**（`py/runtime.rs`）：从 `run_python_at` 抽出
+  `spawn_sandboxed_python`（seatbelt 出网硬闸 / 环境变量白名单 / rlimit 与 Job
+  Object / 进程组 / 子进程登记同一路径）；新增 `PySessionProc` +
+  `spawn_python_session`（占 Python 并发许可闸、建运行目录、stdin piped、
+  持有 `ChildRegGuard`，Drop 兜底强杀；成功删运行目录、失败保留同 batch）。
+- **协议机与驱动**（`apps/session.rs`）：`SessionMachine`（纯状态机）实现
+  `ready`（校 `protocol == 1`）/ `ui`（累计字节 ≤256KB）/ `done`（summary +
+  result）/ `error` / 未知类型忽略 / 空行跳过 / 连续 3 行非法 JSON 终止；
+  `read_lines_capped` 逐块按行读、单行 >64KB 产 `TooLong` 终止；`run` 驱动
+  常驻进程：发 `init`（protocol/params/appDir/outputDir）→ 收 `ui` 时调 `host`
+  回调（返回 `Some(SessionAction)` 则写 `action` 行，`None` 不回发）→ 进程
+  退出后 2s 宽限排空管道再结算；`done` 给 300ms 自行退出窗口，否则强杀进程组。
+  超时文案 `会话超时（{n}s）已强制终止`、停止 `已停止`、提前退出带 exit code
+  与 stderr 末行。
+- **运行入口**（`apps/mod.rs`、`apps/commands.rs`）：`apps_run` 按
+  `app.runtime == "session"` 分流到 `run_session`（否则原 batch `run`）；
+  `run_session` 同 batch 口径登记 running 行（`kind=session`）、写审计
+  `apps.run_started`（带 `kind`）、建 `output/<run_id>/`、执行、结算终态：
+  `StartFailed`/`Timeout`/`Stopped` 走 `mark_run_failed` 并返回 Err，
+  `Script`（程序 error / 协议失败 / 提前退出）落 `failed` 行并返回
+  `AppRunResult{exitCode: Some(1)}`，`done` 落 `ok` 行并返回
+  `exitCode: Some(0)` 与合成的 `resultJson`（`done.result` 为对象时补 `summary`
+  键、否则包成 `{summary, result}`；摘要统一 300 字截断）。
+- **测试**：`apps/manage/runtime_tests.rs`（老库三表迁移缺省 batch + 幂等 /
+  非法 runtime 创建、更新、工具参数均拒 / create 默认 batch / runtime 入快照、
+  更新缺省保持、显式改 batch、回滚恢复且 timeoutSecs 保持当前）；
+  `apps/session.rs` 内嵌测试（协议机各分支与限额 / 限长读 / 真实 Python
+  init→ready→ui→action→done、单坏行忽略、超长行快速失败、超时、停止令牌、
+  环境变量白名单 canary、app_runs kind 与终态）；`apps/package/tests.rs`
+  （导出写 runtime + session 导入往返、旧包缺 runtime 默认 batch、非法 runtime
+  拒收）；前端 `src/lib/apps.ts` 类型同步（`App.runtime`、`AppRun.kind`、
+  `PackagedApp.runtime`、`CreateAppArgs.runtime?`）与夹具补字段。
+- **未做 / 留批 2**：声明式节点渲染器（8 节点）、工作台会话 UI 与 action
+  回传（批 1 `apps_run` 对 session 用 no-op host）、file 节点越界闸、未知节点
+  降级；无真机验证。
 
 ## 六、参考来源（2026-12 调研）
 

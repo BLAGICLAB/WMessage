@@ -243,15 +243,36 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute_batch(crate::db::apps::APPS_DDL)
         .map_err(|e| e.to_string())?;
     // 老库补列：程序声明的单次运行时长（apps.timeout_secs，NULL = 未声明）
-    ensure_columns(conn, "apps", &[("timeout_secs", "INTEGER")])?;
+    // 与运行方式（apps.runtime，缺省 batch——老程序无需迁移）
+    ensure_columns(
+        conn,
+        "apps",
+        &[
+            ("timeout_secs", "INTEGER"),
+            ("runtime", "TEXT NOT NULL DEFAULT 'batch'"),
+        ],
+    )?;
     conn.execute_batch(crate::db::apps::APP_RUNS_DDL)
         .map_err(|e| e.to_string())?;
     // 睡眠双时钟：活跑的墙龄会跨过 2h 清扫阈值（运行计时用 Instant，合盖不走表），
     // 清扫只收非本世代的行——世代在 spawn 时落列，见 apps::process_generation。
     // 必须在 APP_RUNS_DDL 之后：ensure_columns 对不存在的表做 ALTER 会报错
-    ensure_columns(conn, "app_runs", &[("owner_boot_id", "TEXT")])?;
+    ensure_columns(
+        conn,
+        "app_runs",
+        &[
+            ("owner_boot_id", "TEXT"),
+            ("kind", "TEXT NOT NULL DEFAULT 'batch'"),
+        ],
+    )?;
     conn.execute_batch(crate::db::apps::APP_VERSIONS_DDL)
         .map_err(|e| e.to_string())?;
+    // 老库补列：版本快照的运行方式（缺省 batch）
+    ensure_columns(
+        conn,
+        "app_versions",
+        &[("runtime", "TEXT NOT NULL DEFAULT 'batch'")],
+    )?;
     // 通用持久化副作用队列：状态已写、动作未做的中间态可恢复
     // （notify / subagent_finalize / subagent_dispatch 三 kind）
     conn.execute_batch(crate::db::effects::EFFECT_QUEUE_DDL)

@@ -30,6 +30,11 @@ export interface App {
    * 否则会在默认时长被中途掐掉。写侧已钳到后端天花板（落盘值 = 生效值）。
    */
   timeoutSecs: number | null;
+  /**
+   * 运行方式：`batch`（缺省，跑完出结果）或 `session`（长驻进程，按 NDJSON
+   * 协议与宿主交互）。老数据/老包缺省一律 `batch`。
+   */
+  runtime: "batch" | "session";
 }
 
 /** 单次运行元数据（与 Rust `db::apps::AppRun` 对应） */
@@ -41,6 +46,8 @@ export interface AppRun {
   durationMs: number | null;
   status: string;
   summary: string | null;
+  /** 这次运行走的是哪种运行方式（`batch` / `session`） */
+  kind: "batch" | "session";
 }
 
 /** 一次运行的结果（runner 直出） */
@@ -152,6 +159,8 @@ export interface CreateAppArgs {
   status: "draft" | "enabled" | "archived";
   /** 声明的单次运行时长（秒）；不传/0 = 未声明（运行时用内置默认 60s） */
   timeoutSecs?: number | null;
+  /** 运行方式；不传 = batch */
+  runtime?: "batch" | "session";
 }
 export function createApp(args: CreateAppArgs): Promise<App> {
   return invoke<App>("apps_create", { args });
@@ -202,6 +211,8 @@ interface PackagedApp {
   scriptPath: string;
   manual: string;
   timeoutSecs: number | null;
+  /** 运行方式；老版本导出的包没有该字段，后端按 batch 读入 */
+  runtime: "batch" | "session";
   /** 导出时的程序版本号 */
   version: number;
 }

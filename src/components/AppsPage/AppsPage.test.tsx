@@ -31,6 +31,7 @@ const APPS: App[] = [
     createdAt: 1,
     updatedAt: 1,
     timeoutSecs: null,
+    runtime: "batch",
   },
   {
     id: "daily-report",
@@ -47,6 +48,7 @@ const APPS: App[] = [
     updatedAt: 2,
     // 声明了单次运行时长（转写长录音这类活）→ 卡上要看得见
     timeoutSecs: 1800,
+    runtime: "batch",
   },
   {
     id: "ai-draft",
@@ -61,6 +63,7 @@ const APPS: App[] = [
     createdAt: 1,
     updatedAt: 3,
     timeoutSecs: null,
+    runtime: "batch",
   },
 ];
 
@@ -72,6 +75,7 @@ const RUN_OK: AppRun = {
   durationMs: 1200,
   status: "ok",
   summary: "匹配 32 行",
+  kind: "batch",
 };
 
 /** 被时长上限砍掉的一次运行：状态是 timeout，文案说清是被砍而不是没起来 */
@@ -83,6 +87,7 @@ const RUN_TIMEOUT: AppRun = {
   durationMs: 1_800_000,
   status: "timeout",
   summary: "执行超时（1800s）已强制终止",
+  kind: "batch",
 };
 
 const RUN_RESULT: AppRunResult = {
@@ -112,6 +117,7 @@ const ARCHIVED: App[] = [
     createdAt: 1,
     updatedAt: 1,
     timeoutSecs: null,
+    runtime: "batch",
   },
 ];
 
@@ -631,6 +637,7 @@ describe("AppsPage", () => {
         createdAt: 1,
         updatedAt: 1,
         timeoutSecs: null,
+        runtime: "batch",
       },
     ];
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
@@ -770,6 +777,7 @@ describe("AppsPage", () => {
             durationMs: 1200,
             status: "ok",
             summary: "新记录摘要",
+            kind: "session",
           },
         ];
         return Promise.resolve({ ...RUN_RESULT, resultJson: null });

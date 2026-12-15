@@ -423,8 +423,21 @@ fn retained_note(dir: &std::path::Path) -> String {
     )
 }
 
-#[allow(clippy::too_many_lines)]
-pub fn run_python_at(
+/// 已 spawn 的受沙箱约束 Python 子进程（batch 与 session 共用的启动结果）
+struct SpawnedPy {
+    child: Child,
+    limits: RunLimits,
+    guard: ChildRegGuard,
+    timeout_eff: u64,
+}
+
+/// 组装并 spawn 一个受沙箱约束的 Python 子进程。
+///
+/// batch（`run_python_at`）与 session（`spawn_python_session`）必须共用这一条
+/// 启动路径：seatbelt 出网硬闸、环境变量白名单、rlimit/Job Object 限额、进程组
+/// 隔离与子进程登记任何一项只落一边，都是给另一边留暗道。
+#[allow(clippy::too_many_arguments)]
+fn spawn_sandboxed_python(
     py: &str,
     entry: Option<&str>,
     dir: &std::path::Path,
@@ -432,9 +445,9 @@ pub fn run_python_at(
     args: &[String],
     timeout_secs: Option<u64>,
     timeout_cap: u64,
+    stdin: Stdio,
     audit: &mut dyn FnMut(&str),
-    stop: Option<&StopToken>,
-) -> Result<PyRunResult, RunFail> {
+) -> Result<SpawnedPy, RunFail> {
     let (timeout_eff, clamped) = resolve_timeout_with_cap(timeout_secs, timeout_cap);
     if clamped {
         audit(&format!(
@@ -442,7 +455,6 @@ pub fn run_python_at(
             timeout_secs.unwrap_or(0)
         ));
     }
-    let timeout = Duration::from_secs(timeout_eff);
     let mem_bytes = mem_limit_bytes(timeout_eff);
     let cpu_secs = cpu_limit_secs(timeout_eff);
     let limits = RunLimits::new(mem_bytes, cpu_secs);
@@ -575,10 +587,10 @@ pub fn run_python_at(
     cmd.env("WM_TMP_DIR", std::env::temp_dir());
     cmd.args(args)
         .current_dir(dir)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             audit(&format!(
@@ -594,7 +606,44 @@ pub fn run_python_at(
         }
     };
     limits.assign(&child);
-    let _child_reg = ChildRegGuard::register(&child);
+    let guard = ChildRegGuard::register(&child);
+    Ok(SpawnedPy {
+        child,
+        limits,
+        guard,
+        timeout_eff,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn run_python_at(
+    py: &str,
+    entry: Option<&str>,
+    dir: &std::path::Path,
+    gen_dir: Option<&std::path::Path>,
+    args: &[String],
+    timeout_secs: Option<u64>,
+    timeout_cap: u64,
+    audit: &mut dyn FnMut(&str),
+    stop: Option<&StopToken>,
+) -> Result<PyRunResult, RunFail> {
+    let SpawnedPy {
+        mut child,
+        limits,
+        guard: _child_reg,
+        timeout_eff,
+    } = spawn_sandboxed_python(
+        py,
+        entry,
+        dir,
+        gen_dir,
+        args,
+        timeout_secs,
+        timeout_cap,
+        Stdio::null(),
+        audit,
+    )?;
+    let timeout = Duration::from_secs(timeout_eff);
 
     use std::sync::mpsc;
     let child_stdout = child.stdout.take();
@@ -759,6 +808,139 @@ pub fn run_python_at(
         retained_dir,
         harvested,
     })
+}
+
+/// 常驻会话子进程（session runtime）：stdin/stdout 走 NDJSON，生命周期由宿主驱动。
+///
+/// 与 batch 共用 `spawn_sandboxed_python`（seatbelt 出网硬闸 / 环境裁剪 /
+/// rlimit 或 Job Object / 进程组 / 子进程登记同一条路径），并持有 Python 并发
+/// 许可闸——会话存活期间占一个名额，退出/失败时随 Drop 归还。
+pub struct PySessionProc {
+    child: Child,
+    limits: RunLimits,
+    _child_reg: ChildRegGuard,
+    _gate: super::gate::PyGateGuard,
+    run_dir: std::path::PathBuf,
+    timeout_eff: u64,
+}
+
+/// 启动 session 子进程：建运行目录（script.py / run.py 看门狗 / params.json）→
+/// 共用沙箱 spawn（stdin piped）→ 返回可交互句柄。
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_python_session(
+    script: &str,
+    input_json: Option<&str>,
+    args: &[String],
+    timeout_secs: Option<u64>,
+    timeout_cap: u64,
+    stop: Option<&StopToken>,
+    audit: &mut dyn FnMut(&str),
+) -> Result<PySessionProc, PyRunError> {
+    let gate = py_gate_acquire_with_stop(stop).map_err(|e| PyRunError {
+        kind: PyFailKind::StartFailed,
+        msg: e.message(),
+    })?;
+    let mut py = match crate::py::env::cached_python() {
+        Some(p) => p,
+        None => {
+            audit("run_python err | kind=no_python");
+            return Err(PyRunError {
+                kind: PyFailKind::StartFailed,
+                msg: "本机未检测到 Python。macOS 请安装 Command Line Tools；Windows 请到 python.org 安装并勾选 Add to PATH".to_string(),
+            });
+        }
+    };
+    for attempt in 0..2 {
+        let dir = match setup_run_dir(&py_runs_root(), script, input_json) {
+            Ok(d) => d,
+            Err(e) => {
+                audit(&format!(
+                    "run_python err | kind=setup_fail | {}",
+                    crate::audit::escape_for_log(&e, 200)
+                ));
+                return Err(PyRunError {
+                    kind: PyFailKind::StartFailed,
+                    msg: format!("准备运行目录失败：{e}"),
+                });
+            }
+        };
+        match spawn_sandboxed_python(
+            &py,
+            Some(ENTRY_FILE),
+            &dir,
+            None,
+            args,
+            timeout_secs,
+            timeout_cap,
+            Stdio::piped(),
+            audit,
+        ) {
+            Ok(sp) => {
+                return Ok(PySessionProc {
+                    child: sp.child,
+                    limits: sp.limits,
+                    _child_reg: sp.guard,
+                    _gate: gate,
+                    run_dir: dir,
+                    timeout_eff: sp.timeout_eff,
+                });
+            }
+            Err(f) => {
+                if attempt == 0 && f.spawn_not_found {
+                    crate::py::env::invalidate_python_cache();
+                    if let Some(fresh) = crate::py::env::cached_python() {
+                        py = fresh;
+                        continue;
+                    }
+                }
+                return Err(PyRunError {
+                    kind: f.kind,
+                    msg: f.msg,
+                });
+            }
+        }
+    }
+    unreachable!("最多 2 次尝试，循环内必然返回")
+}
+
+impl PySessionProc {
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_eff
+    }
+
+    pub fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// 强杀整棵进程树并 reap（超时 / 停止 / 协议失败共用同一收尾路径）
+    pub fn terminate(&mut self) {
+        cleanup_after_fail(&mut self.child, &self.limits);
+    }
+
+    /// 运行目录收尾：成功删、失败留（与 batch 同口径）
+    pub fn finish(&self, succeeded: bool, audit: &mut dyn FnMut(&str)) {
+        let _ = finish_run_dir(&self.run_dir, succeeded, audit);
+    }
+}
+
+impl Drop for PySessionProc {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            cleanup_after_fail(&mut self.child, &self.limits);
+        }
+    }
 }
 
 /// 跑完后的目录收尾：跑成了才清；没跑成留着（脚本在里面，模型要能读回）。

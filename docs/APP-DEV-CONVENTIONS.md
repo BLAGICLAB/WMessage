@@ -4,7 +4,8 @@
 > 点一下跑，不连大模型。本文是 AI 上架工具时的代码规范——M2 起由 LLM 调用
 > `apps_create` 上架时按此执行，M1 手工造工具时同样适用。
 >
-> 设计上下文：[APPS-DESIGN-2026-10-15.md](./APPS-DESIGN-2026-10-15.md)。
+> 设计上下文：[APPS-DESIGN-2026-10-15.md](./APPS-DESIGN-2026-10-15.md)、
+> [APPS-WORKSPACE-REDESIGN-2026-12-15.md](./APPS-WORKSPACE-REDESIGN-2026-12-15.md)（运行方式 v2）。
 
 ## 1. 目录结构（每个 app 一个子目录）
 
@@ -48,11 +49,16 @@ exe 根（便携模式）。app 目录与 `data/ input/ output/` 三个契约子
 | `manual` | string | ≤ 8000 字符 | 程序页的「管理/说明」用 |
 | `status` | enum | `draft` / `enabled` / `archived` | 上架时建议直接 `enabled` |
 | `timeoutSecs` | 整数秒 | 可选；≤ 1800（超出钳到上限） | 声明这个程序单次运行需要多久；不声明 = 运行时用内置默认 60s |
+| `runtime` | enum | 可选；`batch`（缺省）/ `session`，其他值拒收 | 运行方式：`batch` 一次性脚本（默认，老程序与老包无需带）；`session` 常驻多轮交互（NDJSON 协议，见 §4.5） |
 
 `enabled_at` / `created_at` / `updated_at` 由命令自动写，不要在 manifest 里给。
 
 **`timeoutSecs` 什么时候必须声明**：耗时随输入规模增长的活（转写长录音、装依赖、
 批处理）——登记时就知道它要跑多久，不声明就会被内置默认的 60s 从中间掐掉。
+
+`runtime` 是**内容契约**：随版本快照保存与回滚恢复；老数据/老包缺该字段一律按 `batch`。
+声明式 UI 渲染与宿主 `action` 回传目前在批 2，批 1 的 `session` 程序 `apps_run`
+以 no-op 宿主运行（宿主不回发动作）。
 
 ## 3. inputSchema 两种模式
 
@@ -155,6 +161,63 @@ print("##RESULT## " + json.dumps(result, ensure_ascii=False))
 | `2` | 输入校验失败（缺文件/列名） | status=failed，stderr 写 summary |
 | 其他非 0 | 运行时错误 | status=failed，stderr 写 summary |
 | 超时（声明值；未声明则 60s） | 强杀 | status=timeout，summary 写明超时时长 |
+
+### 4.5 session 运行方式（NDJSON 协议 v1）
+
+`runtime = "session"` 的程序是**常驻 Python 子进程**，与 batch 走同一套沙箱
+（无网络、环境变量白名单、资源限额、进程组回收、`timeoutSecs` 硬上限）。
+通信走 stdin/stdout，**每行一个 JSON 对象，写完必须 `flush()`**；stderr 仍是
+诊断日志，不参与协议解析。
+
+消息（v1，全量替换式 UI）：
+
+```json
+// 宿主 → 程序（启动后立即发）
+{"type":"init","protocol":1,"params":{"month":"2026-10"},"appDir":"...","outputDir":"..."}
+// 程序 → 宿主
+{"type":"ready","protocol":1}
+{"type":"ui","nodes":[{"type":"text","text":"第 1 题：..."}]}
+// 宿主 → 程序（批 2 起：用户动作回传；批 1 宿主不回发）
+{"type":"action","action":"answer","payload":{"value":"B"}}
+// 程序 → 宿主（三种结束方式）
+{"type":"done","summary":"答对 4 题","result":{"score":4,"total":5}}
+{"type":"error","message":"参数缺失"}
+```
+
+脚本骨架：
+
+```python
+import sys, json
+params = json.loads(open("params.json", encoding="utf-8").read() or "{}")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+emit({"type": "ready", "protocol": 1})
+emit({"type": "ui", "nodes": [{"type": "text", "text": "处理中..."}]})
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "action":
+        emit({"type": "done", "summary": "完成", "result": {"value": msg.get("payload")}})
+        break
+```
+
+**规则与限额**（批 1 落地值，违反按失败处理）：
+
+- 单行超过 **64KB** 立即终止会话并记 `failed`（`truncated=true`）；
+- 非法 JSON 行忽略并计数，**连续 3 行**非法终止会话（中间出现合法 JSON 清零）；
+- `ready` 的 `protocol` 必须等于 `1`，否则拒收；未知 `type` 合法 JSON 忽略；
+- 空行跳过；`ui` 消息累计超过 **256KB** 终止会话（防刷屏，`truncated=true`）；
+- `done` → 运行成功（`result` 为对象时合成 `resultJson` 并补 `summary` 键，
+  否则包成 `{summary, result}`）；`error` → 运行失败并把 `message` 写进摘要；
+- 程序退出未发 `done`/`error` → 失败（摘要带 exit code 与 stderr 末行）；
+- 超时/被停止：强杀整棵进程组，按 `timeout` / `stopped` 落运行行；
+- 宿主收到 `done` 后给程序 300ms 自行退出窗口，超时即强杀进程组。
+
+批 1 只有驱动骨架：`apps_run` 对 `session` 程序不回发 `action`；声明式 UI 节点
+白名单（8 节点）与工作台渲染/交互在批 2 接入。`batch` 脚本仍按 §4.1–§4.4 的
+`##RESULT##` 哨兵约定，`session` 不用哨兵。
 
 ## 5. M1 与 M2 边界
 
