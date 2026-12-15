@@ -9,11 +9,14 @@
 //! 资源限额与并发闸：继承 `py::run_python` 的同款语义（通过它走）
 //! 详细设计：`docs/APPS-DESIGN-2026-10-15.md` §3-4 与 `docs/APP-DEV-CONVENTIONS.md`
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
+use crate::apps::session::APPS_SESSION_EVENT;
 use crate::bot::constants::APPS_MAX_TIMEOUT_SECS;
 use crate::bot::StopToken;
 use crate::db;
@@ -24,6 +27,7 @@ pub mod commands;
 pub mod manage;
 pub mod package;
 pub mod session;
+pub mod ui;
 
 /// runner 结果（含哨兵解析 + 产物路径）。serde camelCase 出给前端
 #[derive(Serialize, Debug, Clone)]
@@ -288,12 +292,255 @@ fn session_result_json(
     }
 }
 
-/// 跑一个 session 程序的完整生命周期：登记 running 行 → NDJSON 会话 →
-/// 结算终态行（ok / failed / timeout / stopped）→ 返回与 batch 同形的结果。
+/// 活动会话生命周期守卫：Drop 时注销活动会话表并向所有窗口广播 `closed`，
+/// 让前端把界面置终态（无论正常结束、失败、超时、停止还是提前返回）。
+struct SessionLifecycleGuard {
+    sessions: Arc<Mutex<std::collections::HashMap<i64, crate::app_state::ActiveAppSession>>>,
+    app_handle: AppHandle,
+    app_id: String,
+    run_id: i64,
+    status: &'static str,
+}
+
+impl SessionLifecycleGuard {
+    fn set_status(&mut self, status: &'static str) {
+        self.status = status;
+    }
+}
+
+impl Drop for SessionLifecycleGuard {
+    fn drop(&mut self) {
+        {
+            let mut map = crate::db::lock::lock_or_recover(
+                self.sessions.as_ref(),
+                "app_state::apps_sessions",
+            );
+            map.remove(&self.run_id);
+        }
+        let payload = serde_json::json!({
+            "kind": "closed",
+            "appId": self.app_id,
+            "runId": self.run_id,
+            "status": self.status,
+        });
+        let _ = self.app_handle.emit(session::APPS_SESSION_EVENT, payload);
+    }
+}
+
+/// 活动会话登记结果：守卫生效期内会话可收动作/取消，销毁时注销并广播 closed。
+struct ActiveSessionRegistration {
+    lifecycle: SessionLifecycleGuard,
+    _cancel_guard: crate::bot::StopGuard,
+    cancel_token: StopToken,
+    allowed_actions: Arc<Mutex<HashSet<String>>>,
+    action_rx: std::sync::mpsc::Receiver<session::SessionAction>,
+}
+
+/// 登记活动会话：建前端动作回传通道、会话级取消令牌、允许动作集并插入活动表。
+/// 返回值持有生命周期守卫与取消 guard——离开作用域即注销并广播 closed。
+fn register_active_session(
+    app_handle: &AppHandle,
+    app: &App,
+    run_id: i64,
+) -> ActiveSessionRegistration {
+    let (action_tx, action_rx) = std::sync::mpsc::channel::<session::SessionAction>();
+    let cancel_guard = crate::bot::StopGuard::new(app_handle, false, None);
+    let cancel_token = cancel_guard.token();
+    let allowed_actions = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let sessions = crate::app_state::apps_sessions(app_handle);
+    {
+        let mut map =
+            crate::db::lock::lock_or_recover(sessions.as_ref(), "app_state::apps_sessions");
+        map.insert(
+            run_id,
+            crate::app_state::ActiveAppSession {
+                app_id: app.id.clone(),
+                action_tx,
+                cancel: cancel_token.clone(),
+                allowed_actions: allowed_actions.clone(),
+            },
+        );
+    }
+    ActiveSessionRegistration {
+        lifecycle: SessionLifecycleGuard {
+            sessions,
+            app_handle: app_handle.clone(),
+            app_id: app.id.clone(),
+            run_id,
+            status: "failed",
+        },
+        _cancel_guard: cancel_guard,
+        cancel_token,
+        allowed_actions,
+        action_rx,
+    }
+}
+
+/// 清洗并广播一条会话 UI：`file` 越界节点在此被替换、动作集随之刷新，前端只拿到
+/// 清洗后的节点与本次声明过的动作。
+fn emit_session_ui(
+    app_handle: &AppHandle,
+    app_id: &str,
+    run_id: i64,
+    output_dir: &std::path::Path,
+    allowed_actions: &Mutex<HashSet<String>>,
+    v: &serde_json::Value,
+) {
+    let raw_nodes = v
+        .get("nodes")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let (nodes, rejected) = ui::sanitize_nodes(&raw_nodes, output_dir);
+    if rejected > 0 {
+        crate::audit_event!(
+            app_handle,
+            crate::audit::AuditLevel::Warn,
+            "apps.session_ui_rejected",
+            "app" => app_id.to_string(),
+            "run_id" => run_id,
+            "rejected" => rejected,
+        );
+    }
+    {
+        let allowed = ui::collect_allowed_actions(&nodes);
+        let mut guard =
+            crate::db::lock::lock_or_recover(allowed_actions, "apps::session_allowed_actions");
+        *guard = allowed;
+    }
+    let payload = serde_json::json!({
+        "kind": "ui",
+        "appId": app_id,
+        "runId": run_id,
+        "nodes": nodes,
+    });
+    if let Err(e) = app_handle.emit(APPS_SESSION_EVENT, payload) {
+        eprintln!("[apps] 广播会话 UI 失败：{e}");
+    }
+}
+
+/// 会话正常结束：落 ok 行、审计、拼装与 batch 同形的结果。
+fn finish_session_ok(
+    app_handle: &AppHandle,
+    app: &App,
+    run_id: i64,
+    now_ms: i64,
+    output_dir: &std::path::Path,
+    out: session::SessionOutcome,
+) -> Result<AppRunResult, String> {
+    let session::SessionOutcome {
+        summary: summary_opt,
+        result,
+        stderr,
+        truncated,
+        duration_ms,
+    } = out;
+    let summary_raw = summary_opt.or_else(|| {
+        result
+            .as_ref()
+            .and_then(|r| r.get("summary"))
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string())
+    });
+    let result_json = session_result_json(summary_raw.as_deref(), result);
+    let summary = bound_summary(summary_raw, run_id);
+    {
+        let _g = db::lock_db_write();
+        let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
+        if let Err(e) = db::finish_app_run(
+            &conn,
+            run_id,
+            now_ms.saturating_add(duration_ms as i64),
+            duration_ms as i64,
+            "ok",
+            summary.as_deref(),
+        ) {
+            eprintln!("[apps] 回写会话运行结果失败，行暂留 running（清扫兜底）：{e}");
+            return Err(e.to_string());
+        }
+        crate::audit_event!(
+            app_handle,
+            crate::audit::AuditLevel::Info,
+            "apps.run_finished",
+            "app" => app.id.clone(),
+            "run_id" => run_id,
+            "status" => "ok",
+            "duration_ms" => duration_ms as i64,
+        );
+    }
+    Ok(AppRunResult {
+        run_id,
+        app_id: app.id.clone(),
+        output_dir: output_dir.to_string_lossy().to_string(),
+        result_json,
+        summary,
+        stdout: String::new(),
+        stderr,
+        exit_code: Some(0),
+        truncated,
+        duration_ms,
+    })
+}
+
+/// 会话脚本/协议失败：落 failed 行并返回失败结果（与 batch 的 exit_code != 0 同口径）。
+fn finish_session_script_error(
+    app_handle: &AppHandle,
+    app: &App,
+    run_id: i64,
+    now_ms: i64,
+    output_dir: &std::path::Path,
+    e: session::SessionError,
+) -> Result<AppRunResult, String> {
+    let session::SessionError {
+        msg,
+        stderr,
+        truncated,
+        duration_ms,
+        ..
+    } = e;
+    let summary = bound_summary(Some(msg), run_id);
+    {
+        let _g = db::lock_db_write();
+        let conn = db::open_db(app_handle).map_err(|err| err.to_string())?;
+        if let Err(err) = db::finish_app_run(
+            &conn,
+            run_id,
+            now_ms.saturating_add(duration_ms as i64),
+            duration_ms as i64,
+            "failed",
+            summary.as_deref(),
+        ) {
+            eprintln!("[apps] 回写会话失败结果失败，行暂留 running（清扫兜底）：{err}");
+            return Err(err.to_string());
+        }
+        crate::audit_event!(
+            app_handle,
+            crate::audit::AuditLevel::Info,
+            "apps.run_finished",
+            "app" => app.id.clone(),
+            "run_id" => run_id,
+            "status" => "failed",
+            "duration_ms" => duration_ms as i64,
+        );
+    }
+    Ok(AppRunResult {
+        run_id,
+        app_id: app.id.clone(),
+        output_dir: output_dir.to_string_lossy().to_string(),
+        result_json: None,
+        summary,
+        stdout: String::new(),
+        stderr,
+        exit_code: Some(1),
+        truncated,
+        duration_ms,
+    })
+}
+
+/// 跑一个 session 程序的完整生命周期：登记 running 行 → 登记活动会话 →
+/// NDJSON 会话（UI 经事件推送、动作经活动表回传）→ 结算终态行 → 返回与 batch 同形的结果。
 ///
 /// 与 batch `run` 的差别只在执行器：进程启动共用 `py::runtime` 的沙箱启动路径，
 /// 产物目录同样经 `argv[2]` 传入并建好。
-#[allow(clippy::too_many_arguments)]
 pub fn run_session(
     app: &App,
     script_rel: &str,
@@ -301,7 +548,6 @@ pub fn run_session(
     timeout_secs: Option<u64>,
     app_handle: &AppHandle,
     stop: Option<&StopToken>,
-    host: &mut dyn FnMut(&serde_json::Value) -> Option<session::SessionAction>,
 ) -> Result<AppRunResult, String> {
     let now_ms = db::now_ms();
     let dir = app_dir(app_handle, &app.id);
@@ -362,6 +608,28 @@ pub fn run_session(
             return Err(format!("读脚本失败：{e}"));
         }
     };
+    let ActiveSessionRegistration {
+        mut lifecycle,
+        _cancel_guard,
+        cancel_token,
+        allowed_actions,
+        action_rx,
+    } = register_active_session(app_handle, app, run_id);
+    let output_dir_for_ui = output_dir.clone();
+    let app_id_for_ui = app.id.clone();
+    let handle_for_ui = app_handle.clone();
+    let allowed_for_ui = allowed_actions.clone();
+    let mut on_ui = move |v: &serde_json::Value| {
+        emit_session_ui(
+            &handle_for_ui,
+            &app_id_for_ui,
+            run_id,
+            &output_dir_for_ui,
+            allowed_for_ui.as_ref(),
+            v,
+        );
+        None
+    };
     let mut audit = |line: &str| crate::py::audit::py_audit(app_handle, line);
     match session::run(
         &script_text,
@@ -370,56 +638,14 @@ pub fn run_session(
         &output_dir,
         timeout_secs,
         stop,
-        host,
+        Some(&cancel_token),
+        &mut on_ui,
+        Some(&action_rx),
         &mut audit,
     ) {
         Ok(out) => {
-            let duration_ms = out.duration_ms;
-            let summary_raw = out.summary.or_else(|| {
-                out.result
-                    .as_ref()
-                    .and_then(|r| r.get("summary"))
-                    .and_then(|s| s.as_str())
-                    .map(|s| s.to_string())
-            });
-            let result_json = session_result_json(summary_raw.as_deref(), out.result);
-            let summary = bound_summary(summary_raw, run_id);
-            {
-                let _g = db::lock_db_write();
-                let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
-                if let Err(e) = db::finish_app_run(
-                    &conn,
-                    run_id,
-                    now_ms.saturating_add(duration_ms as i64),
-                    duration_ms as i64,
-                    "ok",
-                    summary.as_deref(),
-                ) {
-                    eprintln!("[apps] 回写会话运行结果失败，行暂留 running（清扫兜底）：{e}");
-                    return Err(e.to_string());
-                }
-                crate::audit_event!(
-                    app_handle,
-                    crate::audit::AuditLevel::Info,
-                    "apps.run_finished",
-                    "app" => app.id.clone(),
-                    "run_id" => run_id,
-                    "status" => "ok",
-                    "duration_ms" => duration_ms as i64,
-                );
-            }
-            Ok(AppRunResult {
-                run_id,
-                app_id: app.id.clone(),
-                output_dir: output_dir.to_string_lossy().to_string(),
-                result_json,
-                summary,
-                stdout: String::new(),
-                stderr: out.stderr,
-                exit_code: Some(0),
-                truncated: out.truncated,
-                duration_ms,
-            })
+            lifecycle.set_status("ok");
+            finish_session_ok(app_handle, app, run_id, now_ms, &output_dir, out)
         }
         Err(e)
             if matches!(
@@ -437,6 +663,7 @@ pub fn run_session(
                 session::SessionFailKind::Stopped => ("stopped", e.msg.clone()),
                 session::SessionFailKind::Script => unreachable!(),
             };
+            lifecycle.set_status(status);
             mark_run_failed(
                 app_handle,
                 run_id,
@@ -447,45 +674,8 @@ pub fn run_session(
             Err(summary)
         }
         Err(e) => {
-            // 脚本/协议失败与 batch 的 exit_code != 0 同口径：落 failed 行 + 返回失败结果
-            let duration_ms = e.duration_ms;
-            let summary = bound_summary(Some(e.msg), run_id);
-            {
-                let _g = db::lock_db_write();
-                let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
-                if let Err(err) = db::finish_app_run(
-                    &conn,
-                    run_id,
-                    now_ms.saturating_add(duration_ms as i64),
-                    duration_ms as i64,
-                    "failed",
-                    summary.as_deref(),
-                ) {
-                    eprintln!("[apps] 回写会话失败结果失败，行暂留 running（清扫兜底）：{err}");
-                    return Err(err.to_string());
-                }
-                crate::audit_event!(
-                    app_handle,
-                    crate::audit::AuditLevel::Info,
-                    "apps.run_finished",
-                    "app" => app.id.clone(),
-                    "run_id" => run_id,
-                    "status" => "failed",
-                    "duration_ms" => duration_ms as i64,
-                );
-            }
-            Ok(AppRunResult {
-                run_id,
-                app_id: app.id.clone(),
-                output_dir: output_dir.to_string_lossy().to_string(),
-                result_json: None,
-                summary,
-                stdout: String::new(),
-                stderr: e.stderr,
-                exit_code: Some(1),
-                truncated: e.truncated,
-                duration_ms,
-            })
+            lifecycle.set_status("failed");
+            finish_session_script_error(app_handle, app, run_id, now_ms, &output_dir, e)
         }
     }
 }

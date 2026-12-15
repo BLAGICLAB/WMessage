@@ -85,7 +85,6 @@ pub async fn apps_run(app: AppHandle, args: RunArgs) -> CommandResult<AppRunResu
         tauri::async_runtime::spawn_blocking(move || {
             let guard = crate::bot::StopGuard::new(&app2, false, None);
             let token = guard.token();
-            let mut no_host = |_: &serde_json::Value| None;
             let r = if a.runtime == mc::RUNTIME_SESSION {
                 apps_runner::run_session(
                     &a,
@@ -94,7 +93,6 @@ pub async fn apps_run(app: AppHandle, args: RunArgs) -> CommandResult<AppRunResu
                     Some(timeout),
                     &app2,
                     Some(&token),
-                    &mut no_host,
                 )
             } else {
                 apps_runner::run(
@@ -141,6 +139,120 @@ pub async fn apps_run(app: AppHandle, args: RunArgs) -> CommandResult<AppRunResu
         );
     }
     Ok(res)
+}
+
+/// 程序 session 前端回传动作的入参
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionActionArgs {
+    pub run_id: i64,
+    pub action: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// 把用户动作转发给在途 session：只接受当前 UI 声明过的动作，整行不超协议上限。
+#[tauri::command]
+pub async fn apps_session_action(app: AppHandle, args: SessionActionArgs) -> CommandResult<()> {
+    let sessions = crate::app_state::apps_sessions(&app);
+    let (action_tx, allowed_actions) = {
+        let map = crate::db::lock::lock_or_recover(sessions.as_ref(), "app_state::apps_sessions");
+        let entry = map
+            .get(&args.run_id)
+            .ok_or_else(|| CommandError::DomainRule {
+                domain: "apps".into(),
+                reason: "会话不存在或已结束".into(),
+            })?;
+        (entry.action_tx.clone(), entry.allowed_actions.clone())
+    };
+    let allowed = {
+        let guard = crate::db::lock::lock_or_recover(
+            allowed_actions.as_ref(),
+            "apps::session_allowed_actions",
+        );
+        guard.clone()
+    };
+    let action = crate::apps::session::prepare_action(&allowed, &args.action, args.payload)?;
+    action_tx
+        .send(action)
+        .map_err(|_| CommandError::DomainRule {
+            domain: "apps".into(),
+            reason: "会话已结束".into(),
+        })
+}
+
+/// 取消在途 session（程序页离开 / 停止按钮）：`run_id` 为 None 时取消该程序的所有
+/// 活动会话；返回置位的会话数（幂等，已结束返回 0）。
+#[tauri::command]
+pub async fn apps_session_cancel(
+    app: AppHandle,
+    app_id: String,
+    run_id: Option<i64>,
+) -> CommandResult<usize> {
+    let sessions = crate::app_state::apps_sessions(&app);
+    let map = crate::db::lock::lock_or_recover(sessions.as_ref(), "app_state::apps_sessions");
+    let mut n = 0usize;
+    for (id, entry) in map.iter() {
+        if let Some(target) = run_id {
+            if *id != target {
+                continue;
+            }
+        }
+        if entry.app_id == app_id {
+            entry.cancel.stop();
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// 打开 session UI 的 `file` 节点指向的产物：只允许当前 run 的 `output/<run_id>/`
+/// 之内（与 UI 清洗同一把尺，打开时再校验一次防 TOCTOU）。
+#[tauri::command]
+pub async fn apps_session_open_file(
+    app: AppHandle,
+    app_id: String,
+    run_id: i64,
+    path: String,
+) -> CommandResult<()> {
+    crate::apps::manage::validate_app_id(&app_id)?;
+    let output_dir = apps_runner::app_dir(&app, &app_id)
+        .join("output")
+        .join(run_id.to_string());
+    let rel = crate::apps::ui::validate_output_rel_path(&output_dir, &path).map_err(|reason| {
+        CommandError::InvalidArgument {
+            field: "path".into(),
+            value: path.clone(),
+            reason,
+        }
+    })?;
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<()> {
+        let target = output_dir.join(&rel);
+        if !target.exists() {
+            return Err(CommandError::IoError(format!("产物文件不存在：{rel}")));
+        }
+        let canon_out = std::fs::canonicalize(&output_dir)
+            .map_err(|e| CommandError::IoError(format!("产物目录不可访问：{e}")))?;
+        let canon = std::fs::canonicalize(&target)
+            .map_err(|e| CommandError::IoError(format!("解析产物文件失败：{e}")))?;
+        if !canon.starts_with(&canon_out) {
+            return Err(CommandError::InvalidArgument {
+                field: "path".into(),
+                value: rel,
+                reason: "文件路径越界（不在本次产物目录内）".into(),
+            });
+        }
+        let open_path = crate::bot::strip_verbatim(canon)
+            .to_string_lossy()
+            .to_string();
+        use tauri_plugin_opener::OpenerExt;
+        app2.opener()
+            .open_path(open_path, None::<&str>)
+            .map_err(|e| CommandError::IoError(format!("打开产物文件失败：{e}")))
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("打开产物文件线程 join 失败：{e}")))?
 }
 
 /// 读一行**可操作**的程序：存在且未归档（清空 input/ 与导入输入共用）

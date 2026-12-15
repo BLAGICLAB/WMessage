@@ -1,10 +1,10 @@
 //! 执行期全局状态单一入口：各表定义集中在此，业务模块 `pub(crate) use` 引入
 //! 原名字；表访问器按 `try_state` 注入（测试用 per-test `manage` 隔离）。
 //!
-//! 全局状态总表（AppState 的 14 张表：skill_runs / artifact_registry /
+//! 全局状态总表（AppState 的 15 张表：skill_runs / artifact_registry /
 //! sched_running / stop_registry / chat_running / exec_running / pending /
 //! confirm_requests / question_waiters / ask_contexts / subagent_stops /
-//! trace_registry / services / services_usage，及刻意留在进程级的
+//! trace_registry / services / services_usage / apps_sessions，及刻意留在进程级的
 //! NEXT_STOP_ID 与 tool_guard::SESSION_ORIGINS）的类型、生命周期、
 //! 清理责任人盘点：见 git log 本文件头的历史版本——行号快照注定漂移，
 //! 盘点型内容不驻留源码。
@@ -75,16 +75,29 @@ type QuestionWaiters =
 
 // PENDING 已迁入 `AppState.pending`（访问器见文件尾）。
 
+// 执行期 · 程序 session 活动会话表
+
+/// 一条在途程序 session：前端 action 回传通道 + 会话级取消令牌 + 当前 UI 允许动作集。
+/// 生命周期：`run_session` 登记，收尾守卫 Drop 时移除（同时向前端广播 closed）。
+#[derive(Clone)]
+pub(crate) struct ActiveAppSession {
+    pub(crate) app_id: String,
+    pub(crate) action_tx: std::sync::mpsc::Sender<crate::apps::session::SessionAction>,
+    pub(crate) cancel: crate::bot::StopToken,
+    pub(crate) allowed_actions: Arc<Mutex<HashSet<String>>>,
+}
+
 // AppState（阶段 3.2 样板：产物登记表）
 
 /// 应用级状态容器：全局可变状态的注入式载体（`tauri::Manager::manage` 注入）。
 ///
-/// 逐步收口；已迁入 **14 张**（以结构体实际字段为准）：`skill_runs`（SKILL_RUNS）、
+/// 逐步收口；已迁入 **15 张**（以结构体实际字段为准）：`skill_runs`（SKILL_RUNS）、
 /// `artifact_registry`（产物登记）、`sched_running`（SCHED_RUNNING）、
 /// `stop_registry`（STOP_REGISTRY）、`chat_running`（CHAT_RUNNING）、
 /// `exec_running`（EXEC_RUNNING）、`pending`（PENDING）、
 /// `confirm_requests`（CONFIRMS）、`question_waiters`、`ask_contexts`、
-/// `subagent_stops`、`trace_registry`、`services`、`services_usage`。
+/// `subagent_stops`、`trace_registry`、`services`、`services_usage`、
+/// `apps_sessions`（程序 session 活动会话）。
 /// `SESSION_ORIGINS` 按「情况 1：session 元数据」**有意留档**，不进本容器
 /// （判据与三条测量结论见模块头总表的对应条目）。
 ///
@@ -135,6 +148,9 @@ pub(crate) struct AppState {
     /// 受管服务的**合计**资源观测状态（跨服务口径：合计 RSS 与告警去重）。
     /// 单服务采样在各自登记条目里，合计口径没有归属条目，单独存一份。
     pub(crate) services_usage: Arc<Mutex<crate::bot::services::ServicesUsage>>,
+    /// 程序 session 活动会话表：run_id →（action 回传通道 + 取消令牌 + 允许动作集）。
+    /// 生命周期：run_session 登记、结束/失败/离开页面取消时由守卫 Drop 注销。
+    pub(crate) apps_sessions: Arc<Mutex<HashMap<i64, ActiveAppSession>>>,
 }
 
 /// 兜底实例：只在 `AppState` 未注入的路径上用（见上面的口径说明）
@@ -160,6 +176,13 @@ pub(crate) fn ext<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> &AppState {
         Some(s) => s.inner(),
         None => fallback_state(),
     }
+}
+
+/// 程序 session 活动会话表访问器：返回 **Arc 克隆**（run_session 守卫 Drop 清理用）。
+pub(crate) fn apps_sessions<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Arc<Mutex<HashMap<i64, ActiveAppSession>>> {
+    ext(app).apps_sessions.clone()
 }
 
 /// 活动 Skill 运行表访问器：返回 **Arc 克隆**。

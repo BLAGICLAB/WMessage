@@ -4,9 +4,10 @@
 > 不连大模型、不花 token、同输入必同输出（见 `docs/APPS-DESIGN-2026-10-15.md`）。
 > 本文只改「程序怎么跑、结果怎么呈现、页面怎么组织」。
 >
-> 状态：**批 0、批 1 已落地（2026-12-15）；批 2 起待实施**。当前程序运行默认仍是
-> batch 一次性脚本；`session` 已有常驻进程驱动骨架（批 1），声明式节点渲染、
-> `action` 交互与工作台会话展示是批 2 才接入的能力。
+> 状态：**批 0、批 1、批 2 已落地（2026-12-15）；批 3 起待实施**。当前程序运行默认仍是
+> batch 一次性脚本；`session` 程序已有常驻进程驱动、8 节点声明式 UI 渲染器、
+> 工作台会话展示与 `action` 交互回传；聊天内嵌卡片 / `apps_invoke` / 定时调用 /
+> PiP 属批 3 范围。
 
 ## 一、现状与问题
 
@@ -125,14 +126,16 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 {"type":"init","protocol":1,"params":{"month":"2026-10"},"appDir":"...","outputDir":"..."}
 {"type":"ready","protocol":1}
 {"type":"ui","nodes":[{"type":"text","text":"第 1 题：..."}]}
-{"type":"action","action":"answer","payload":{"value":"B"}}
+{"type":"action","action":"answer","payload":{"answer":"B"}}
 {"type":"done","summary":"答对 4 题","result":{"score":4,"total":5}}
 {"type":"error","message":"..."}
 ```
 
    - `action` 的 `id`/`action` 由 `button`/`input` 节点的 `action` 指定（缺省用
-     节点 `id`）；`payload` 为节点当前值。宿主只转发声明过的动作，程序端不得
-     依赖任意宿主能力。
+     节点 `id`，trim 后 1–64 字符）；`payload` 为当前 UI 树所有 `input` 的扁平
+     值对象 `{[inputId]: value}`（`number` 合法数字转数字，其余字符串）。按钮
+     点击、`input` 回车（text/number）、`select` 变更都会触发动作；宿主只转发
+     当前界面声明过的动作（且整行 ≤64KB），程序端不得依赖任意宿主能力。
    - 单行超限（建议 64KB）截断/终止并记失败；非法 JSON 行忽略并计数，连续
      非法即终止（不让一个坏行拖死整会话）。
 - 声明式 UI 节点白名单 v1（先做 8 个，未知节点降级为 `text` 或忽略）：
@@ -157,9 +160,11 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
   忽略并计数、**连续 3 行**非法终止（合法 JSON 清零计数）；`ui` 消息累计
   **256KB** 上限防刷屏（超限终止并记 `truncated=true`）；`ready` 的
   `protocol` 必须为 1（否则拒绝）；stderr 只作诊断日志，不参与协议解析。
-- 批 1 落地边界：`apps_run` 对 `session` 程序走会话驱动（`apps/session.rs`）
+- 批 1 落地边界（历史）：`apps_run` 对 `session` 程序走会话驱动（`apps/session.rs`）
   但宿主传 no-op 回调——只消费 `ready`/`ui`/`done`/`error` 与 `done` 结算，
-  不向程序回发 `action`；声明式节点渲染器与交互通道在批 2 接入。
+  不向程序回发 `action`。
+- 批 2 落地边界：声明式节点渲染器（8 节点）、工作台会话 UI、`action` 回传通道、
+  `file` 越界闸与未知节点降级已接入，详见 §五之三。
 - 审批范围：session 不开放网络、不开放 shell；与 batch 相同无额外权限。
 
 ### 3.4 数据与兼容
@@ -175,7 +180,7 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 |---|---|---|
 | 0（已落地） | 程序库/工作台拆分；卡片主操作收敛；表单字段收集与校验；结果画布（resultJson/stdout/stderr/截断）；右栏历史/版本 | 表单 required 拦截、number 以数字传递、文件夹保序、取消选文件提示、失败不谎报完成、历史/版本/回滚/上架/归档/删除回归 |
 | 1（已落地） | manifest `runtime` + DB 迁移 + 创建/更新/导入导出/版本快照透传 + session 驱动骨架（进程/NDJSON/超时/收尾）+ `app_runs.kind` | 老数据缺省 batch；非法 runtime 拒绝；NDJSON 正常/坏行/超时/停止/单行超限；session 与 batch 共用沙箱；运行行落入终态 |
-| 2 | 声明式节点渲染器（8 节点）+ 会话工作台接入 + action 回传 + file 越界拒绝 + 未知节点降级 | 每节点渲染；未知节点降级；action payload；文件路径越界拒；会话结束 UI 置终态 |
+| 2（已落地） | 声明式节点渲染器（8 节点）+ 会话工作台接入 + action 回传 + file 越界拒绝 + 未知节点降级 | 每节点渲染；未知节点降级；action payload；文件路径越界拒；会话结束 UI 置终态 |
 | 3 | 聊天内嵌 inline 卡片 + `apps_invoke` / 定时调用 + PiP（小游戏可选） | 聊天结果卡、定时运行记录 |
 | 4（可选） | 沙箱 Web 运行时（iframe HTML，仅富交互/游戏特例） | sandbox/CSP/消息桥/能力拒绝 |
 
@@ -250,6 +255,68 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 - **未做 / 留批 2**：声明式节点渲染器（8 节点）、工作台会话 UI 与 action
   回传（批 1 `apps_run` 对 session 用 no-op host）、file 节点越界闸、未知节点
   降级；无真机验证。
+
+## 五之三、批 2 落地位置（2026-12-15）
+
+- **节点清洗与动作集**（`apps/ui.rs`，324 行）：`sanitize_nodes(nodes, output_dir)`
+  把非数组 → 空数组并计拒绝、非对象/缺 `type` 节点剔除、`card.children` 递归清洗；
+  白名单 8 类节点原样交给前端渲染，未知类型原样保留（前端降级为文本提示）。
+  `file.path` 走 `validate_output_rel_path`：拒空/空白/NUL/绝对路径（含盘符）与
+  `..` 片段，仅 Normal 分段拼 `/` 规范化；从最深已存在祖先 canonicalize 校验
+  落点必须在 canonical `output/<run_id>/` 以内（拦 symlink 逃逸）；越界节点替换为
+  `{"type":"text","text":"⛔ 已拒绝越界的文件路径"}`（不回显原始路径）并计入拒绝数。
+  `collect_allowed_actions` 只递归 `card.children` 收集 `button`/`input` 的动作名
+  （`action` 非空优先否则 `id`，trim，1–64 字符）；空/超长不收集，结果写进活动
+  会话的允许动作集。
+- **事件与命令**（`app_state.rs`、`apps/mod.rs`、`apps/commands.rs`、`lib.rs`）：
+  `AppState` 新增 `apps_sessions` 表（`run_id` → 动作通道 + 会话取消令牌 + 允许
+  动作集）；`run_session` 执行前登记、`SessionLifecycleGuard` Drop 时移除条目并
+  广播 `apps-session` 的 `{"kind":"closed","appId","runId","status"}`；每条 UI
+  先清洗再更新允许动作集，随后广播 `{"kind":"ui","appId","runId","nodes"}`，
+  有节点被拒时写审计 `apps.session_ui_rejected`（Warn，带 app/run_id/rejected）。
+  前端动作走 `apps_session_action({runId, action, payload})`：会话不在活动表报
+  `DOMAIN_RULE`；`prepare_action` 校验动作名 1–64 字符、必须在当前允许动作集内、
+  整条动作 JSON 行 ≤64KB；通过后送入会话 mpsc 队列，由 `session::run` 每轮
+  `flush_actions` 非阻塞写 stdin。停止按钮/离开页面走
+  `apps_session_cancel({appId, runId?})`：`runId` 缺省取消该程序全部活动会话，
+  置位会话级 `StopToken`，循环下一轮按 `Stopped` 收尾（会话级取消 guard 非交互，
+  `/stop` 不误停；外层 stop 令牌与取消令牌任一置位都停）。`file` 节点点击走
+  `apps_session_open_file({appId, runId, path})`：重走路径校验 + canonicalize
+  前缀复验（防 TOCTOU），只打开本次产物目录内已存在的文件。
+- **前端渲染器**（`src/components/AppsPage/SessionUiView.tsx`）：8 类节点按数据
+  渲染（React 文本转义、无 HTML 注入、无任意 JS）：`text`（保留换行）、`input`
+  （text/number/select，初始值取 `value`）、`button`（`primary`/`disabled`）、
+  `card`（标题 + 子节点递归）、`table`（列定义 + 行，兼容对象行/数组行）、`list`、
+  `progress`（0–1 夹取，`role="progressbar"`）、`file`（点击调宿主打开产物）；
+  未知类型或畸形节点降级为 `[不支持的节点类型：…]` 文本，不崩整棵树。`input`
+  文本/数字回车、`select` 变更、`button` 点击触发动作；动作名 = trim 后 `action`
+  优先否则 `id`；`payload` = 当前 UI 树所有 `input` 的扁平对象 `{[inputId]: value}`
+  （`number` 合法数字转数字，其余字符串，含 `card.children`）。动作发送失败在
+  组件内 `role="alert"` 展示；`ended` 后所有 `input`/动作按钮禁用，`file` 仍可
+  打开产物；每次 `ui` 事件递增 `seq` 作为渲染器 key 重挂载以重置输入状态（全量
+  替换语义）。
+- **工作台接入**（`src/components/AppsPage/AppsPage.tsx`、`AppWorkspace.tsx`、
+  `RunResultView.tsx`、`src/lib/apps.ts`）：`AppsPage` 用 `useTauriListen` 订阅
+  `apps-session`，按 `appId` 存 `SessionUiState`（忽略已结束或更旧 `runId` 的
+  迟到 `ui`；`closed` 只匹配当前 `runId` 并置 `ended`+`status`）；运行命令返回
+  后再兜底置终态（防事件缺失）。启动中（`running && runtime=session && 无
+  sessionUi`）显示「会话启动中…」与停止按钮；会话卡显示 runId/状态，未结束时
+  有「停止会话」，`closed` 后显示 `role="status"` 的「会话已结束（状态）」；
+  `result` 存在时在会话卡下方仍渲染原结果卡。停止按钮、「返回程序库」与页面
+  卸载（`runningAppRef` 跟踪在途程序）都会调 `apps_session_cancel`；用户主动
+  停止后 `apps_run` 返回的错误按预期抑制（不弹错误弹窗）并兜底置 `stopped`。
+  `src/lib/apps.ts` 新增 `APPS_SESSION_EVENT` / `SessionUiNode` / `SessionEvent` /
+  `SessionUiState` 与三条桥接函数。
+- **测试**：`apps/ui.rs` 8 项（动作收集与缺省 id / 动作名空超长拒绝 / 合法路径
+  归一化 / 越界替换且不回显 / symlink 逃逸 / 畸形 nodes 与 children / 未知类型
+  保留）；`apps/session.rs` 新增三项（动作经通道回传 / 取消令牌停止 /
+  `prepare_action` 白名单与限额）；前端 `SessionUiView.test.tsx` 7 项（8 节点渲染
+  且不解析 HTML / 未知节点降级 / payload 与 number 转换 / input 动作与 select /
+  发送失败提示 / file 打开与失败 / ended 禁用）；`AppsPage.test.tsx` 3 项
+  （ui→action→closed 全链与迟到 ui 忽略 / 停止按钮与已停止终态 / 返回程序库取消
+  在途会话）。
+- **未做 / 留批 3**：聊天内嵌 inline 卡片、`apps_invoke` / 定时调用、PiP；无真机
+  验证。
 
 ## 六、参考来源（2026-12 调研）
 

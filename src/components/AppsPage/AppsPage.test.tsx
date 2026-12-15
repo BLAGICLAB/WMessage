@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppsPage } from "./AppsPage";
 import type { App, AppRun, AppRunResult } from "../../lib/apps";
@@ -7,6 +7,11 @@ import type { App, AppRun, AppRunResult } from "../../lib/apps";
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+const listenMock = vi.fn();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (...args: unknown[]) => listenMock(...args),
 }));
 
 // 归档走 useConfirm → Tauri 原生弹窗：mock 成「直接确认」
@@ -170,6 +175,8 @@ function routeInvoke(cmd: string, args: Record<string, unknown>) {
 
 beforeEach(() => {
   invokeMock.mockReset();
+  listenMock.mockReset();
+  listenMock.mockResolvedValue(vi.fn());
   askMock.mockClear();
   askMock.mockResolvedValue(true);
   invokeMock.mockImplementation(
@@ -189,6 +196,57 @@ async function openApp(
   await user.click(
     within(card as HTMLElement).getByRole("button", { name: "打开" }),
   );
+}
+
+const SESSION_APP: App = {
+  id: "quiz",
+  name: "答题小游戏",
+  description: "多轮会话",
+  icon: "🎯",
+  inputSchema: '{"kind":"form","fields":[]}',
+  scriptPath: "app.py",
+  manual: "",
+  status: "enabled",
+  enabledAt: 1,
+  createdAt: 1,
+  updatedAt: 4,
+  timeoutSecs: null,
+  runtime: "session",
+};
+
+type SessionListener = (e: { payload: unknown }) => void;
+
+function getSessionListener(): SessionListener {
+  const call = listenMock.mock.calls.find((c) => c[0] === "apps-session");
+  if (!call) throw new Error("未订阅 apps-session 事件");
+  return call[1] as SessionListener;
+}
+
+function emitSession(payload: unknown) {
+  act(() => {
+    getSessionListener()({ payload });
+  });
+}
+
+function mockSessionBackend(run: () => Promise<AppRunResult>) {
+  invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+    const a = args ?? {};
+    switch (cmd) {
+      case "apps_list_active":
+        return Promise.resolve([...APPS, SESSION_APP]);
+      case "apps_list_archived":
+        return Promise.resolve([]);
+      case "apps_runs_list":
+      case "apps_versions_list":
+        return Promise.resolve([]);
+      case "apps_run":
+        return run();
+      case "apps_session_cancel":
+        return Promise.resolve(1);
+      default:
+        return routeInvoke(cmd, a);
+    }
+  });
 }
 
 describe("AppsPage", () => {
@@ -793,5 +851,177 @@ describe("AppsPage", () => {
     expect(await screen.findByText("还没有运行记录")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "运行" }));
     expect(await screen.findByText("新记录摘要")).toBeInTheDocument();
+  });
+
+  it("会话程序：ui 事件渲染界面，action 回传 payload，closed 后 UI 置终态", async () => {
+    const user = userEvent.setup();
+    let resolveRun!: (r: AppRunResult) => void;
+    const runPromise = new Promise<AppRunResult>((res) => {
+      resolveRun = res;
+    });
+    mockSessionBackend(() => runPromise);
+    render(<AppsPage />);
+    await openApp(user, "答题小游戏");
+    await waitFor(() =>
+      expect(listenMock).toHaveBeenCalledWith(
+        "apps-session",
+        expect.any(Function),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 42,
+      nodes: [
+        { type: "text", text: "第 1 题：2+2=?" },
+        { type: "input", id: "answer", label: "答案", kind: "text" },
+        {
+          type: "button",
+          id: "submit",
+          action: "submit",
+          label: "提交",
+          primary: true,
+        },
+      ],
+    });
+    expect(await screen.findByText("第 1 题：2+2=?")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("答案"), "4");
+    await user.click(screen.getByRole("button", { name: "提交" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_action", {
+        args: { runId: 42, action: "submit", payload: { answer: "4" } },
+      }),
+    );
+
+    emitSession({
+      kind: "closed",
+      appId: "quiz",
+      runId: 42,
+      status: "ok",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "会话已结束（完成）",
+    );
+    expect(screen.getByLabelText("答案")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "提交" })).toBeDisabled();
+    // 已结束的 run 再收到迟到的 ui 不改回进行中
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 42,
+      nodes: [{ type: "text", text: "迟到界面" }],
+    });
+    expect(screen.queryByText("迟到界面")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("会话已结束（完成）");
+
+    await act(async () => {
+      resolveRun({
+        ...RUN_RESULT,
+        runId: 42,
+        appId: "quiz",
+        resultJson: { summary: "答对 1 题", score: 1 },
+        summary: "答对 1 题",
+      });
+    });
+    expect(
+      await screen.findByText("「答题小游戏」运行完成"),
+    ).toBeInTheDocument();
+  });
+
+  it("会话中停止：调 apps_session_cancel，停止后界面置「已停止」终态", async () => {
+    const user = userEvent.setup();
+    let rejectRun!: (e: unknown) => void;
+    const runPromise = new Promise<AppRunResult>((_res, rej) => {
+      rejectRun = rej;
+    });
+    mockSessionBackend(() => runPromise);
+    render(<AppsPage />);
+    await openApp(user, "答题小游戏");
+    await waitFor(() =>
+      expect(listenMock).toHaveBeenCalledWith(
+        "apps-session",
+        expect.any(Function),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 43,
+      nodes: [{ type: "button", id: "next", label: "下一步" }],
+    });
+    expect(
+      await screen.findByRole("button", { name: "下一步" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "停止会话" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: 43,
+      }),
+    );
+    emitSession({
+      kind: "closed",
+      appId: "quiz",
+      runId: 43,
+      status: "stopped",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "会话已结束（已停止）",
+    );
+    expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
+    await act(async () => {
+      rejectRun({
+        code: "DOMAIN_RULE",
+        message: "[apps] 已停止",
+        recoverable: false,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("会话启动中…")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("离开工作台时取消在途会话（runId 为空取消该程序全部）", async () => {
+    const user = userEvent.setup();
+    let rejectRun!: (e: unknown) => void;
+    const runPromise = new Promise<AppRunResult>((_res, rej) => {
+      rejectRun = rej;
+    });
+    mockSessionBackend(() => runPromise);
+    render(<AppsPage />);
+    await openApp(user, "答题小游戏");
+    await waitFor(() =>
+      expect(listenMock).toHaveBeenCalledWith(
+        "apps-session",
+        expect.any(Function),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 44,
+      nodes: [{ type: "text", text: "会话进行中" }],
+    });
+    expect(await screen.findByText("会话进行中")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "返回程序库" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: null,
+      }),
+    );
+    expect(await screen.findByText("工资单匹配")).toBeInTheDocument();
+    await act(async () => {
+      rejectRun({
+        code: "DOMAIN_RULE",
+        message: "[apps] 已停止",
+        recoverable: false,
+      });
+    });
   });
 });

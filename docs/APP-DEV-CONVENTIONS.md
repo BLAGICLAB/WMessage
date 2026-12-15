@@ -57,8 +57,8 @@ exe 根（便携模式）。app 目录与 `data/ input/ output/` 三个契约子
 批处理）——登记时就知道它要跑多久，不声明就会被内置默认的 60s 从中间掐掉。
 
 `runtime` 是**内容契约**：随版本快照保存与回滚恢复；老数据/老包缺该字段一律按 `batch`。
-声明式 UI 渲染与宿主 `action` 回传目前在批 2，批 1 的 `session` 程序 `apps_run`
-以 no-op 宿主运行（宿主不回发动作）。
+声明式 UI 渲染与宿主 `action` 回传已在批 2 落地（见 §4.5）；老程序/老包无 `runtime`
+仍按 `batch` 运行。
 
 ## 3. inputSchema 两种模式
 
@@ -178,7 +178,7 @@ print("##RESULT## " + json.dumps(result, ensure_ascii=False))
 {"type":"ready","protocol":1}
 {"type":"ui","nodes":[{"type":"text","text":"第 1 题：..."}]}
 // 宿主 → 程序（批 2 起：用户动作回传；批 1 宿主不回发）
-{"type":"action","action":"answer","payload":{"value":"B"}}
+{"type":"action","action":"answer","payload":{"answer":"B"}}
 // 程序 → 宿主（三种结束方式）
 {"type":"done","summary":"答对 4 题","result":{"score":4,"total":5}}
 {"type":"error","message":"参数缺失"}
@@ -215,9 +215,33 @@ for line in sys.stdin:
 - 超时/被停止：强杀整棵进程组，按 `timeout` / `stopped` 落运行行；
 - 宿主收到 `done` 后给程序 300ms 自行退出窗口，超时即强杀进程组。
 
-批 1 只有驱动骨架：`apps_run` 对 `session` 程序不回发 `action`；声明式 UI 节点
-白名单（8 节点）与工作台渲染/交互在批 2 接入。`batch` 脚本仍按 §4.1–§4.4 的
-`##RESULT##` 哨兵约定，`session` 不用哨兵。
+**交互语义（批 2 落地）**：
+
+- 节点白名单 8 种：`text`（`text`）、`input`（`id`,`label`,`kind`=`text`/`number`/`select`,
+  `options?`,`placeholder?`,`value?`）、`button`（`id`,`label`,`action`,`disabled?`,
+  `primary?`）、`card`（`title?`,`children`）、`table`（`columns:[{key,label}]`,`rows`）、
+  `list`（`items`）、`progress`（`value` 0–1,`label?`）、`file`（`path`,`label?`）。
+  宿主按数据渲染、文本转义，不解析 HTML、不执行任意 JS；未知节点降级为
+  `[不支持的节点类型：…]` 文本提示，不影响其余节点。
+- 动作名：`button`/`input` 的 `action` 非空取它，否则取节点 `id`（trim 后 1–64
+  字符）；只接受当前 UI 声明过的动作（只从 `button`/`input` 递归 `card.children`
+  收集），否则命令报参数错误。
+- 触发与 `payload`：`button` 点击、`input` 回车（text/number）、`select` 变更
+  都会发送动作；`payload` = 当前 UI 树所有 `input` 的扁平值对象
+  `{"<inputId>": value}`（`number` 合法数字转数字，其余为字符串；初始值取节点
+  `value`；空字符串照样带上）。
+- `file.path` 只能指向本次 `output/<run_id>/` 下的相对路径：空/绝对路径/`..`/
+  symlink 逃逸一律拒绝——宿主后端先替换为拒绝文本节点（不回显原路径）并写审计；
+  用户点击时经 `apps_session_open_file` 再校验一次 + canonicalize 复验后打开。
+- 会话结束（`done`/`error`/进程退出/超时/停止）后宿主广播 `closed` 事件，工作台
+  界面置终态（显示「会话已结束」并禁用输入与动作按钮，产物文件仍可打开）；
+  停止按钮 / 离开程序页 / 页面卸载会取消会话（置位会话级取消令牌，进程组被杀），
+  应用退出走既有 stop 注册表兜底。
+- 宿主 → 前端的事件与命令属于宿主内部桥（`apps-session` 事件、
+  `apps_session_action` / `apps_session_cancel` / `apps_session_open_file`），
+  程序只需按上面的 stdin/stdout NDJSON 协议收发，不要依赖宿主内部能力。
+
+`batch` 脚本仍按 §4.1–§4.4 的 `##RESULT##` 哨兵约定，`session` 不用哨兵。
 
 ## 5. M1 与 M2 边界
 

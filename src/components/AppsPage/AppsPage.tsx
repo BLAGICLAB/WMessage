@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, Boxes, Plus, Upload, X } from "lucide-react";
 import {
+  APPS_SESSION_EVENT,
   App,
   AppRun,
   AppRunResult,
+  SessionEvent,
+  SessionUiState,
   archiveApp,
+  cancelSessionRun,
   clearAppInput,
   deleteApp,
   importAppInputs,
@@ -14,12 +18,14 @@ import {
   pickInputFiles,
   publishApp,
   runApp,
+  sendSessionAction,
   unarchiveApp,
 } from "../../lib/apps";
 import { ExportAppDialog, ImportAppDialog } from "./AppPackageDialogs";
 import { useConfirm } from "../../lib/useConfirm";
 import { EmptyState } from "../EmptyState";
 import { handleCommandError } from "../../lib/errorHandler";
+import { useTauriListen } from "../../lib/useTauriListen";
 import { AppCard } from "./AppCard";
 import { AppWorkspace } from "./AppWorkspace";
 import { CreateAppDialog } from "./CreateAppDialog";
@@ -45,6 +51,78 @@ export function AppsPage() {
   >({});
   /** 运行前清空 input/ 后用户取消选文件：input/ 已空、没运行，必须说清 */
   const [notice, setNotice] = useState<string | null>(null);
+  /** 会话程序的实时界面（每次 ui 全量替换，closed 置终态） */
+  const [sessionUis, setSessionUis] = useState<
+    Record<string, SessionUiState | undefined>
+  >({});
+  /** 在途运行的程序 id：离开页面/卸载时据此取消会话 */
+  const runningAppRef = useRef<string | null>(null);
+  /** 用户主动停止/离开：运行命令随后的失败是预期结果，不弹错误 */
+  const cancelRequestedRef = useRef(false);
+
+  useTauriListen<SessionEvent>(APPS_SESSION_EVENT, (p) => {
+    if (!p || typeof p !== "object") return;
+    if (p.kind === "ui") {
+      setSessionUis((prev) => {
+        const cur = prev[p.appId];
+        if (cur && (cur.ended || cur.runId > p.runId)) return prev;
+        const seq = cur && cur.runId === p.runId ? cur.seq + 1 : 1;
+        return {
+          ...prev,
+          [p.appId]: {
+            runId: p.runId,
+            seq,
+            nodes: Array.isArray(p.nodes) ? p.nodes : [],
+            ended: false,
+            status: null,
+          },
+        };
+      });
+    } else if (p.kind === "closed") {
+      setSessionUis((prev) => {
+        const cur = prev[p.appId];
+        if (!cur || cur.runId !== p.runId || cur.ended) return prev;
+        return {
+          ...prev,
+          [p.appId]: { ...cur, ended: true, status: p.status ?? null },
+        };
+      });
+    }
+  });
+
+  // 程序页卸载（切走/关闭）：在途会话连同进程组一起收掉
+  useEffect(() => {
+    return () => {
+      const id = runningAppRef.current;
+      if (id) {
+        cancelRequestedRef.current = true;
+        void cancelSessionRun(id).catch(() => {});
+      }
+    };
+  }, []);
+
+  const requestCancelSession = useCallback((appId: string, runId?: number) => {
+    if (runningAppRef.current === appId) cancelRequestedRef.current = true;
+    cancelSessionRun(appId, runId).catch(() => {
+      // 会话可能已自然结束：取消失败不打断界面收尾
+    });
+  }, []);
+
+  const handleSessionAction = useCallback(
+    async (
+      runId: number,
+      action: string,
+      payload: Record<string, unknown>,
+    ) => {
+      try {
+        await sendSessionAction(runId, action, payload);
+      } catch (e) {
+        handleCommandError(e, "发送会话动作", { silent: true });
+        throw e;
+      }
+    },
+    [],
+  );
 
   // 每张卡一条「上次运行」状态线：limit=1 轻查询；单卡失败退「尚未运行」不阻塞整页
   const loadLastRun = useCallback((appId: string) => {
@@ -87,7 +165,10 @@ export function AppsPage() {
     if (!ok) return;
     try {
       await archiveApp(a.id);
-      if (activeId === a.id) setActiveId(null);
+      if (activeId === a.id) {
+        if (a.runtime === "session") requestCancelSession(a.id);
+        setActiveId(null);
+      }
       reload();
     } catch (e) {
       handleCommandError(e, "归档程序");
@@ -141,7 +222,14 @@ export function AppsPage() {
 
   const handleRun = async (a: App, params: Record<string, unknown> | null) => {
     setRunning(a.id);
+    runningAppRef.current = a.id;
+    cancelRequestedRef.current = false;
     setNotice(null);
+    if (a.runtime === "session") {
+      setSessionUis((prev) =>
+        prev[a.id] ? { ...prev, [a.id]: undefined } : prev,
+      );
+    }
     try {
       // 文件夹模式：每次运行先清空 input/，再让用户选本次输入（多选文件），
       // 复制进去才跑——旧输入不再混进本次运行
@@ -157,10 +245,43 @@ export function AppsPage() {
       }
       const r = await runApp(a.id, params, undefined);
       setLastResults((prev) => ({ ...prev, [a.id]: r }));
+      // 兜底置终态：closed 事件可能先到或缺失
+      setSessionUis((prev) => {
+        const cur = prev[a.id];
+        if (!cur || cur.runId !== r.runId || cur.ended) return prev;
+        return {
+          ...prev,
+          [a.id]: {
+            ...cur,
+            ended: true,
+            status: cur.status ?? (r.exitCode === 0 ? "ok" : "failed"),
+          },
+        };
+      });
       reload();
     } catch (e) {
-      handleCommandError(e, `运行 ${a.name}`);
+      // 终态兜底：事件缺失时界面也不能卡在进行中
+      setSessionUis((prev) => {
+        const cur = prev[a.id];
+        if (!cur || cur.ended) return prev;
+        return {
+          ...prev,
+          [a.id]: {
+            ...cur,
+            ended: true,
+            status: cur.status ?? (cancelRequestedRef.current ? "stopped" : "error"),
+          },
+        };
+      });
+      if (cancelRequestedRef.current) {
+        // 用户主动停止/离开：命令报「已停止」是预期结果，不弹错误
+        reload();
+      } else {
+        handleCommandError(e, `运行 ${a.name}`);
+      }
     } finally {
+      if (runningAppRef.current === a.id) runningAppRef.current = null;
+      cancelRequestedRef.current = false;
       setRunning(null);
     }
   };
@@ -186,11 +307,19 @@ export function AppsPage() {
           app={selectedApp}
           lastRun={lastRuns[selectedApp.id]}
           result={lastResults[selectedApp.id]}
+          sessionUi={sessionUis[selectedApp.id]}
           running={running === selectedApp.id}
           notice={notice}
           onNotice={setNotice}
           onRun={(params) => void handleRun(selectedApp, params)}
+          onSessionAction={handleSessionAction}
+          onStopSession={(runId) =>
+            requestCancelSession(selectedApp.id, runId)
+          }
           onBack={() => {
+            if (selectedApp.runtime === "session") {
+              requestCancelSession(selectedApp.id);
+            }
             setNotice(null);
             setActiveId(null);
             reload();

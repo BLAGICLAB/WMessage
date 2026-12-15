@@ -1,25 +1,66 @@
-import { Check, CircleX, FileText, FolderOpen } from "lucide-react";
+import {
+  Check,
+  CircleX,
+  FileText,
+  FolderOpen,
+  Loader2,
+  MessageSquare,
+  Square,
+} from "lucide-react";
 import {
   App,
   AppRun,
   AppRunResult,
   openAppOutput,
   parseInputSchema,
+  SessionUiState,
 } from "../../lib/apps";
 import { relativeTime } from "../../format";
 import { handleCommandError } from "../../lib/errorHandler";
+import { SessionUiView } from "./SessionUiView";
+
+function sessionStatusText(status: string | null): string {
+  switch (status) {
+    case "ok":
+      return "完成";
+    case "failed":
+      return "失败";
+    case "timeout":
+      return "超时";
+    case "stopped":
+      return "已停止";
+    case "error":
+      return "运行失败";
+    default:
+      return status ?? "";
+  }
+}
 
 /** 工作台中间结果画布：展示本次会话内真实发生的运行结果；历史记录只给记录字段，不回放全文 */
 export function RunResultView({
   app,
   result,
   lastRun,
+  sessionUi,
+  running,
+  onSessionAction,
+  onStopSession,
 }: {
   app: App;
   result: AppRunResult | undefined;
   lastRun: AppRun | null | undefined;
+  sessionUi: SessionUiState | undefined;
+  running: boolean;
+  onSessionAction: (
+    runId: number,
+    action: string,
+    payload: Record<string, unknown>,
+  ) => Promise<void>;
+  onStopSession: (runId?: number) => void;
 }) {
-  if (!result) {
+  const sessionStarting = app.runtime === "session" && running && !sessionUi;
+
+  if (!result && !sessionUi && !sessionStarting) {
     const form = parseInputSchema(app.inputSchema)?.kind === "form";
     return (
       <section className="nm-card flex min-h-[260px] flex-col items-center justify-center gap-2 p-6 text-center">
@@ -41,6 +82,89 @@ export function RunResultView({
     );
   }
 
+  const sessionCard = sessionUi ? (
+    <section className="nm-card flex min-w-0 flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <MessageSquare
+          size={15}
+          aria-hidden
+          className="shrink-0 text-[var(--brand)]"
+        />
+        <p className="text-sm font-semibold text-[var(--t1)]">
+          「{app.name}」会话
+        </p>
+        <span className="text-[11px] tabular-nums text-[var(--t5)]">
+          #{sessionUi.runId}
+        </span>
+        {sessionUi.ended ? (
+          <span role="status" className="nm-tag text-[10px]">
+            {`会话已结束${
+              sessionStatusText(sessionUi.status)
+                ? `（${sessionStatusText(sessionUi.status)}）`
+                : ""
+            }`}
+          </span>
+        ) : (
+          <>
+            <span className="nm-tag text-[10px]">进行中</span>
+            <div className="flex-1" />
+            <button
+              type="button"
+              className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
+              onClick={() => onStopSession(sessionUi.runId)}
+            >
+              <Square size={11} aria-hidden />
+              停止会话
+            </button>
+          </>
+        )}
+      </div>
+      <SessionUiView
+        key={`${sessionUi.runId}:${sessionUi.seq}`}
+        appId={app.id}
+        runId={sessionUi.runId}
+        nodes={sessionUi.nodes}
+        ended={sessionUi.ended}
+        onAction={(action, payload) =>
+          onSessionAction(sessionUi.runId, action, payload)
+        }
+      />
+    </section>
+  ) : sessionStarting ? (
+    <section className="nm-card flex min-h-[260px] flex-col items-center justify-center gap-3 p-6 text-center">
+      <Loader2
+        size={18}
+        aria-hidden
+        className="wmsg-activity text-[var(--brand)]"
+      />
+      <p className="text-sm font-medium text-[var(--t2)]">会话启动中…</p>
+      <button
+        type="button"
+        className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
+        onClick={() => onStopSession()}
+      >
+        <Square size={11} aria-hidden />
+        停止会话
+      </button>
+    </section>
+  ) : null;
+
+  const resultCard = result ? (
+    <ResultCard app={app} result={result} />
+  ) : null;
+
+  if (sessionCard && resultCard) {
+    return (
+      <div className="flex min-w-0 flex-col gap-3">
+        {sessionCard}
+        {resultCard}
+      </div>
+    );
+  }
+  return sessionCard ?? resultCard;
+}
+
+function ResultCard({ app, result }: { app: App; result: AppRunResult }) {
   const failed = result.exitCode !== 0;
   const extras = result.resultJson
     ? Object.entries(result.resultJson).filter(([k]) => k !== "summary")

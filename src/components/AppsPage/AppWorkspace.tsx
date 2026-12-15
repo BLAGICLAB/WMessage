@@ -13,6 +13,7 @@ import {
   fmtTimeoutSecs,
   openAppOutput,
   parseInputSchema,
+  SessionUiState,
 } from "../../lib/apps";
 import { handleCommandError } from "../../lib/errorHandler";
 import { DraftBadge, tileColor } from "./appShared";
@@ -25,10 +26,13 @@ export function AppWorkspace({
   app,
   lastRun,
   result,
+  sessionUi,
   running,
   notice,
   onNotice,
   onRun,
+  onSessionAction,
+  onStopSession,
   onBack,
   onPublish,
   onExport,
@@ -38,10 +42,17 @@ export function AppWorkspace({
   app: App;
   lastRun: AppRun | null | undefined;
   result: AppRunResult | undefined;
+  sessionUi: SessionUiState | undefined;
   running: boolean;
   notice: string | null;
   onNotice: (notice: string | null) => void;
   onRun: (params: Record<string, unknown> | null) => void;
+  onSessionAction: (
+    runId: number,
+    action: string,
+    payload: Record<string, unknown>,
+  ) => Promise<void>;
+  onStopSession: (runId?: number) => void;
   onBack: () => void;
   onPublish: () => void;
   onExport: () => void;
@@ -154,7 +165,15 @@ export function AppWorkspace({
           running={running}
           onRun={onRun}
         />
-        <RunResultView app={app} result={result} lastRun={lastRun} />
+        <RunResultView
+          app={app}
+          result={result}
+          lastRun={lastRun}
+          sessionUi={sessionUi}
+          running={running}
+          onSessionAction={onSessionAction}
+          onStopSession={onStopSession}
+        />
         <div className="lg:col-span-2 xl:col-span-1">
           <HistoryRail
             appId={app.id}

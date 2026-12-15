@@ -171,6 +171,58 @@ export function listAppRuns(appId: string, limit = 20): Promise<AppRun[]> {
   return invoke<AppRun[]>("apps_runs_list", { appId, limit });
 }
 
+// ── session 会话（声明式 UI / 动作回传 / 取消 / 产物文件）──────────────────
+
+/** 会话 UI 事件名（与 Rust `apps::session::APPS_SESSION_EVENT` 对应） */
+export const APPS_SESSION_EVENT = "apps-session";
+
+/** 声明式 UI 节点（后端已按白名单清洗；未知类型由渲染器降级） */
+export type SessionUiNode = Record<string, unknown>;
+
+/** 后端推给前端的会话事件 */
+export type SessionEvent =
+  | { kind: "ui"; appId: string; runId: number; nodes: SessionUiNode[] }
+  | { kind: "closed"; appId: string; runId: number; status: string };
+
+/** 会话当前界面快照：每次 `ui` 全量替换，`closed` 置终态 */
+export interface SessionUiState {
+  runId: number;
+  /** 每次 `ui` 事件递增；渲染器以它为 key 重挂载并重置输入值 */
+  seq: number;
+  nodes: SessionUiNode[];
+  ended: boolean;
+  /** 终态：ok / failed / timeout / stopped；本地兜底可为 stopped */
+  status: string | null;
+}
+
+/** 回传用户动作给在途会话：只接受当前 UI 声明过的动作（后端再校验与限额） */
+export function sendSessionAction(
+  runId: number,
+  action: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  return invoke<void>("apps_session_action", {
+    args: { runId, action, payload },
+  });
+}
+
+/** 取消在途会话（停止按钮 / 离开程序页）：runId 缺省取消该程序全部活动会话 */
+export function cancelSessionRun(appId: string, runId?: number): Promise<number> {
+  return invoke<number>("apps_session_cancel", {
+    appId,
+    runId: runId ?? null,
+  });
+}
+
+/** 打开会话 `file` 节点指向的产物：路径只能是本次 `output/<runId>/` 内的相对路径 */
+export function openAppSessionFile(
+  appId: string,
+  runId: number,
+  path: string,
+): Promise<void> {
+  return invoke<void>("apps_session_open_file", { appId, runId, path });
+}
+
 /** 版本快照元数据（列表行，不含脚本全文） */
 export interface AppVersionMeta {
   id: number;

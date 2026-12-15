@@ -9,6 +9,7 @@
 //!
 //! 每行一条 JSON（必须 flush）；stderr 仍是诊断日志，不参与协议解析。
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::bot::StopToken;
+use crate::error::CommandError;
 use crate::py::runtime::{self, PyFailKind, OUTPUT_CAP};
 
 /// 本机实现的协议版本
@@ -27,6 +29,9 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_UI_BYTES: usize = 256 * 1024;
 /// 连续非法 JSON 行达到这个数就终止（单行坏行忽略并计数，不让一个坏行拖死整会话）
 pub const MAX_CONSECUTIVE_INVALID_LINES: usize = 3;
+
+/// 会话 UI 事件名（后端 → 前端：ui 全量替换 / closed 置终态）
+pub const APPS_SESSION_EVENT: &str = "apps-session";
 
 /// 会话失败种类：决定运行行状态与调用方返回路径
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +77,41 @@ impl SessionAction {
     pub fn to_json_line(&self) -> String {
         json!({"type": "action", "action": self.action, "payload": self.payload}).to_string()
     }
+}
+
+/// 校验并包装前端回传的动作：只转发当前 UI 声明过的动作，整行不超协议单行上限。
+pub fn prepare_action(
+    allowed: &HashSet<String>,
+    action: &str,
+    payload: Value,
+) -> Result<SessionAction, CommandError> {
+    let action = action.trim();
+    if action.is_empty() || action.chars().count() > super::ui::MAX_ACTION_NAME_CHARS {
+        return Err(CommandError::InvalidArgument {
+            field: "action".into(),
+            value: action.chars().take(80).collect(),
+            reason: format!("动作名需 1–{} 个字符", super::ui::MAX_ACTION_NAME_CHARS),
+        });
+    }
+    if !allowed.contains(action) {
+        return Err(CommandError::InvalidArgument {
+            field: "action".into(),
+            value: action.to_string(),
+            reason: "动作未在当前界面声明".into(),
+        });
+    }
+    let action = SessionAction {
+        action: action.to_string(),
+        payload,
+    };
+    if action.to_json_line().len() > MAX_LINE_BYTES {
+        return Err(CommandError::InvalidArgument {
+            field: "payload".into(),
+            value: String::new(),
+            reason: format!("动作消息超过 {MAX_LINE_BYTES} 字节上限"),
+        });
+    }
+    Ok(action)
 }
 
 /// 协议解析状态机产出的下一步
@@ -355,8 +395,10 @@ fn too_long_end() -> LoopEnd {
 struct LoopCtx<'a> {
     proc: &'a mut runtime::PySessionProc,
     host: &'a mut dyn FnMut(&Value) -> Option<SessionAction>,
+    actions: Option<&'a mpsc::Receiver<SessionAction>>,
     audit: &'a mut dyn FnMut(&str),
     stop: Option<&'a StopToken>,
+    cancel: Option<&'a StopToken>,
     timeout_dur: Duration,
     started: Instant,
     machine: SessionMachine,
@@ -420,13 +462,34 @@ impl LoopCtx<'_> {
         None
     }
 
+    /// 把前端回传队列里的动作逐条写给程序；接收端已断开（会话收尾）则忽略。
+    fn flush_actions(&mut self) -> Option<LoopEnd> {
+        let rx = self.actions?;
+        loop {
+            match rx.try_recv() {
+                Ok(action) => {
+                    if let Err(e) = write_line(&mut self.stdin, &action.to_json_line()) {
+                        return Some(LoopEnd::Script {
+                            msg: format!("发送动作失败：{e}"),
+                            truncated: false,
+                        });
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
+
     fn drive_loop(&mut self, rx: &mpsc::Receiver<LineEvent>) -> LoopEnd {
         loop {
-            if self.stop.is_some_and(|s| s.stopped()) {
+            if self.stop.is_some_and(|s| s.stopped()) || self.cancel.is_some_and(|s| s.stopped()) {
                 return LoopEnd::Stopped;
             }
             if self.started.elapsed() > self.timeout_dur {
                 return LoopEnd::Timeout;
+            }
+            if let Some(end) = self.flush_actions() {
+                return end;
             }
             if self.exited.is_some() {
                 if let Some(end) = self.drain_exited(rx) {
@@ -557,7 +620,9 @@ fn settle_session(
 }
 
 /// 跑一次 session 程序：建常驻进程 → 发 init → 循环处理 ui/action → done/error，
-/// 或超时/停止/进程提前退出。动作由 `host` 回调决定（返回 None = 不回发）。
+/// 或超时/停止/进程提前退出。`host` 在收到每条 `ui` 时调用（可立即返回一个动作）；
+/// `actions` 为交互式回传队列（循环每轮非阻塞取出写给程序）；`cancel` 是会话级
+/// 取消令牌（页离开/停止按钮），与 `stop` 任一置位都按已停止收尾。
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     script_text: &str,
@@ -566,7 +631,9 @@ pub fn run(
     output_dir: &Path,
     timeout_secs: Option<u64>,
     stop: Option<&StopToken>,
+    cancel: Option<&StopToken>,
     host: &mut dyn FnMut(&Value) -> Option<SessionAction>,
+    actions: Option<&mpsc::Receiver<SessionAction>>,
     audit: &mut dyn FnMut(&str),
 ) -> Result<SessionOutcome, SessionError> {
     let params_json: Value = match params {
@@ -659,8 +726,10 @@ pub fn run(
         let mut ctx = LoopCtx {
             proc: &mut proc,
             host: &mut *host,
+            actions,
             audit: &mut *audit,
             stop,
+            cancel,
             timeout_dur: Duration::from_secs(timeout_eff),
             started,
             machine: SessionMachine::new(),
@@ -690,11 +759,13 @@ mod tests {
             .is_some()
     }
 
-    fn run_script(
+    fn run_script_full(
         script: &str,
         timeout: Option<u64>,
         stop: Option<&StopToken>,
+        cancel: Option<&StopToken>,
         host: &mut dyn FnMut(&Value) -> Option<SessionAction>,
+        actions: Option<&mpsc::Receiver<SessionAction>>,
     ) -> Result<SessionOutcome, SessionError> {
         let tmp = tempfile::tempdir().unwrap();
         let app_dir = tmp.path().join("app");
@@ -709,9 +780,20 @@ mod tests {
             &out_dir,
             timeout,
             stop,
+            cancel,
             host,
+            actions,
             &mut audit,
         )
+    }
+
+    fn run_script(
+        script: &str,
+        timeout: Option<u64>,
+        stop: Option<&StopToken>,
+        host: &mut dyn FnMut(&Value) -> Option<SessionAction>,
+    ) -> Result<SessionOutcome, SessionError> {
+        run_script_full(script, timeout, stop, None, host, None)
     }
 
     #[test]
@@ -860,6 +942,94 @@ send({"type": "done", "summary": "答对 1 题", "result": {"score": 1, "answer"
         assert_eq!(out.result.as_ref().unwrap()["answer"], "B");
         assert_eq!(seen_ui.len(), 1);
         assert_eq!(seen_ui[0]["nodes"][0]["text"], "第 1 题");
+    }
+
+    #[test]
+    fn run_delivers_queued_action_from_channel() {
+        if !python_available() {
+            return;
+        }
+        let _gate_lock = crate::py::runtime::gate_test_lock();
+        let script = r#"
+import json, sys
+def send(obj):
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+sys.stdin.readline()
+send({"type": "ready", "protocol": 1})
+send({"type": "ui", "nodes": [{"type": "button", "id": "go", "label": "开始"}]})
+action = json.loads(sys.stdin.readline())
+send({"type": "done", "summary": "收到动作", "result": {"action": action["action"], "value": action["payload"]["value"]}})
+"#;
+        let (tx, rx) = mpsc::channel::<SessionAction>();
+        let mut sent = false;
+        let mut host = |ui: &Value| {
+            if !sent && ui.get("nodes").is_some() {
+                sent = true;
+                tx.send(SessionAction {
+                    action: "go".into(),
+                    payload: json!({"value": "B"}),
+                })
+                .unwrap();
+            }
+            None
+        };
+        let out = run_script_full(script, Some(20), None, None, &mut host, Some(&rx))
+            .expect("队列动作应送达程序");
+        assert_eq!(out.summary.as_deref(), Some("收到动作"));
+        let result = out.result.expect("应有 result");
+        assert_eq!(result["action"], "go");
+        assert_eq!(result["value"], "B");
+    }
+
+    #[test]
+    fn run_stops_on_cancel_token() {
+        if !python_available() {
+            return;
+        }
+        let _gate_lock = crate::py::runtime::gate_test_lock();
+        let script = r#"
+import json, sys, time
+sys.stdin.readline()
+print(json.dumps({"type": "ready", "protocol": 1}), flush=True)
+print(json.dumps({"type": "ui", "nodes": [{"type": "text", "text": "等一下"}]}), flush=True)
+time.sleep(10)
+"#;
+        let cancel = StopToken::new_for_test();
+        let cancel_for_host = cancel.clone();
+        let mut host = |ui: &Value| {
+            if ui.get("type").and_then(|t| t.as_str()) == Some("ui") {
+                cancel_for_host.stop();
+            }
+            None
+        };
+        let started = Instant::now();
+        let err = run_script_full(script, Some(20), None, Some(&cancel), &mut host, None)
+            .expect_err("取消令牌置位后应停止");
+        assert_eq!(err.kind, SessionFailKind::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(3), "取消应快速生效");
+    }
+
+    #[test]
+    fn prepare_action_only_forwards_declared_actions_within_size() {
+        let mut allowed = HashSet::new();
+        allowed.insert("answer".to_string());
+        let a = prepare_action(&allowed, " answer ", json!({"value": "B"})).unwrap();
+        assert_eq!(a.action, "answer");
+        let line = a.to_json_line();
+        assert!(line.contains("\"action\":\"answer\""), "{line}");
+        assert!(line.contains("\"value\":\"B\""), "{line}");
+
+        let err = prepare_action(&allowed, "hack", json!({})).unwrap_err();
+        assert!(
+            err.message().contains("未在当前界面声明"),
+            "{}",
+            err.message()
+        );
+        let big = json!({"blob": "x".repeat(MAX_LINE_BYTES)});
+        let err = prepare_action(&allowed, "answer", big).unwrap_err();
+        assert!(err.message().contains("上限"), "{}", err.message());
+        let err = prepare_action(&allowed, "", json!({})).unwrap_err();
+        assert!(err.message().contains("动作名"), "{}", err.message());
     }
 
     #[test]

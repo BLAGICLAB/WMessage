@@ -1,16 +1,16 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 361 个文件、约 16.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 362 个文件、约 16.4 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1381)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
+├── lib.rs (1384)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
 │                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
-├── app_state.rs (292)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
-│                        14 张执行期表 + 「全局状态总表」文档；详见 §2.1
+├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
+│                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
 ├── error.rs             CommandError 结构化错误（code=CommandErrorCode 枚举/message/recoverable），全命令统一
 ├── paths.rs             数据目录解析 + 便携模式判定
@@ -193,7 +193,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (402)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (187)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (189)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
@@ -644,9 +644,12 @@ src-tauri/src/
 ├── apps/manage/tests.rs apps 领域单测（manifest 校验 / 版本快照 / 回滚 / 文件集提交）
 ├── apps/manage/runtime_tests.rs (286) runtime 字段单测（老库迁移缺省 / 非法值拒绝 /
 │                        版本快照与回滚恢复）
-├── apps/session.rs (1001) 程序 session 运行时：常驻 Python 子进程 + stdin/stdout
+├── apps/session.rs (1171) 程序 session 运行时：常驻 Python 子进程 + stdin/stdout
 │                        NDJSON 协议 v1（SessionMachine / 单行 64KB 限长 / 连续坏行
-│                        终止 / UI 预算 / 超时停止收尾；与 batch 共用 py 沙箱启动路径）
+│                        终止 / UI 预算 / 超时停止收尾；与 batch 共用 py 沙箱启动路径；
+│                        交互式动作队列、会话级取消令牌、声明式 UI 事件名）
+├── apps/ui.rs (324)     声明式会话 UI 宿主侧清洗：8 节点白名单 / `file.path` 越界替换 /
+│                        可转发动作集收集（卡片子节点递归）/ 动作名校验
 ├── apps/package.rs (1107) 程序包：导出打 zip（manifest.json + app.py + 可选 data/）、
 │                        载入校验（条目白名单 / 包级限额 / sha256 / 格式版本）、
 │                        预览、导入落草稿（复用 create_app_core，失败回滚不留半份）、
@@ -706,7 +709,7 @@ src-tauri/src/
 ### 2.1 运行期全局状态（阶段 3 收口，2026-09-13）
 
 单一入口 **`app_state.rs`**：`AppState` 由 `lib.rs` setup `app.manage(AppState::default())` 注入，
-各模块用 `try_state` 取值（缺失则退回进程级兜底实例，语义不变）。已收口 **8 张执行期表**：
+各模块用 `try_state` 取值（缺失则退回进程级兜底实例，语义不变）。已收口 **15 张执行期表**：
 
 | 字段 | 原位置 | 持有者 / 清理 |
 |---|---|---|
@@ -720,6 +723,11 @@ src-tauri/src/
 | `artifact_registry` | bot_artifacts.rs | 流程收尾 clear |
 | `services` | bot/services.rs | 受管服务状态机 + `stop_service` / 退出时 `services::stop_all` |
 | `services_usage` | bot/services/observe.rs | 资源观测的**合计**口径（合计 RSS + 合计告警去重）——跨服务属性，没有归属条目 |
+| `question_waiters` | ask_engine.rs | ask_user 提问等待通道（应答/超时清理） |
+| `ask_contexts` | ask_engine.rs | 会话提问上下文（bot_chat 建立会话时注册、收尾注销） |
+| `subagent_stops` | subagent 运行时 | 子 agent 取消令牌表（runner 注册、收尾删除） |
+| `trace_registry` | trace_sink | 运行中 trace 注册表（建 trace 注册、收尾注销） |
+| `apps_sessions` | apps/mod.rs | 程序 session 活动会话表（`run_session` 登记、`SessionLifecycleGuard::drop` 注销并广播 closed） |
 
 刻意**留档不收口**：`NEXT_STOP_ID`（id 发号器，进程级）、`SESSION_ORIGINS`（session 元数据，
 「写一次/读一处/随 session 消亡」，理由与三条测量结论见 `app_state.rs` 总表与 `tool_guard.rs:45`）、
@@ -1031,6 +1039,7 @@ flowchart TD
 - `apps/package.rs`
 - `apps/package/tests.rs`
 - `apps/session.rs`
+- `apps/ui.rs`
 
 ### `bot/`
 - `bot/compaction.rs`
