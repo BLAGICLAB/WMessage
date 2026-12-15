@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppsPage } from "./AppsPage";
 import type { App, AppRun, AppRunResult } from "../../lib/apps";
@@ -172,6 +172,19 @@ beforeEach(() => {
   );
 });
 
+/** 从程序库点某张卡的「打开」进入工作台 */
+async function openApp(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+) {
+  const title = await screen.findByText(name);
+  const card = title.closest(".nm-card");
+  if (!card) throw new Error(`找不到「${name}」的程序卡`);
+  await user.click(
+    within(card as HTMLElement).getByRole("button", { name: "打开" }),
+  );
+}
+
 describe("AppsPage", () => {
   it("列表渲染：卡片名/输入模式徽章/上次运行状态线/草稿徽章", async () => {
     render(<AppsPage />);
@@ -260,21 +273,25 @@ describe("AppsPage", () => {
     );
   });
 
-  it("点「运行」调 apps_run 并显示完成横幅（含耗时与摘要）", async () => {
+  it("打开工作台点「运行」调 apps_run，结果画布显示完成（含耗时与摘要）", async () => {
+    const user = userEvent.setup();
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
-    expect(await screen.findByText(/运行完成/)).toBeInTheDocument();
-    expect(screen.getByText("「工资单匹配」运行完成")).toBeInTheDocument();
-    expect(screen.getByText("1.2s")).toBeInTheDocument();
+    await openApp(user, "工资单匹配");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    const heading = await screen.findByText("「工资单匹配」运行完成");
+    const canvas = heading.closest("section") as HTMLElement;
+    expect(canvas).not.toBeNull();
+    expect(within(canvas).getByText("1.2s")).toBeInTheDocument();
+    expect(within(canvas).getByText("匹配 32 行")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("apps_run", expect.anything());
   });
 
   it("文件夹模式点运行：先清空 input/ → 选文件 → 导入 → 才运行", async () => {
+    const user = userEvent.setup();
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
-    expect(await screen.findByText(/运行完成/)).toBeInTheDocument();
+    await openApp(user, "工资单匹配");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("「工资单匹配」运行完成")).toBeInTheDocument();
     const order = invokeMock.mock.calls.map((c) => c[0] as string);
     const at = (name: string) => order.indexOf(name);
     expect(at("apps_clear_input")).toBeGreaterThanOrEqual(0);
@@ -291,13 +308,14 @@ describe("AppsPage", () => {
   });
 
   it("取消选文件：input/ 已清空，不运行并把这件事说清", async () => {
+    const user = userEvent.setup();
     invokeMock.mockImplementation((cmd: string, args: Record<string, unknown>) => {
       if (cmd === "pick_files_dialog") return Promise.resolve([]);
       return routeInvoke(cmd, args);
     });
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
+    await openApp(user, "工资单匹配");
+    await user.click(screen.getByRole("button", { name: "运行" }));
     expect(
       await screen.findByText(/没有选择文件，本次未运行/),
     ).toBeInTheDocument();
@@ -312,12 +330,15 @@ describe("AppsPage", () => {
     );
   });
 
-  it("表单模式不碰 input/：直接运行", async () => {
+  it("表单模式不碰 input/：在工作台直接运行，空可选字段不写入 params", async () => {
+    const user = userEvent.setup();
     render(<AppsPage />);
-    await screen.findByText("日报汇总");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[1]);
+    await openApp(user, "日报汇总");
+    await user.click(screen.getByRole("button", { name: "运行" }));
     await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("apps_run", expect.anything()),
+      expect(invokeMock).toHaveBeenCalledWith("apps_run", {
+        args: { id: "daily-report", params: "{}", timeoutSecs: null },
+      }),
     );
     expect(invokeMock).not.toHaveBeenCalledWith(
       "apps_clear_input",
@@ -329,16 +350,18 @@ describe("AppsPage", () => {
     );
   });
 
-  it("点「运行历史」展开历史面板列出记录", async () => {
+  it("工作台右栏固定显示运行历史与版本页签", async () => {
+    const user = userEvent.setup();
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行历史" })[0]);
+    await openApp(user, "工资单匹配");
     expect(await screen.findByText("匹配 32 行")).toBeInTheDocument();
     // 历史行时间走 MM-DD HH:mm
     expect(screen.getByText(/\d{2}-\d{2} \d{2}:\d{2}/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "版本" })).toBeInTheDocument();
   });
 
   it("超时的运行：历史里如实显示被砍，不说成「启动失败」，状态点不是红的", async () => {
+    const user = userEvent.setup();
     invokeMock.mockImplementation((cmd: string, args: Record<string, unknown>) => {
       if (cmd === "apps_runs_list") {
         return Promise.resolve(
@@ -348,8 +371,7 @@ describe("AppsPage", () => {
       return routeInvoke(cmd, args);
     });
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行历史" })[0]);
+    await openApp(user, "工资单匹配");
     const summary = await screen.findByText("执行超时（1800s）已强制终止");
     expect(summary).toBeInTheDocument();
     expect(screen.queryByText(/启动失败/)).not.toBeInTheDocument();
@@ -360,10 +382,10 @@ describe("AppsPage", () => {
   });
 
   it("版本页签：列出快照，最新版无回滚钮、旧版可回滚", async () => {
+    const user = userEvent.setup();
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行历史" })[0]);
-    await userEvent.click(await screen.findByRole("button", { name: "版本" }));
+    await openApp(user, "工资单匹配");
+    await user.click(await screen.findByRole("button", { name: "版本" }));
     expect(await screen.findByText("v2")).toBeInTheDocument();
     expect(screen.getByText("v1")).toBeInTheDocument();
     expect(screen.getByText("创建")).toBeInTheDocument();
@@ -481,7 +503,8 @@ describe("AppsPage", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("脚本失败（exit_code!=0）弹红色失败横幅，不谎报运行完成", async () => {
+  it("脚本失败（exit_code!=0）结果画布显示失败态，不谎报运行完成", async () => {
+    const user = userEvent.setup();
     invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "apps_run")
         return Promise.resolve({
@@ -492,8 +515,8 @@ describe("AppsPage", () => {
       return routeInvoke(cmd, args ?? {});
     });
     render(<AppsPage />);
-    await screen.findByText("工资单匹配");
-    await userEvent.click(screen.getAllByRole("button", { name: "运行" })[0]);
+    await openApp(user, "工资单匹配");
+    await user.click(screen.getByRole("button", { name: "运行" }));
     expect(await screen.findByText("「工资单匹配」运行失败")).toBeInTheDocument();
     expect(screen.getByText(/❌ input\/本月\.xlsx 不存在/)).toBeInTheDocument();
     expect(screen.queryByText("「工资单匹配」运行完成")).not.toBeInTheDocument();
@@ -589,5 +612,178 @@ describe("AppsPage", () => {
       expect.anything(),
     );
     expect(screen.getByText("旧工具")).toBeInTheDocument();
+  });
+
+  it("表单字段收集：必填为空当场拦下；填写后数字转 number、空可选字段不写入", async () => {
+    const user = userEvent.setup();
+    const survey: App[] = [
+      {
+        id: "survey",
+        name: "问卷统计",
+        description: "",
+        icon: "📝",
+        inputSchema:
+          '{"kind":"form","fields":[{"key":"name","label":"答题人","type":"text","required":true},{"key":"rounds","label":"轮次","type":"number"},{"key":"day","label":"日期","type":"date"}]}',
+        scriptPath: "app.py",
+        manual: "",
+        status: "enabled",
+        enabledAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        timeoutSecs: null,
+      },
+    ];
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_list_active") return Promise.resolve(survey);
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await openApp(user, "问卷统计");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "请填写「答题人」",
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith("apps_run", expect.anything());
+
+    await user.type(screen.getByLabelText("答题人"), "张三");
+    await user.type(screen.getByLabelText("轮次"), "3");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_run", {
+        args: {
+          id: "survey",
+          params: '{"name":"张三","rounds":3}',
+          timeoutSecs: null,
+        },
+      }),
+    );
+    // 日期没填：可选字段不写入 params
+    expect(
+      invokeMock.mock.calls.some(
+        (c) =>
+          c[0] === "apps_run" &&
+          String((c[1] as { args?: { params?: string } }).args?.params).includes(
+            "day",
+          ),
+      ),
+    ).toBe(false);
+  });
+
+  it("结果画布：resultJson 除 summary 外逐项展开，截断与 stdout/stderr 有提示", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_run") {
+        return Promise.resolve({
+          ...RUN_RESULT,
+          summary: "统计完成",
+          resultJson: {
+            summary: "统计完成",
+            matched: 42,
+            unmatched_count: 3,
+          },
+          stdout: "out-line",
+          stderr: "warn-line",
+          truncated: true,
+        });
+      }
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await openApp(user, "工资单匹配");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    const heading = await screen.findByText("「工资单匹配」运行完成");
+    const canvas = heading.closest("section") as HTMLElement;
+    expect(canvas).not.toBeNull();
+    expect(within(canvas).getByText("统计完成")).toBeInTheDocument();
+    expect(within(canvas).getByText("matched")).toBeInTheDocument();
+    expect(within(canvas).getByText("42")).toBeInTheDocument();
+    expect(within(canvas).getByText("unmatched_count")).toBeInTheDocument();
+    expect(within(canvas).getByText("3")).toBeInTheDocument();
+    // summary 已在正文显示，不重复进键值表
+    const dl = canvas.querySelector("dl") as HTMLElement;
+    expect(dl).not.toBeNull();
+    expect(within(dl).queryByText("summary")).not.toBeInTheDocument();
+    expect(
+      within(canvas).getByText("输出超过 64KB 上限，仅保留开头部分"),
+    ).toBeInTheDocument();
+    expect(
+      within(canvas).getByText("标准输出（stdout）"),
+    ).toBeInTheDocument();
+    expect(
+      within(canvas).getByText("标准错误（stderr）"),
+    ).toBeInTheDocument();
+    expect(within(canvas).getByText("out-line")).toBeInTheDocument();
+  });
+
+  it("工作台「返回程序库」回到列表", async () => {
+    const user = userEvent.setup();
+    render(<AppsPage />);
+    await openApp(user, "工资单匹配");
+    expect(screen.getByText("返回程序库")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /返回程序库/ }));
+    expect(await screen.findByText("3 个")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /上架程序/ })).toBeInTheDocument();
+  });
+
+  it("工作台里草稿可以直接上架：调 apps_publish，草稿徽章与上架钮消失", async () => {
+    const user = userEvent.setup();
+    let apps = APPS;
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_publish") {
+        apps = apps.map((a) =>
+          a.id === args?.id ? { ...a, status: "enabled", enabledAt: 123 } : a,
+        );
+        return Promise.resolve(apps.find((a) => a.id === args?.id));
+      }
+      if (cmd === "apps_list_active") return Promise.resolve(apps);
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await openApp(user, "竞品截图归档");
+    expect(screen.getByText("草稿")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^上架$/u }));
+    expect(askMock).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_publish", {
+        id: "ai-draft",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("草稿")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: /^上架$/u }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("运行完成后右栏运行记录自动刷新出新记录", async () => {
+    const user = userEvent.setup();
+    let runs: AppRun[] = [];
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_run") {
+        runs = [
+          {
+            id: 9,
+            appId: "wage-match",
+            startedAt: Date.now(),
+            finishedAt: Date.now() + 1200,
+            durationMs: 1200,
+            status: "ok",
+            summary: "新记录摘要",
+          },
+        ];
+        return Promise.resolve({ ...RUN_RESULT, resultJson: null });
+      }
+      if (cmd === "apps_runs_list") {
+        if (args?.appId === "wage-match") return Promise.resolve(runs);
+        return Promise.resolve([]);
+      }
+      return routeInvoke(cmd, args ?? {});
+    });
+    render(<AppsPage />);
+    await openApp(user, "工资单匹配");
+    expect(await screen.findByText("还没有运行记录")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("新记录摘要")).toBeInTheDocument();
   });
 });
