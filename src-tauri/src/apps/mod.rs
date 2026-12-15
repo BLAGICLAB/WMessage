@@ -24,6 +24,7 @@ use crate::db::apps::{App, AppRun};
 use crate::py::runtime::{self, PyRunResult};
 
 pub mod commands;
+pub mod invoke;
 pub mod manage;
 pub mod package;
 pub mod session;

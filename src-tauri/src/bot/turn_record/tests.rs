@@ -92,6 +92,49 @@ fn tool_events_merge_into_full_rows_in_emission_order() {
     assert_eq!(rec2.tools_json, None, "孤儿 done 不落行");
 }
 
+/// 工具结果卡片（apps_invoke 等）：done 事件带 card 才落键，无卡片不造键——
+/// 前端按 ToolCall.card 渲染内嵌结果卡片，键缺失是「没有卡片」的唯一表达。
+#[test]
+fn tool_done_card_persists_only_when_present() {
+    let s = sid("card");
+    begin(&s);
+    push_event(
+        &s,
+        "bot-tool-running",
+        &serde_json::json!({ "id": "t1", "name": "apps_invoke", "args_preview": "{}" }),
+    );
+    push_event(
+        &s,
+        "bot-tool-done",
+        &serde_json::json!({
+            "id": "t1", "name": "apps_invoke", "args": "{}", "result": "ok",
+            "ms": 12, "ok": true,
+            "card": { "kind": "app-result", "appId": "daily", "status": "ok", "runId": 3 }
+        }),
+    );
+    push_event(
+        &s,
+        "bot-tool-running",
+        &serde_json::json!({ "id": "t2", "name": "read_text_file", "args_preview": "/a" }),
+    );
+    push_event(
+        &s,
+        "bot-tool-done",
+        &serde_json::json!({ "id": "t2", "name": "read_text_file", "args": "{}", "result": "x", "ms": 1, "ok": true }),
+    );
+    let rec = take(&s);
+    let tools: serde_json::Value =
+        serde_json::from_str(rec.tools_json.as_deref().unwrap()).unwrap();
+    let arr = tools.as_array().unwrap();
+    assert_eq!(arr[0]["card"]["kind"], "app-result");
+    assert_eq!(arr[0]["card"]["runId"], 3);
+    assert!(
+        arr[1].get("card").is_none(),
+        "无卡片工具不得凭空造 card 键：{}",
+        arr[1]
+    );
+}
+
 /// 锚点⑭：file-changed 聚合保持发射序，形状 = 前端 FileChangeLite
 #[test]
 fn file_changes_accumulate_in_order() {

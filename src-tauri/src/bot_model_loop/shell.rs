@@ -587,13 +587,14 @@ pub async fn run_model_loop(
             if let Ok(mut n) = sink.lock() {
                 *n += 1;
             }
-            // 截断只换 text，其余字段（refs/status/images/file_changes）原样透传
+            // 截断只换 text，其余字段（refs/status/images/file_changes/card）原样透传
             crate::bot::registry::ToolResult {
                 text,
                 refs: out.refs,
                 status: out.status,
                 images: out.images,
                 file_changes: out.file_changes,
+                card: out.card,
             }
         }
     };

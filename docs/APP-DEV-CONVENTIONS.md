@@ -259,9 +259,14 @@ for line in sys.stdin:
   status 枚举
 
 **M2（2026-10-15 已落地）**：
-- 三个 bot 工具进 TOOLS_TABLE：`apps_list`（列非归档程序防重名）/ `apps_create`
+- 四个 bot 工具进 TOOLS_TABLE：`apps_list`（列非归档程序防重名）/ `apps_create`
   （落库**草稿** + 文件集落盘）/ `apps_update_files`（整文件集修改，定名取「整文件
-  集提交」语义；本节草案曾用名 `apps_update` 作废）
+  集提交」语义；本节草案曾用名 `apps_update` 作废）/ `apps_invoke`（聊天里运行一次性
+  batch 程序，与 `apps_run` 共用无网沙箱与 Python 执行闸；归档与 `session` 常驻会话
+  程序拒；结果附 `app-result` 卡片给聊天内嵌渲染；params 为表单字段对象，文件夹模式不传）
+- 运行程序的三条渠道：程序页工作台（唯一能交互 `session` 程序的地方）、聊天
+  `apps_invoke`（仅一次性 batch，确定性、不调用大模型）、定时程序型作业（`kind=app`，
+  到点直接运行程序，仅一次性 batch，不建任务卡不调用大模型）
 - AI 改写时**整文件集提交**（不只单字段），避免与 LLM 增量编辑的复杂合并：
   `script` 传了就整体重写 `app.py`（不收 diff/片段），其余字段不传 = 保持不变
 - 脚本类型校验：`inputSchema.form.fields` 类型必须是 `text` / `number` / `date`

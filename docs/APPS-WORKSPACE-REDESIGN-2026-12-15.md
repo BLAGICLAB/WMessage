@@ -4,10 +4,10 @@
 > 不连大模型、不花 token、同输入必同输出（见 `docs/APPS-DESIGN-2026-10-15.md`）。
 > 本文只改「程序怎么跑、结果怎么呈现、页面怎么组织」。
 >
-> 状态：**批 0、批 1、批 2 已落地（2026-12-15）；批 3 起待实施**。当前程序运行默认仍是
-> batch 一次性脚本；`session` 程序已有常驻进程驱动、8 节点声明式 UI 渲染器、
-> 工作台会话展示与 `action` 交互回传；聊天内嵌卡片 / `apps_invoke` / 定时调用 /
-> PiP 属批 3 范围。
+> 状态：**批 0、批 1、批 2、批 3 已落地（2026-12-15）；批 4（可选）与 PiP（可选）待实施**。
+> 当前程序运行默认仍是 batch 一次性脚本；`session` 程序已有常驻进程驱动、8 节点声明式
+> UI 渲染器、工作台会话展示与 `action` 交互回传；批 3 已落 `apps_invoke` 聊天调用 +
+> 聊天内嵌结果卡、程序型定时作业与定时页配置；PiP（画中画）未做（可选项，见 §五之四）。
 
 ## 一、现状与问题
 
@@ -88,8 +88,8 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 | 场景 | 展示模式 | 批次 |
 |---|---|---|
 | 程序页打开某个程序 | 全屏工作台（三栏） | 批 0 |
-| 聊天里调用程序返回结果 | inline 卡片，主操作 ≤ 2 | 批 3 |
-| 小游戏 / 持续会话 | 画中画（PiP） | 批 3 以后可选项 |
+| 聊天里调用程序返回结果 | inline 卡片，主操作 ≤ 2 | 批 3（已落地） |
+| 小游戏 / 持续会话 | 画中画（PiP） | 可选项，未实施 |
 
 ## 三、运行时 v2：batch 与 session 二分
 
@@ -181,7 +181,7 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
 | 0（已落地） | 程序库/工作台拆分；卡片主操作收敛；表单字段收集与校验；结果画布（resultJson/stdout/stderr/截断）；右栏历史/版本 | 表单 required 拦截、number 以数字传递、文件夹保序、取消选文件提示、失败不谎报完成、历史/版本/回滚/上架/归档/删除回归 |
 | 1（已落地） | manifest `runtime` + DB 迁移 + 创建/更新/导入导出/版本快照透传 + session 驱动骨架（进程/NDJSON/超时/收尾）+ `app_runs.kind` | 老数据缺省 batch；非法 runtime 拒绝；NDJSON 正常/坏行/超时/停止/单行超限；session 与 batch 共用沙箱；运行行落入终态 |
 | 2（已落地） | 声明式节点渲染器（8 节点）+ 会话工作台接入 + action 回传 + file 越界拒绝 + 未知节点降级 | 每节点渲染；未知节点降级；action payload；文件路径越界拒；会话结束 UI 置终态 |
-| 3 | 聊天内嵌 inline 卡片 + `apps_invoke` / 定时调用 + PiP（小游戏可选） | 聊天结果卡、定时运行记录 |
+| 3（已落地） | 聊天内嵌 inline 卡片 + `apps_invoke` / 定时调用（PiP 为可选项，未做） | 聊天结果卡、定时运行记录 |
 | 4（可选） | 沙箱 Web 运行时（iframe HTML，仅富交互/游戏特例） | sandbox/CSP/消息桥/能力拒绝 |
 
 **不做清单**
@@ -315,8 +315,96 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
   发送失败提示 / file 打开与失败 / ended 禁用）；`AppsPage.test.tsx` 3 项
   （ui→action→closed 全链与迟到 ui 忽略 / 停止按钮与已停止终态 / 返回程序库取消
   在途会话）。
-- **未做 / 留批 3**：聊天内嵌 inline 卡片、`apps_invoke` / 定时调用、PiP；无真机
-  验证。
+- **未做 / 留批 3**：聊天内嵌 inline 卡片、`apps_invoke` / 定时调用、PiP（前两项
+  已由批 3 落地，PiP 未做，见 §五之四）；无真机验证。
+
+## 五之四、批 3 落地位置（2026-12-15）
+
+- **聊天调用工具 `apps_invoke`**（`src-tauri/src/apps/invoke.rs`，478 行）：
+  - 参数：`id` 必填去空白；`params` 接受对象或对象 JSON 字符串（规范化成 compact
+    串，空/null/空串 = 文件夹模式无参数；非对象/坏 JSON 拒绝）。
+  - 准入：归档程序拒绝（同 `apps_run`）；`session`（常驻会话）程序拒绝并提示「请到
+    程序页工作台打开交互」；草稿允许试跑（与 `apps_run` 同口径）。
+  - 执行面与 `apps_run` 同一内核：`ensure_py_enabled` Python 执行闸（失败归
+    denied）、超时用 `resolve_run_timeout(None, app.timeout_secs)`、无网沙箱、
+    停止令牌取自 `ctx.stop`（`/stop` 可中断在途程序）。审计 `apps_invoke` /
+    `apps_invoke_failed`（只记 id 与 params 字节数，不记原文）。
+  - 结果：成功/非 0 退出/runner 报错都附结构化卡片 `app-result`（`ToolResult.card`），
+    失败时 runner 报错 `runId=null`；卡片字段 `kind/appId/name/icon/runId/status/
+    summary/result/resultTruncated/durationMs/truncated`，`result` 仅收对象且序列化
+    ≤4000B（超限折 null 并置 `resultTruncated`），摘要 ≤300 字，不塞绝对路径；回给
+    模型的文本另截 1200 字并给产物目录相对路径 `output/{run_id}/`。
+  - 注册：`bot/registry/schemas.rs` 新增 `SCHEMA_APPS_INVOKE` 与 `TOOLS_TABLE` 末尾
+    `apps_invoke`（`mutating=true` + 4 条 claims_patterns、`max_output_bytes=8192`，
+    `BUILTIN_TOOL_COUNT` 69→70），`handlers.rs` `call_apps_invoke`，`groups.rs` 进
+    `apps` 休眠组（3→4）；`registry_tests.rs` 名称/顺序/mutating 集合同步。
+- **`ToolResult.card` 持久化链路**：`registry.rs` 的 `ToolResult` 新增
+  `card: Option<Value>` 与 `with_card`（所有构造器默认 `None`）；`bot_model_loop/shell.rs`
+  重建结果时透传；`core.rs` 的 `bot-tool-done` 载荷在卡片存在时追加 `card` 键
+  （无卡片不带键）；`bot/turn_record.rs` 在 `tools_json` 条目里同样只在有卡片时写入
+  `card`（旧消息不变）；`turn_record/tests.rs` 锁「只有带卡片才落键」。
+- **聊天内嵌结果卡**（`src/components/ChatPanel/AppResultCard.tsx`）：`types.ts` 定义
+  `AppResultCardData` 与 `ToolCall.card`；`useChatStream.ts` 的 `bot-tool-done` 把
+  `card` 合入对应工具调用（`card ?? x.card` 保留已有）；`MessageList.tsx` 在工具徽章
+  下方为每个带 `app-result` 卡片的工具渲染内嵌卡（去重、按工具 id 作 key）。卡片按
+  数据渲染不解析 HTML：图标/名称/状态（完成/失败）/耗时/`#runId`（null 不显示）/
+  摘要/`result` 除 `summary` 外的键值（最多 6 项，单值截 200 字，超出提示「另有 N 项」）
+  /`resultTruncated` 与 `truncated` 提示；主操作仅「打开产物目录」（`openAppOutput` →
+  `apps_open_output`，失败在卡内 `role="alert"` 提示）。历史会话从 `tools_json` 读回
+  时 `rowsToMsgs` 原样透传 `card`。
+- **程序型定时作业（后端）**：
+  - `db/schedule_jobs.rs`：`scheduled_jobs` 增 `kind TEXT NOT NULL DEFAULT 'content'` /
+    `app_id TEXT` / `app_params TEXT`（`ensure_scheduled_jobs_columns` 补列，老库缺省
+    content）；`ScheduledJob` 增 `kind/app_id/app_params` 与 `is_app_job()`；常量
+    `JOB_KIND_CONTENT` / `JOB_KIND_APP` / `MAX_APP_PARAMS_BYTES=64KB`；
+    `normalize_job_kind` / `normalize_app_params`（必为 JSON 对象、compact 入库）/
+    `validate_app_job_target`（缺程序/归档/session 均 `InvalidArgument{field:"appId"}`）。
+    `scheduled_job_create/update` 增 `kind/app_id/app_params`：app 型 content 可空
+    （自动生成 `运行程序「{name}」`）、必须选定有效一次性程序、非法参数拒绝、不支持
+    preview 档（显式传 preview 拒绝，从内容型预演档切到程序型自动回落自动档）；内容型
+    原校验与载荷完全不变；从 app 型切回 content 时清空 `app_id/app_params`。
+  - `bot_scheduler.rs`：`classify_job` 对 `is_app_job()` 忽略机器人总开关（内容型
+    语义不变）；`run_scheduled_job` 豁免总开关检查、推进 `sched_last` 后分派
+    `app_job::run_app_job`；`finalize_job_run` 的 `card_id` 改 `Option<&str>`（内容型传
+    `Some(card_id)`，程序型传 `None`，运行记录 `card_id` 为 `NULL`）；`JobEntry` 增
+    `job_kind`（序列化 `jobKind`，避免与枚举 tag `kind` 撞名）/`app_id`/`app_params`，
+    `schedule_overview` 对程序型查询程序名写 `detail = "程序：{name}"`。
+  - `bot_scheduler/app_job.rs`（354 行）：`validate_runnable_app`（归档/session 拒）、
+    `app_job_outcome`（成功=退出码 0、摘要缺省「运行完成」；失败优先摘要、其次 stderr
+    末个非空行、再退出码兜底）；`run_app_job` 读程序 → 准入 → Python 闸 → 广播
+    `sched-status started` → spawn_blocking 内建非交互 `StopGuard` 取令牌调
+    `apps::run`（超时取程序声明值）→ 去抖通知 `⏰ 定时程序完成/失败`（key
+    `sched_done:{jobId}`，投递失败记 `notify_enqueue_failed`）→ 审计
+    `sched_job_done`（带 app/run_id）或 `sched_job_err` → `finalize_job_run`（共用
+    历史留档/重试/自动暂停/at 消费）→ 最后广播 `sched-status done/failed`（无
+    taskId/sessionId）。运行前失败（程序缺失/归档/会话/闸关/读库错）同样走 finalize，
+    不广播 started。
+  - `bot_scheduler/sched_tests.rs`：`job()` 与 `JobEntry` 夹具补新字段，锁
+    `jobKind` 线协议与「总开关关闭时程序型仍 Dispatch、内容型仍 Held」。
+- **定时页程序型配置（前端）**：`src/types.ts` `JobEntry` 增 `jobKind/appId/appParams`；
+  `ScheduleEntryEditor.tsx` 作业变体增 `<select aria-label="定时作业类型">`（机器人任务/
+  运行程序），app 模式选程序（过滤 `runtime === "session"`）+ JSON 参数输入（非法
+  JSON/非对象 `role="alert"` 且禁用提交），隐藏内容输入框；内容型提交载荷保持
+  `{content, schedule, retryMax, pauseOnFailure}` 不多传键，app 型带
+  `{content:"", schedule, retryMax, pauseOnFailure, kind:"app", appId, appParams}`，
+  从 app 型切回内容型显式带 `kind:"content"`；`SchedulePage.tsx` 挂载时拉
+  `apps_list_active` 过滤常驻会话程序（失败静默退化为空列表），`saveJob` 仅在有
+  `extra` 时展开新键；程序型行标签显示「程序」、隐藏预演/自动切换、编辑回填类型/
+  程序/参数、历史复用 `JobRunList`（`cardId=null` 时不显示痕迹按钮）。
+- **测试清单**：Rust `apps::invoke` 7 项（参数/准入/卡片形状与截断/失败 null runId）、
+  `bot_scheduler::app_job` 4 项（结果归类三分支/准入/失败文案优先级）、
+  `db::schedule_jobs` 新增 5 项（老表迁移缺省 content / kind+app 字段落库 / 两种
+  规范化规则 / 程序型运行记录 card_id 为 NULL 且保留耗时摘要）、
+  `bot/turn_record::tool_done_card_persists_only_when_present`、
+  `sched_tests::classify_job_app_kind_ignores_bot_switch` 与程序型收尾广播晚于
+  finalize 的源码顺序守卫；前端
+  `AppResultCard.test.tsx` 4 项、`MessageList.test.tsx` 2 项、`SchedulePage.test.tsx`
+  6 项（新建/参数校验/行展示/历史记录/编辑回填/切回内容型），原 31 项定时页测试
+  全部保持通过。
+- **未做 / 说明**：PiP（画中画，可选项）未实施；`apps_invoke` 与程序型定时作业均
+  只受理一次性 batch 程序，常驻会话程序（`session`）仅在程序页工作台交互；程序型
+  作业与内容型共用作业并发闸（2 槽），长跑程序会占用槽位、其余作业排队等待不失败；
+  本次无真机验证。
 
 ## 六、参考来源（2026-12 调研）
 

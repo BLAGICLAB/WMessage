@@ -136,7 +136,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 <!-- sop-counts:start -->
 
 ```
-工具总数 = 69
+工具总数 = 70
 调度早退点数 = 8
 子 agent profile 档数 = 3
 内置 onion 配置档数 = 3
@@ -144,7 +144,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 
 <!-- sop-counts:end -->
 
-- **工具总数 69**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
+- **工具总数 70**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
   （= `SCHEMA_*` 常量数；含组挂载元工具 `activate_tools`）。`read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
 - **调度早退点数 8** = `src-tauri/src/bot/dispatch.rs` 生产段 `ToolResult::denied(` 的出现次数。
   由 `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` 的计数断言锁住（断言值 8）。
@@ -172,12 +172,12 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
 | 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1162 | 8 级闸序、9 条早退路径（dispatch 内 8 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
-| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1322 | 69 个工具（含 activate_tools）、profile 白名单、claims_patterns |
+| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1335 | 70 个工具（含 activate_tools）、profile 白名单、claims_patterns |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1055 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1310 | 轮次推进、工具循环 |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1312 | 轮次推进、工具循环 |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 725 | 自检、证据收集、判决 |
 | 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |

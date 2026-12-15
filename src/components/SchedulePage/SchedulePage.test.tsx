@@ -1,10 +1,11 @@
 // SchedulePage 组件测试：mock invoke 按命令名分发（schedule_overview /
 // scheduled_job_* / schedule_set_enabled），验证分组渲染与写通道参数。
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SchedulePage } from "./SchedulePage";
 import type { JobEntry, ReminderEntry, ScheduleEntry } from "../../types";
+import type { App } from "../../lib/apps";
 
 // 返回值类型按命令而异，用 unknown 宽松签名（mockImplementation 分发各命令桩）
 const invokeMock = vi.hoisted(() =>
@@ -657,6 +658,211 @@ describe("SchedulePage 作业消费事件", () => {
     await waitFor(() => expect(call).toBeGreaterThan(before));
     await waitFor(() =>
       expect(screen.queryByTestId("schedule-row-job:j1")).toBeNull(),
+    );
+  });
+});
+
+
+describe("程序型定时作业", () => {
+  const batchApp: App = {
+    id: "daily",
+    name: "日报生成",
+    description: "生成日报",
+    icon: "📊",
+    inputSchema: '{"kind":"form"}',
+    scriptPath: "app.py",
+    manual: "",
+    status: "enabled",
+    enabledAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+    timeoutSecs: 60,
+    runtime: "batch",
+  };
+  const sessionApp: App = {
+    ...batchApp,
+    id: "chat",
+    name: "聊天助手",
+    icon: "💬",
+    runtime: "session",
+  };
+
+  const appJob: JobEntry = {
+    ...jobEntry,
+    targetId: "j2",
+    title: "运行程序「日报生成」",
+    detail: "程序：日报生成",
+    jobKind: "app",
+    appId: "daily",
+    appParams: '{"date":"2026-12-15"}',
+  };
+
+  function stubInvokeWithApps(
+    overview: ScheduleEntry[],
+    apps: App[],
+    history: unknown = [],
+  ) {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "schedule_overview":
+          return overview;
+        case "apps_list_active":
+          return apps;
+        case "scheduled_job_history":
+          return history;
+        default:
+          return null;
+      }
+    });
+  }
+
+  it("新建程序型作业：切类型 → 选程序（过滤常驻会话）→ 填参数 → create 带 kind/appId/appParams", async () => {
+    const user = userEvent.setup();
+    stubInvokeWithApps([], [batchApp, sessionApp]);
+    render(<SchedulePage onOpenChat={noop} />);
+    await user.click((await screen.findAllByText("新建定时"))[0]);
+    await user.selectOptions(screen.getByLabelText("定时作业类型"), "app");
+    // 程序模式下不再显示机器人任务内容输入，改显示程序选择器
+    expect(screen.queryByLabelText("定时任务内容")).toBeNull();
+    expect(screen.getByLabelText("选择程序")).toBeInTheDocument();
+    // 常驻会话程序不进选项
+    expect(
+      within(screen.getByLabelText("选择程序")).queryByRole("option", {
+        name: /聊天助手/,
+      }),
+    ).toBeNull();
+    await user.selectOptions(screen.getByLabelText("选择程序"), "daily");
+    fireEvent.change(screen.getByLabelText("程序参数（JSON，可选）"), {
+      target: { value: '{"date":"2026-12-15"}' },
+    });
+    await user.click(screen.getByText("每天"));
+    expect(
+      screen.getByText(
+        /每天 09:00，到点自动运行程序「日报生成」（不调用大模型）/,
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByText("确认保存"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("scheduled_job_create", {
+        content: "",
+        schedule: "daily:09:00",
+        retryMax: 0,
+        pauseOnFailure: false,
+        kind: "app",
+        appId: "daily",
+        appParams: '{"date":"2026-12-15"}',
+      }),
+    );
+  });
+
+  it("程序参数非法（坏 JSON / 非对象）→ 提示并禁用提交", async () => {
+    const user = userEvent.setup();
+    stubInvokeWithApps([], [batchApp]);
+    render(<SchedulePage onOpenChat={noop} />);
+    await user.click((await screen.findAllByText("新建定时"))[0]);
+    await user.selectOptions(screen.getByLabelText("定时作业类型"), "app");
+    await user.selectOptions(screen.getByLabelText("选择程序"), "daily");
+    await user.click(screen.getByText("每天"));
+    const params = screen.getByLabelText("程序参数（JSON，可选）");
+    fireEvent.change(params, { target: { value: "{bad" } });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "程序参数不是合法 JSON",
+    );
+    expect(screen.getByText("确认保存")).toBeDisabled();
+    await user.clear(params);
+    fireEvent.change(params, { target: { value: "[1,2]" } });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "程序参数必须是 JSON 对象（键值）",
+    );
+    expect(screen.getByText("确认保存")).toBeDisabled();
+  });
+
+  it("程序型作业行：标签「程序」、展示程序名、不显示预演/自动切换", async () => {
+    stubInvokeWithApps([appJob], [batchApp]);
+    render(<SchedulePage onOpenChat={noop} />);
+    const row = await screen.findByTestId("schedule-row-job:j2");
+    expect(within(row).getByText("程序")).toBeInTheDocument();
+    expect(within(row).getByText("程序：日报生成")).toBeInTheDocument();
+    expect(within(row).queryByText("自动")).toBeNull();
+    expect(within(row).queryByText("预演")).toBeNull();
+  });
+
+  it("程序型作业历史：显示运行记录摘要与耗时，cardId 为空不显示痕迹按钮", async () => {
+    const user = userEvent.setup();
+    stubInvokeWithApps([appJob], [batchApp], [
+      {
+        id: 1,
+        jobId: "j2",
+        firedAt: Date.now() - 60_000,
+        status: "ok",
+        durationMs: 1234,
+        summary: "共 3 条",
+        cardId: null,
+      },
+      {
+        id: 2,
+        jobId: "j2",
+        firedAt: Date.now() - 120_000,
+        status: "fail",
+        durationMs: 600,
+        summary: "字段缺失",
+        cardId: null,
+      },
+    ]);
+    render(<SchedulePage onOpenChat={noop} />);
+    const row = await screen.findByTestId("schedule-row-job:j2");
+    await user.click(within(row).getByText("历史"));
+    expect(await within(row).findByText("共 3 条")).toBeInTheDocument();
+    expect(within(row).getByText("字段缺失")).toBeInTheDocument();
+    expect(within(row).getByText("1.2s")).toBeInTheDocument();
+    expect(within(row).queryByText("痕迹")).toBeNull();
+  });
+
+  it("编辑程序型作业：回填类型/程序/参数，提交 update 带 kind/appId/appParams", async () => {
+    const user = userEvent.setup();
+    stubInvokeWithApps([appJob], [batchApp]);
+    render(<SchedulePage onOpenChat={noop} />);
+    const row = await screen.findByTestId("schedule-row-job:j2");
+    await user.click(within(row).getByText("修改"));
+    expect(within(row).getByLabelText("定时作业类型")).toHaveValue("app");
+    expect(within(row).getByLabelText("选择程序")).toHaveValue("daily");
+    const params = within(row).getByLabelText("程序参数（JSON，可选）");
+    expect(params).toHaveValue('{"date":"2026-12-15"}');
+    await user.clear(params);
+    fireEvent.change(params, { target: { value: '{"date":"2026-12-16"}' } });
+    await user.click(within(row).getByText("确认修改"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("scheduled_job_update", {
+        id: "j2",
+        content: "",
+        schedule: "daily:09:00",
+        retryMax: 0,
+        pauseOnFailure: false,
+        kind: "app",
+        appId: "daily",
+        appParams: '{"date":"2026-12-16"}',
+      }),
+    );
+  });
+
+  it("程序型切回内容型：提交 update 带 kind=content", async () => {
+    const user = userEvent.setup();
+    stubInvokeWithApps([appJob], [batchApp]);
+    render(<SchedulePage onOpenChat={noop} />);
+    const row = await screen.findByTestId("schedule-row-job:j2");
+    await user.click(within(row).getByText("修改"));
+    await user.selectOptions(within(row).getByLabelText("定时作业类型"), "content");
+    await user.type(within(row).getByLabelText("定时任务内容"), "汇总周报");
+    await user.click(within(row).getByText("确认修改"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("scheduled_job_update", {
+        id: "j2",
+        content: "汇总周报",
+        schedule: "daily:09:00",
+        retryMax: 0,
+        pauseOnFailure: false,
+        kind: "content",
+      }),
     );
   });
 });

@@ -5,6 +5,23 @@ export type TurnStatus = "running" | "settling" | "completed" | "interrupted" | 
 
 export type TaskRef = { id: string; title: string };
 
+/** 程序运行结果卡（apps_invoke 的结构化回执，随 bot-tool-done / 回合落库透传）。
+ *  result 只含对象且序列化 ≤4KB，否则为 null 并置 resultTruncated；
+ *  runId 为 null 表示未进入运行（超时/停止/启动失败） */
+export type AppResultCardData = {
+  kind: "app-result";
+  appId: string;
+  name: string;
+  icon: string;
+  runId: number | null;
+  status: "ok" | "failed";
+  summary: string | null;
+  result: Record<string, unknown> | null;
+  resultTruncated: boolean;
+  durationMs: number;
+  truncated: boolean;
+};
+
 /** 工具调用行：折叠显示，展开可看入参；bot-tool-done 携带
  *  result（截 2000 字）/ms/ok（成败口径同后端 ToolStatus::is_success——
  *  被门禁拦下 / 用户拒绝 / 执行失败都算失败，不算成功）。
@@ -22,6 +39,8 @@ export type ToolCall = {
   startedAt?: number;
   /** 入参预览（bot-tool-running 带的截断版，用于长工具的「正在跑什么」提示） */
   argsPreview?: string;
+  /** 结构化结果卡（apps_invoke 等工具随结果回传；聊天内按数据渲染） */
+  card?: AppResultCardData;
 };
 
 /** 结构化文件变更：bot-file-changed 事件载荷的会话内累积条目，

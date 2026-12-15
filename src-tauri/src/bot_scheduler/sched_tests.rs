@@ -237,6 +237,9 @@ fn job(schedule: &str) -> crate::db::ScheduledJob {
         retry_at: None,
         retry_count: None,
         mode: None,
+        kind: None,
+        app_id: None,
+        app_params: None,
         expected_updated_at: None,
     }
 }
@@ -261,6 +264,22 @@ fn classify_job_held_keeps_catchup_semantics() {
     assert_eq!(classify_job(&j, now, false), JobAction::Held);
     // 恢复后（开关开启）判派发 → 窗口内补跑
     assert_eq!(classify_job(&j, now, true), JobAction::Dispatch);
+}
+
+/// 程序型作业不调用大模型：机器人总开关关闭时仍照常到点派发，
+/// 内容型同场景仍判 Held（开关不能放开内容型）。
+#[test]
+fn classify_job_app_kind_ignores_bot_switch() {
+    let now = dt(2026, 8, 16, 10, 30);
+    let mut app_job = job("daily:10:00");
+    app_job.kind = Some(crate::db::JOB_KIND_APP.into());
+    app_job.app_id = Some("daily".into());
+    assert_eq!(classify_job(&app_job, now, false), JobAction::Dispatch);
+    assert_eq!(classify_job(&app_job, now, true), JobAction::Dispatch);
+
+    let content_job = job("daily:10:00");
+    assert_eq!(classify_job(&content_job, now, false), JobAction::Held);
+    assert_eq!(classify_job(&content_job, now, true), JobAction::Dispatch);
 }
 
 #[test]
@@ -440,6 +459,9 @@ fn schedule_entry_serializes_kind_tagged_variants() {
         retry_max: 2,
         pause_on_failure: true,
         mode: Some("auto".into()),
+        job_kind: "content".into(),
+        app_id: None,
+        app_params: None,
     });
     let v = serde_json::to_value(&job).unwrap();
     assert_eq!(v["kind"], "job");
@@ -447,6 +469,9 @@ fn schedule_entry_serializes_kind_tagged_variants() {
     assert_eq!(v["nextRunAt"], 123);
     assert_eq!(v["lastStatus"], "ok");
     assert_eq!(v["retryMax"], 2);
+    assert_eq!(v["jobKind"], "content");
+    assert!(v["appId"].is_null());
+    assert!(v["appParams"].is_null());
 
     let rem = ScheduleEntry::Reminder(ReminderEntry {
         target_id: "r1".into(),
@@ -476,6 +501,30 @@ fn schedule_entry_serializes_kind_tagged_variants() {
 /// 一次性作业的「消费」删行在 finalize 末尾，广播早于删行 → 前端收到
 /// 事件刷新时拉到的快照里作业行还在 → 定时页留着那张已不存在的作业卡片
 /// （立即执行/取消定时都点不动）。顺序回退即复发，故钉源码顺序。
+/// 程序型作业收尾广播同样必须晚于 finalize_job_run（同内容型口径）：
+/// 一次性作业消费删行在 finalize 末尾，广播早于删行前端会刷到旧快照。
+#[test]
+fn app_job_done_broadcast_comes_after_finalize() {
+    let src = include_str!("app_job.rs");
+    let body = src
+        .split_once("async fn finish_app_job(")
+        .expect("finish_app_job 定义应存在")
+        .1
+        .split_once("async fn fail_before_run(")
+        .expect("fail_before_run 定义应在 finish_app_job 之后")
+        .0;
+    let finalize_at = body
+        .find("super::finalize_job_run(")
+        .expect("finish_app_job 应调 finalize_job_run");
+    let broadcast_at = body
+        .find("\"sched-status\"")
+        .expect("finish_app_job 应广播 sched-status 收尾事件");
+    assert!(
+        finalize_at < broadcast_at,
+        "程序型作业收尾广播必须晚于 finalize：finalize={finalize_at} broadcast={broadcast_at}"
+    );
+}
+
 #[test]
 fn done_broadcast_comes_after_finalize_so_consumed_job_is_gone() {
     let src = include_str!("../bot_scheduler.rs");

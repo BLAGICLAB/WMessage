@@ -1077,24 +1077,26 @@ where
                 written_paths.push(fc.path.clone());
             }
         }
-        emit(
-            "bot-tool-done",
-            serde_json::json!({
-                "id": id, "name": name,
-                // sink 面同源裁剪：本事件经 turn_record 聚合落 sqlite（bot_history
-                // 重启还原）且前端直接显示——原始入参里的 URL 凭据段/查询串、
-                // 结果文本里的「来源：」行/elicitation 回声都不得进持久化面。
-                // args 走 sink_args_full（URL 型裁剪、其余 500 字）：前端「展开
-                // 可看入参」按 500 字渲染，压到 80 字等于展示面持久退化
-                "args": crate::bot::dispatch::sink_args_full(name, args),
-                "result": crate::bot::dispatch::sink_result_text(
-                    name,
-                    &result.chars().take(2000).collect::<String>(),
-                ),
-                "ms": tool_ms,
-                "ok": !failed,
-            }),
-        );
+        let mut done_payload = serde_json::json!({
+            "id": id, "name": name,
+            // sink 面同源裁剪：本事件经 turn_record 聚合落 sqlite（bot_history
+            // 重启还原）且前端直接显示——原始入参里的 URL 凭据段/查询串、
+            // 结果文本里的「来源：」行/elicitation 回声都不得进持久化面。
+            // args 走 sink_args_full（URL 型裁剪、其余 500 字）：前端「展开
+            // 可看入参」按 500 字渲染，压到 80 字等于展示面持久退化
+            "args": crate::bot::dispatch::sink_args_full(name, args),
+            "result": crate::bot::dispatch::sink_result_text(
+                name,
+                &result.chars().take(2000).collect::<String>(),
+            ),
+            "ms": tool_ms,
+            "ok": !failed,
+        });
+        // 结构化展示卡片（如 apps_invoke 结果卡）：有才带键，无卡片事件形状不变
+        if let Some(card) = tool_outcome.card.as_ref() {
+            done_payload["card"] = (**card).clone();
+        }
+        emit("bot-tool-done", done_payload);
         // 结果先过 sink 面脱敏（http_request/fetch_url 的 URL 凭据段/查询串
         // + MCP elicitation 的应答回声）再截断——与 dispatch 的 tool.call /
         // tool.return / 动作流同一口径；模型可见的 tool result 不经此函数

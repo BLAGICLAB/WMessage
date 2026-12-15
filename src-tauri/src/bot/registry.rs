@@ -90,6 +90,10 @@ pub struct ToolResult {
     /// （path/kind/±行/unified diff/回滚证据链）。dispatch 侧消费：
     /// 落 `file_changes` 表 + emit `bot-file-changed`。默认空 = 本调用无文件修改。
     pub file_changes: Vec<crate::bot_fs::FileChangeReceipt>,
+    /// 结构化展示卡片（如 apps_invoke 的程序结果卡）：随 `bot-tool-done`
+    /// 下发并在回合终稿的 tools_json 里持久化，前端按数据渲染（不解析 HTML）。
+    /// None = 本调用无卡片。装箱是为了不撑大 `ToolResult`（Result Err 体积门禁）。
+    pub card: Option<Box<serde_json::Value>>,
 }
 
 impl ToolResult {
@@ -100,6 +104,7 @@ impl ToolResult {
             status: ToolStatus::Ok,
             images: Vec::new(),
             file_changes: Vec::new(),
+            card: None,
         }
     }
     /// 带图返回：images 为绝对路径，模型循环负责读文件转 data-URL 注入。
@@ -115,6 +120,7 @@ impl ToolResult {
             status: ToolStatus::Ok,
             images,
             file_changes: Vec::new(),
+            card: None,
         }
     }
     pub fn warn(text: impl Into<String>, refs: Vec<crate::bot_chat::TaskRef>) -> Self {
@@ -124,6 +130,7 @@ impl ToolResult {
             status: ToolStatus::Warn,
             images: Vec::new(),
             file_changes: Vec::new(),
+            card: None,
         }
     }
     pub fn error(text: impl Into<String>, refs: Vec<crate::bot_chat::TaskRef>) -> Self {
@@ -133,6 +140,7 @@ impl ToolResult {
             status: ToolStatus::Error,
             images: Vec::new(),
             file_changes: Vec::new(),
+            card: None,
         }
     }
     /// 门禁拒绝：工具**没有执行**（规则 deny / 用户拒绝 / 白名单外 / 预算触顶 /
@@ -150,12 +158,18 @@ impl ToolResult {
             status: ToolStatus::Denied,
             images: Vec::new(),
             file_changes: Vec::new(),
+            card: None,
         }
     }
     /// 附一条文件变更证据（edit_file/write_file 成功路径）。
     /// 只加字段不改语义——既有内置工具（BUILTIN_TOOL_COUNT 个）不受影响（默认空 Vec）。
     pub fn with_file_change(mut self, c: crate::bot_fs::FileChangeReceipt) -> Self {
         self.file_changes.push(c);
+        self
+    }
+    /// 附一张结构化展示卡片（app-result 等）：随工具完成事件下发并落库。
+    pub fn with_card(mut self, card: serde_json::Value) -> Self {
+        self.card = Some(Box::new(card));
         self
     }
 }
@@ -201,23 +215,23 @@ pub use claims::{
 pub use schemas::{
     is_mutating_tool, mutating_tools, profile_whitelist, tools_index, tools_json, tools_json_for,
     tools_json_with_mcp, BUILTIN_TOOL_COUNT, CODER_TOOLS, GENERAL_TOOLS, RESEARCH_TOOLS,
-    SCHEMA_ACTIVATE_WINDOW, SCHEMA_ADD_SUBTASK, SCHEMA_APPS_CREATE, SCHEMA_APPS_LIST,
-    SCHEMA_APPS_UPDATE_FILES, SCHEMA_ASK_USER, SCHEMA_AST_INSPECT, SCHEMA_CANCEL_REMINDER,
-    SCHEMA_CANCEL_SUBAGENT, SCHEMA_CHECK_SUBAGENT, SCHEMA_CLIPBOARD_WRITE, SCHEMA_COMPLETE_TASK,
-    SCHEMA_COPY_FILE_TO_CLIPBOARD, SCHEMA_CREATE_EXCEL, SCHEMA_CREATE_PDF, SCHEMA_CREATE_PPT,
-    SCHEMA_CREATE_SKILL, SCHEMA_CREATE_TASK, SCHEMA_CREATE_WORD, SCHEMA_CREATE_WORD_REVISIONS,
-    SCHEMA_DELETE_TASK, SCHEMA_EDIT_FILE, SCHEMA_EDIT_TASK, SCHEMA_EXTRACT_DOCUMENT,
-    SCHEMA_FETCH_URL, SCHEMA_GET_CURRENT_TIME, SCHEMA_GREP_FILES, SCHEMA_INSTALL_SKILL,
-    SCHEMA_LINK_FILE_TO_TASK, SCHEMA_LIST_FILES, SCHEMA_LIST_REMINDERS, SCHEMA_LIST_SERVICES,
-    SCHEMA_LIST_WINDOWS, SCHEMA_LOOKUP_RECEIPT, SCHEMA_MANAGE_FILE, SCHEMA_OCR_IMAGE,
-    SCHEMA_OPEN_URL, SCHEMA_PACK_ARCHIVE, SCHEMA_QUERY_SINGLE_TASK, SCHEMA_QUERY_TASKS,
-    SCHEMA_READ_OWN_CARD, SCHEMA_READ_TEXT_FILE, SCHEMA_RECALL_FACTS, SCHEMA_RECORD_LESSON,
-    SCHEMA_REMEMBER_FACT, SCHEMA_REMOVE_SUBTASK, SCHEMA_REVEAL_PATH, SCHEMA_RUN_PYTHON,
-    SCHEMA_SCHEDULE_REMINDER, SCHEMA_SCREENSHOT, SCHEMA_SEARCH_SKILLS, SCHEMA_SPAWN_SUBAGENT,
-    SCHEMA_START_SERVICE, SCHEMA_STOP_SERVICE, SCHEMA_TOGGLE_SUBTASK, SCHEMA_UI_CLICK,
-    SCHEMA_UI_INSPECT, SCHEMA_UI_TYPE, SCHEMA_UNPACK_ARCHIVE, SCHEMA_UPDATE_PLAN, SCHEMA_USE_SKILL,
-    SCHEMA_WAIT_FOR_ELEMENT, SCHEMA_WEB_SEARCH, SCHEMA_WRITE_ARTIFACT_FILE, SCHEMA_WRITE_FILE,
-    SUBAGENT_ONLY_TOOLS, TOOLS_TABLE,
+    SCHEMA_ACTIVATE_WINDOW, SCHEMA_ADD_SUBTASK, SCHEMA_APPS_CREATE, SCHEMA_APPS_INVOKE,
+    SCHEMA_APPS_LIST, SCHEMA_APPS_UPDATE_FILES, SCHEMA_ASK_USER, SCHEMA_AST_INSPECT,
+    SCHEMA_CANCEL_REMINDER, SCHEMA_CANCEL_SUBAGENT, SCHEMA_CHECK_SUBAGENT, SCHEMA_CLIPBOARD_WRITE,
+    SCHEMA_COMPLETE_TASK, SCHEMA_COPY_FILE_TO_CLIPBOARD, SCHEMA_CREATE_EXCEL, SCHEMA_CREATE_PDF,
+    SCHEMA_CREATE_PPT, SCHEMA_CREATE_SKILL, SCHEMA_CREATE_TASK, SCHEMA_CREATE_WORD,
+    SCHEMA_CREATE_WORD_REVISIONS, SCHEMA_DELETE_TASK, SCHEMA_EDIT_FILE, SCHEMA_EDIT_TASK,
+    SCHEMA_EXTRACT_DOCUMENT, SCHEMA_FETCH_URL, SCHEMA_GET_CURRENT_TIME, SCHEMA_GREP_FILES,
+    SCHEMA_INSTALL_SKILL, SCHEMA_LINK_FILE_TO_TASK, SCHEMA_LIST_FILES, SCHEMA_LIST_REMINDERS,
+    SCHEMA_LIST_SERVICES, SCHEMA_LIST_WINDOWS, SCHEMA_LOOKUP_RECEIPT, SCHEMA_MANAGE_FILE,
+    SCHEMA_OCR_IMAGE, SCHEMA_OPEN_URL, SCHEMA_PACK_ARCHIVE, SCHEMA_QUERY_SINGLE_TASK,
+    SCHEMA_QUERY_TASKS, SCHEMA_READ_OWN_CARD, SCHEMA_READ_TEXT_FILE, SCHEMA_RECALL_FACTS,
+    SCHEMA_RECORD_LESSON, SCHEMA_REMEMBER_FACT, SCHEMA_REMOVE_SUBTASK, SCHEMA_REVEAL_PATH,
+    SCHEMA_RUN_PYTHON, SCHEMA_SCHEDULE_REMINDER, SCHEMA_SCREENSHOT, SCHEMA_SEARCH_SKILLS,
+    SCHEMA_SPAWN_SUBAGENT, SCHEMA_START_SERVICE, SCHEMA_STOP_SERVICE, SCHEMA_TOGGLE_SUBTASK,
+    SCHEMA_UI_CLICK, SCHEMA_UI_INSPECT, SCHEMA_UI_TYPE, SCHEMA_UNPACK_ARCHIVE, SCHEMA_UPDATE_PLAN,
+    SCHEMA_USE_SKILL, SCHEMA_WAIT_FOR_ELEMENT, SCHEMA_WEB_SEARCH, SCHEMA_WRITE_ARTIFACT_FILE,
+    SCHEMA_WRITE_FILE, SUBAGENT_ONLY_TOOLS, TOOLS_TABLE,
 };
 
 // 仅测试用到的内部项：转出后由 registry/*_tests.rs 经 `use super::*` 取用

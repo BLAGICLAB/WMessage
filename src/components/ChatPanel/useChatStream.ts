@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { unlistenSafe } from "../../lib/useTauriListen";
-import type { Msg, SkillFailure, TurnStatus } from "./types";
+import type { AppResultCardData, Msg, SkillFailure, TurnStatus } from "./types";
 import { DELTA_BATCH_MS, STREAM_DEAD_IDLE_MS } from "./constants";
 import * as streamState from "./streamState";
 import * as planStore from "./planStore";
@@ -214,6 +214,7 @@ export function useChatStream(params: ChatStreamParams) {
       result?: string | null;
       ms?: number | null;
       ok?: boolean;
+      card?: AppResultCardData | null;
       sessionId?: string | null;
       seq?: number;
     }>("bot-tool-done", (p) => {
@@ -222,7 +223,7 @@ export function useChatStream(params: ChatStreamParams) {
       if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return;
       // 序号去重：补齐与实时会重叠（同一条事件两边各来一次）
       if (!streamState.noteSeq(sid, p?.seq)) return;
-      const { id, name, args, result, ms, ok } = p ?? {};
+      const { id, name, args, result, ms, ok, card } = p ?? {};
       if (!id) return;
       const m = streamState.ensureMeta(sid);
       const tools = (m.tools ?? []).map((x) =>
@@ -235,6 +236,7 @@ export function useChatStream(params: ChatStreamParams) {
               result: result ?? undefined,
               ms: ms ?? undefined,
               ok,
+              card: card ?? x.card,
             }
           : x,
       );

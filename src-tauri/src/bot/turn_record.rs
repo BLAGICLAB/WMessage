@@ -96,6 +96,12 @@ pub(crate) fn push_event(session_id: &str, event: &str, payload: &serde_json::Va
                     entry["ms"] = payload["ms"].clone();
                     entry["ok"] = payload["ok"].clone();
                     entry["done"] = serde_json::Value::Bool(true);
+                    // 结构化展示卡片（如 app-result）：有才落键，无卡片不造 null 字段
+                    if let Some(card) = payload.get("card") {
+                        if !card.is_null() {
+                            entry["card"] = card.clone();
+                        }
+                    }
                 }
             }
             "bot-turn-status" => {

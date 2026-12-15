@@ -27,6 +27,7 @@ import { extractFilePaths, openTarget } from "../../lib/openTarget";
 import { useProbedDeliverables } from "../../lib/useDeliverables";
 import { ActorAvatar } from "../ActorAvatar";
 import { MarkdownText } from "../MarkdownText";
+import { AppResultCard } from "./AppResultCard";
 import { BUBBLE_MAX_W_PCT } from "./constants";
 import type { SubagentRun } from "./ContextRail";
 import { Fold } from "./Fold";
@@ -250,6 +251,13 @@ function MsgBubbleBase({
           {/* 工具调用（对齐截图）：mono pill 徽章行 + 可折叠「进程 N/M」详情 */}
           {(m.tools?.length ?? 0) > 0 && (
             <ToolBadges tools={m.tools!} />
+          )}
+          {/* 程序运行结果卡（apps_invoke 的结构化回执）：按数据渲染，不解析
+              HTML；只有带卡片的工具调用出现在这里 */}
+          {m.tools?.map((t) =>
+            t.card?.kind === "app-result" ? (
+              <AppResultCard key={`card-${t.id}`} card={t.card} />
+            ) : null,
           )}
           {/* 子 agent 条带 = 在途指示器：有在途才挂在最新回复的工具调用下方，
               全部终态即退场（完成态详情在右侧栏，派发记录留在原轮的工具徽章）。

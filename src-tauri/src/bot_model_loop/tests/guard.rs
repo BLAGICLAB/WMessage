@@ -633,6 +633,7 @@ mod hallucination_guard_tests {
             status,
             images: Vec::new(),
             file_changes: Vec::new(),
+            card: None,
         }
     }
 

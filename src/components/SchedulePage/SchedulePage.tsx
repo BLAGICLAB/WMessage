@@ -9,7 +9,8 @@ import { formatSchedule, relativeTime, untilTime } from "../../format";
 import { useRaceSeq } from "../../lib/useRaceSeq";
 import { EmptyState } from "../EmptyState";
 import { TracePanel } from "../TracePanel";
-import { ScheduleEntryEditor } from "./ScheduleEntryEditor";
+import { ScheduleEntryEditor, type ScheduleEntryValues } from "./ScheduleEntryEditor";
+import { listActiveApps, type App } from "../../lib/apps";
 import { ReminderRow } from "./ReminderRow";
 import { JobRunList } from "./JobRunList";
 import type {
@@ -71,6 +72,8 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
   const [finishedError, setFinishedError] = useState<string | null>(null);
   /** 已结束区展开目标（作业 id） */
   const [finishedOpenId, setFinishedOpenId] = useState<string | null>(null);
+  /** 可选的一次性程序（程序型定时作业的选择器数据源） */
+  const [apps, setApps] = useState<App[]>([]);
 
   useEffect(
     () => () => {
@@ -122,6 +125,21 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
     // oxlint-disable-next-line react/set-state-in-effect
     void reloadFinished();
   }, [reloadFinished]);
+
+  /** 程序型作业可选的一次性程序列表：失败不阻断定时页（退化成空选择器） */
+  const loadApps = useCallback(async () => {
+    try {
+      const list = await listActiveApps();
+      setApps((list ?? []).filter((a) => a.runtime !== "session"));
+    } catch (e) {
+      handleCommandError(e, "读取程序列表", { silent: true });
+      setApps([]);
+    }
+  }, []);
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadApps();
+  }, [loadApps]);
   // 到点执行会新建任务卡 → tasks-changed 广播，顺手刷新「上次执行」等状态
   useTauriListen("tasks-changed", () => {
     void reload();
@@ -278,15 +296,20 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
 
   // 新建流程
 
-  const startCreate = () => setCreating(true);
+  const startCreate = () => {
+    void loadApps();
+    setCreating(true);
+  };
 
-  /** 作业落库（新建/编辑共用）：content+schedule+重试配置都实传 */
+  /** 作业落库（新建/编辑共用）：content+schedule+重试配置都实传；
+   *  extra 仅程序型作业（或从程序型切回内容型）才带，内容型载荷保持原样 */
   const saveJob = async (
     id: string | null,
     content: string,
     schedule: string,
     retryMax: number,
     pauseOnFailure: boolean,
+    extra?: { kind?: "content" | "app"; appId?: string; appParams?: string },
   ): Promise<boolean> => {
     try {
       if (id === null) {
@@ -295,6 +318,7 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
           schedule,
           retryMax,
           pauseOnFailure,
+          ...extra,
         });
       } else {
         await invoke("scheduled_job_update", {
@@ -303,6 +327,7 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
           schedule,
           retryMax,
           pauseOnFailure,
+          ...extra,
         });
       }
       setCreating(false);
@@ -313,6 +338,39 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
       handleCommandError(e, id === null ? "新建定时任务" : "修改定时任务");
       return false;
     }
+  };
+
+  /** 编辑器提交 → 落库参数（新建/编辑共用）：程序型带 kind/appId/appParams；
+   *  从程序型切回内容型显式带 kind=content 让后端清掉程序字段 */
+  const submitJobFromEditor = (
+    id: string | null,
+    v: ScheduleEntryValues,
+    initialKind?: "content" | "app",
+  ) => {
+    if (v.kind === "app") {
+      return void saveJob(
+        id,
+        "",
+        v.schedule,
+        v.retryMax ?? 0,
+        v.pauseOnFailure ?? false,
+        {
+          kind: "app",
+          appId: v.appId ?? "",
+          appParams: v.appParams ?? "",
+        },
+      );
+    }
+    const extra =
+      initialKind === "app" ? { kind: "content" as const } : undefined;
+    void saveJob(
+      id,
+      v.content,
+      v.schedule,
+      v.retryMax ?? 0,
+      v.pauseOnFailure ?? false,
+      extra,
+    );
   };
 
   /** 新建提醒（落库后重拉列表） */
@@ -355,7 +413,7 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
       >
         <div className="flex items-center gap-2">
           <span className="nm-inset shrink-0 px-1.5 py-0.5 text-[10px] text-[var(--t4)]">
-            定时任务
+            {e.jobKind === "app" ? "程序" : "定时任务"}
           </span>
           <p className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--t1)]">
             {e.title}
@@ -429,7 +487,8 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
           >
             {e.enabled ? "暂停" : "恢复"}
           </button>
-          {
+          {/* 预演档只对内容型作业有意义（程序型到点直接跑程序，没有提案卡） */}
+          {e.jobKind !== "app" && (
             <button
               className={`nm-btn px-2 py-0.5 text-[11px] leading-none ${
                 e.mode === "preview"
@@ -445,10 +504,13 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
             >
               {e.mode === "preview" ? "预演" : "自动"}
             </button>
-          }
+          )}
           <button
             className="nm-btn px-2 py-0.5 text-[11px] leading-none text-[var(--t3)]"
-            onClick={() => setEditKey(editKey === key ? null : key)}
+            onClick={() => {
+              setEditKey(editKey === key ? null : key);
+              void loadApps();
+            }}
           >
             修改
           </button>
@@ -482,18 +544,20 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
             {/* 作业编辑：内容 + 频率 + 重试配置都可改，一次提交 */}
             <ScheduleEntryEditor
               variant="job"
-              initialContent={e.title}
+              initialContent={e.jobKind === "app" ? "" : e.title}
               initialSchedule={e.schedule}
               initialRetryMax={e.retryMax}
               initialPauseOnFailure={e.pauseOnFailure}
+              initialKind={e.jobKind === "app" ? "app" : "content"}
+              initialAppId={e.appId ?? ""}
+              initialAppParams={e.appParams ?? ""}
+              apps={apps}
               submitLabel="确认修改"
               onSubmit={(v) =>
-                void saveJob(
+                submitJobFromEditor(
                   e.targetId,
-                  v.content,
-                  v.schedule,
-                  v.retryMax ?? 0,
-                  v.pauseOnFailure ?? false,
+                  v,
+                  e.jobKind === "app" ? "app" : "content",
                 )
               }
               onCancel={() => setEditKey(null)}
@@ -602,16 +666,11 @@ export function SchedulePage({ onOpenChat }: { onOpenChat: () => void }) {
           <div className="mt-2">
             <ScheduleEntryEditor
               variant={tab === "jobs" ? "job" : "reminder"}
+              apps={apps}
               submitLabel="确认保存"
               onSubmit={(v) =>
                 tab === "jobs"
-                  ? void saveJob(
-                      null,
-                      v.content,
-                      v.schedule,
-                      v.retryMax ?? 0,
-                      v.pauseOnFailure ?? false,
-                    )
+                  ? submitJobFromEditor(null, v)
                   : void saveReminder(v.content, v.schedule)
               }
               onCancel={() => setCreating(false)}

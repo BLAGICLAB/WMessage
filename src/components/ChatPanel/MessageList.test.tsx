@@ -205,3 +205,48 @@ describe("失败气泡的重试入口", () => {
     expect(screen.queryByRole("button", { name: /重试/ })).not.toBeInTheDocument();
   });
 });
+
+describe("程序运行结果卡内嵌", () => {
+  it("工具调用带 app-result 卡片 → 气泡内渲染内嵌卡；无卡片的工具不渲染", () => {
+    const msg: Msg = {
+      role: "assistant",
+      content: "已运行程序",
+      tools: [
+        {
+          id: "t1",
+          name: "apps_invoke",
+          done: true,
+          ok: true,
+          result: "完成",
+          card: {
+            kind: "app-result",
+            appId: "daily",
+            name: "日报生成",
+            icon: "📊",
+            runId: 3,
+            status: "ok",
+            summary: "共 3 条",
+            result: null,
+            resultTruncated: false,
+            durationMs: 900,
+            truncated: false,
+          },
+        },
+        { id: "t2", name: "apps_list", done: true, ok: true, result: "[]" },
+      ],
+    };
+    render(<MessageList messages={[msg]} {...baseProps} />);
+    expect(screen.getByLabelText("程序结果：日报生成")).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: /打开产物目录/ })).toHaveLength(1);
+  });
+
+  it("工具调用无卡片 → 不渲染内嵌卡", () => {
+    const msg: Msg = {
+      role: "assistant",
+      content: "已查询",
+      tools: [{ id: "t1", name: "apps_list", done: true, ok: true, result: "[]" }],
+    };
+    render(<MessageList messages={[msg]} {...baseProps} />);
+    expect(screen.queryByLabelText(/程序结果：/)).toBeNull();
+  });
+});

@@ -178,6 +178,12 @@ export interface JobEntry extends ScheduleEntryBase {
   pauseOnFailure: boolean;
   /** 执行档：null/"auto" = 到点直接执行；"preview" = 预演（只建提案卡+通知，确认后「立即执行」真跑） */
   mode?: "auto" | "preview" | null;
+  /** 作业类型：content（缺省，机器人任务）/ app（到点运行程序，不调用大模型） */
+  jobKind?: "content" | "app";
+  /** 程序型作业要运行的程序 id */
+  appId?: string | null;
+  /** 程序型作业的表单参数 JSON（编辑回填用） */
+  appParams?: string | null;
 }
 
 /** 提醒条目（kind="reminder"）：到点发一条系统通知，不执行任何内容 */

@@ -290,6 +290,12 @@ pub(super) fn call_apps_update_files<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) ->
     Box::pin(async move { crate::apps::manage::tool_apps_update_files(ctx.app, args).await })
 }
 
+pub(super) fn call_apps_invoke<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    // 停止令牌 owned 化后传入执行层：/stop 能打断在途程序（最长 1800s 不能停就是失控）
+    let stop = ctx.stop.map(|g| g.token());
+    Box::pin(async move { crate::apps::invoke::tool_apps_invoke(ctx.app, args, stop).await })
+}
+
 pub(super) fn call_use_skill<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let session_id = ctx.session_id;
     Box::pin(async move { tool_use_skill(ctx.app, args, session_id) })

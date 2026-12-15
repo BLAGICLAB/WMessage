@@ -279,6 +279,10 @@ pub const SCHEMA_USE_SKILL: &str = r##"{"type":"function","function":{"name":"us
 pub const SCHEMA_APPS_LIST: &str = r##"{"type":"function","function":{"name":"apps_list","description":"列出当前所有程序（草稿+已启用，不含已归档），每条含 id/名称/状态/一句话说明。创建新程序前必调：防 id 重名、避免做出功能重复的程序","parameters":{"type":"object","properties":{}}}}"##;
 pub const SCHEMA_APPS_CREATE: &str = r####"{"type":"function","function":{"name":"apps_create","description":"把写好的确定性 Python 小程序登记为「程序」（草稿态）：脚本与附加文件落盘 data/apps/<id>/，用户在程序页试跑，满意后再上架。适合每月重复的固定流程（工资单匹配、名册查询等）。创建前先 apps_list 防重名；规格含糊先用 ask_user 问清、用 read_text_file 看用户给的真实样例。脚本契约（必须遵守）：python3 零依赖为佳；开头是校验段——检查 input/ 文件存在、期望列名齐全，对不上向 stderr 打「❌+中文原因」并 sys.exit(2)，宁可响亮失败不许静默空跑；用 sys.argv[1]（app 目录绝对路径）解析 data/ input/，产物写 argv[2]（本次运行产物目录 output/<run_id>/，运行器已建好），不依赖 cwd；最后一行必须是 print(\"##RESULT## \" + json.dumps({\"summary\":\"人话总结\"}, ensure_ascii=False))，哨兵行前必须有换行，summary 控制在 300 字内；脚本要自包含、不依赖外网（运行环境不保证外网可达，需要联网取数的活不适合上架成程序，联网取数用 http_request 在对话里做）；敏感数据（身份证号等）放 data/ 配置文件，不硬编码在脚本里","parameters":{"type":"object","properties":{"id":{"type":"string","description":"程序 id=目录名：仅字母/数字/-/_，不能含 / 或 .."},"name":{"type":"string","description":"程序页卡片标题，≤200 字"},"description":{"type":"string","description":"一句话说明（卡片副标题），≤500 字"},"icon":{"type":"string","description":"卡片 emoji 图标，1-4 字符，缺省 📦"},"input_schema":{"description":"输入声明：{\"kind\":\"folder\"}（文件夹模式，推荐）或 {\"kind\":\"form\",\"fields\":[{\"key\",\"label\",\"type\":\"text|number|date\",\"required\",\"placeholder\"}]}；缺省=文件夹模式"},"script":{"type":"string","description":"完整 app.py 源码全文（不许片段或 diff）"},"files":{"type":"array","description":"可选附加文件，只允许 data/ 之下（如姓名-身份证对照表 csv）","items":{"type":"object","properties":{"path":{"type":"string","description":"相对路径，如 data/roster.csv"},"content":{"type":"string","description":"文件全文"}}}},"manual":{"type":"string","description":"给用户看的使用说明：这个程序做什么、要放什么文件、点哪里、出什么，≤8000 字"},"timeoutSecs":{"type":"integer","description":"声明这个程序单次运行需要多久（秒，可选）：耗时随输入规模增长的活（转写长录音、装依赖、批处理）必须在这里声明，否则运行按内置默认 120 秒会被中途掐掉；上限 1800"},"runtime":{"type":"string","enum":["batch","session"],"description":"运行方式：batch=一次性脚本（缺省，print 最后一行 ##RESULT## 哨兵）；session=常驻多轮交互（stdin/stdout 走 NDJSON 协议：init/ready/ui/action/done/error，每行一条 JSON 且必须 flush）"}},"required":["id","name","script"]}}}"####;
 pub const SCHEMA_APPS_UPDATE_FILES: &str = r####"{"type":"function","function":{"name":"apps_update_files","description":"修改已有程序（整文件集提交）：改脚本必须传完整新 script 全文（不做增量合并、不收 diff）；也可改输入声明/名称/说明/图标/说明书/单次运行时长。status=\"enabled\" 表示上架启用（务必等用户在聊天里明确满意后再传），status=\"draft\" 回草稿；归档是用户在程序页的主动操作，工具不受理。脚本契约同 apps_create（开头校验段 + ##RESULT## 哨兵收尾 + argv[1] 解析目录 + 产物写 argv[2] + 脚本自包含不依赖外网）。程序不存在或已归档会被拒绝","parameters":{"type":"object","properties":{"id":{"type":"string","description":"要修改的程序 id（先 apps_list 查）"},"script":{"type":"string","description":"完整 app.py 源码全文；不传=脚本不动"},"files":{"type":"array","description":"附加文件（只允许 data/ 之下），同名整体覆盖","items":{"type":"object","properties":{"path":{"type":"string","description":"相对路径，如 data/roster.csv"},"content":{"type":"string","description":"文件全文"}}}},"name":{"type":"string","description":"新标题；不传=保持不变"},"description":{"type":"string","description":"新说明；不传=保持不变"},"icon":{"type":"string","description":"新 emoji 图标；不传=保持不变"},"input_schema":{"description":"输入声明（对象或 JSON 串）；不传=保持不变"},"manual":{"type":"string","description":"新使用说明；不传=保持不变"},"timeoutSecs":{"type":"integer","description":"改声明的单次运行时长（秒）：不传=保持不变，传 0=取消声明（回落内置默认 120 秒），传 N=声明 N 秒（上限 1800）"},"runtime":{"type":"string","enum":["batch","session"],"description":"改运行方式：不传=保持不变；batch=一次性脚本，session=常驻多轮交互（NDJSON 协议 init/ready/ui/action/done/error）"},"status":{"type":"string","description":"draft 或 enabled（enabled=上架启用，需用户先明确满意）"}},"required":["id"]}}}"####;
+pub const SCHEMA_APPS_INVOKE: &str = r##"{"type":"function","function":{"name":"apps_invoke","description":"运行一个已登记的确定性程序（一次性程序，不调用大模型、不花 token），结果以卡片展示在聊天里。先用 apps_list 查程序 id 与说明；仅支持一次性程序，常驻会话程序需用户到程序页工作台交互（会被拒绝）；已归档程序或 Python 执行开关关闭同样会被拒绝。params 传表单字段对象（文件夹模式不传）；运行时长按程序声明（上限 30 分钟）","parameters":{"type":"object","properties":{
+    "id":{"type":"string","description":"程序 id（先 apps_list 查）"},
+    "params":{"type":"object","description":"程序表单字段对象（键=字段 key，值按字段类型）；文件夹模式不传或传空对象","additionalProperties":true}
+  },"required":["id"]}}}"##;
 // 工作流执行提问（主可见；聊天与手动执行任务卡共用）
 pub const SCHEMA_ASK_USER: &str = r##"{"type":"function","function":{"name":"ask_user","description":"向用户提一个问题并等待回答（聊天与手动执行任务卡均可用；问题卡会出现在当前会话里并同步进通知中心，用户可能不马上回答）。必须携带 assumption=你的推荐假设：用户未回答时按假设继续，给不出假设的问题不许问。仅当缺关键信息、无法从对话上下文/任务卡/附件推断、且答案会改变你接下来怎么做时才用；自己能查到的事实不要问。反向触发：同一操作已重复两次、连续两轮没有新进展、或发现的方向与用户目标冲突时，应当问或换路——提问是升级不是失败；同一调用以完全相同参数连发到第 3 次会被系统死循环闸拦截并转问用户，不要等闸来拦。提问有预算（默认 3 次），超预算直接按假设继续","parameters":{"type":"object","properties":{
     "question":{"type":"string","description":"要问的问题，≤200 字，具体明确"},
@@ -372,7 +376,7 @@ pub fn tools_index() -> &'static HashMap<&'static str, &'static ToolDef> {
 /// 内置工具总数（= TOOLS_TABLE 条目数 = SCHEMA_* 常量数）。
 /// 注释与文档一律引用本常量而不另写数字；增删工具时只改这里一处，
 /// `builtin_tool_count_matches_table` 单测负责在数目对不上时红灯。
-pub const BUILTIN_TOOL_COUNT: usize = 69;
+pub const BUILTIN_TOOL_COUNT: usize = 70;
 
 // TOOLS_TABLE（内置工具单源真相：BUILTIN_TOOL_COUNT 个，其中 SUBAGENT_ONLY_TOOLS
 // 那几个仅子 agent 可见，主 agent 少这么多）
@@ -1048,6 +1052,15 @@ pub static TOOLS_TABLE: &[ToolDef] = &[
         claims_patterns: &["已续跑", "已恢复执行"],
         max_output_bytes: 8192,
         call: call_resume_subagent,
+    },
+    // 聊天内运行程序（结果以卡片回传播报）。追加在表尾同前理由：基线只比前缀。
+    ToolDef {
+        name: "apps_invoke",
+        schema: SCHEMA_APPS_INVOKE,
+        mutating: true,
+        claims_patterns: &["已运行程序", "程序已运行", "已调用程序", "程序已调用"],
+        max_output_bytes: 8192,
+        call: call_apps_invoke,
     },
 ];
 /// TOOLS JSON 由 TOOLS_TABLE 顺序拼装（schema 常量原文直拼，不做 parse + re-serialize）。

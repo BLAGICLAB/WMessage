@@ -71,9 +71,9 @@
    新增能带外部内容进上下文的工具/旁路时，先核它落在漏斗内（自动包裹）还是旁路
    （要单独处理，见 SOP K 维度）。
 
-## 三、事实表 A：69 个工具逐条
+## 三、事实表 A：70 个工具逐条
 
-> 工具数 69 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见））；
+> 工具数 70 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组）；
 > `read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
 
 ### G1 任务卡（10 个）
@@ -172,12 +172,13 @@
 |---|---|---|---|---|
 | `schedule_reminder` / `list_reminders` / `cancel_reminder` | 宿主进程内 | 写 DB + 到点发系统通知 | — | 无。**提醒到点只说话，不执行任何内容**；执行是定时作业那条路 |
 
-### G13 程序管理（3 个）
+### G13 程序管理（4 个）
 
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
 | `apps_list` | 宿主进程内 | 读程序登记表 | — | 无 |
 | `apps_create` / `apps_update_files` | 宿主进程内（写脚本） | 写程序目录 | 写路径无 Python 开关闸（写 .py 不执行）；开关闸挂执行面 `apps_run`（`apps/commands.rs:64`） | 无 |
+| `apps_invoke` | 宿主进程内（程序 runner，无网沙箱同 apps） | 运行已登记程序，产物写 `output/<run_id>/` | `ensure_py_enabled` 执行闸（与 `apps_run` 同口径）；仅受理一次性 batch 程序（归档与 `session` 常驻会话程序拒，后者指引去工作台）；停止令牌取自 `ctx.stop`，`/stop` 可中断在途程序 | 结果附结构化 `app-result` 卡片随 `bot-tool-done` 与回合落库；无网络 |
 
 ## 四、事实表 B：py 沙箱的能力矩阵
 
@@ -228,7 +229,7 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 
 ## 七、核查口径与已知空白
 
-- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（69 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
+- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（70 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
   共用一行闸与边界。
 - 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退**构造处 8**（dispatch 生产段
   `ToolResult::denied(`）由 `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住，早退**路径

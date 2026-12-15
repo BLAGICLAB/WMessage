@@ -14,6 +14,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::error::{CommandError, CommandResult};
 
+mod app_job;
+
 /// 定时任务执行完成/失败的系统通知：
 /// 通知只是提醒（点击拉起应用后按 ⏰ 前缀会话回看完整执行记录）；
 /// 投递走 Effects 队列（notify kind）——发送失败重试、超限审计，不再静默。
@@ -514,8 +516,9 @@ async fn run_scheduled_job(app: AppHandle, job: crate::db::ScheduledJob, manual:
         );
         return;
     };
-    // 机器人开关关闭时不触发（同任务卡/工作流：开关不能只管 UI）
-    if !crate::bot_slash::bot_get_enabled(app.clone()) {
+    // 机器人开关关闭时不触发（同任务卡/工作流：开关不能只管 UI）；
+    // 程序型作业不调用大模型，不受机器人开关约束
+    if !job.is_app_job() && !crate::bot_slash::bot_get_enabled(app.clone()) {
         crate::bot::audit_log(
             &app,
             &format!("sched_job_skip | id: {} | 机器人开关未开启", job.id),
@@ -542,6 +545,11 @@ async fn run_scheduled_job(app: AppHandle, job: crate::db::ScheduledJob, manual:
     )
     .await
     {
+        return;
+    }
+    // 程序型作业：到点直接运行程序（不建任务卡、不调用大模型）
+    if job.is_app_job() {
+        app_job::run_app_job(&app, &job, now.timestamp_millis()).await;
         return;
     }
     // 根据内容新建任务卡（标题 = 内容首行截断，全文进 note 不丢语义）
@@ -697,7 +705,7 @@ async fn run_scheduled_job(app: AppHandle, job: crate::db::ScheduledJob, manual:
         ok_summary.as_deref(),
         fired_at,
         duration_ms,
-        &card.id,
+        Some(&card.id),
     )
     .await;
     // 收尾状态广播（sessionId 供前端跳 ⏰ 执行会话）。
@@ -727,7 +735,7 @@ async fn finalize_job_run(
     ok_summary: Option<&str>,
     fired_at: i64,
     duration_ms: i64,
-    card_id: &str,
+    card_id: Option<&str>,
 ) {
     // 1)+2) 历史落库与状态/重试/自动暂停裁决合并为一个事务：原本两笔独立写，
     // 崩在中间会留下「有 fail 行但 retry_at 为空」——失败不重试、徽标停在旧值。
@@ -761,7 +769,7 @@ async fn finalize_job_run(
     };
     {
         let job_id = job.id.clone();
-        let card_id = card_id.to_string();
+        let card_id = card_id.map(str::to_string);
         let status = last_status.to_string();
         // 作业内容/规则随记录一起留档：一次性作业被消费后作业行会消失，
         // 留档行得自己认得出是哪个作业
@@ -775,7 +783,7 @@ async fn finalize_job_run(
                 &status,
                 Some(duration_ms),
                 history_summary.as_deref(),
-                Some(card_id.as_str()),
+                card_id.as_deref(),
                 Some((&job_content, &job_schedule)),
             )?;
             crate::db::update_job_run_state(
@@ -974,6 +982,8 @@ fn classify_job(
     now: chrono::DateTime<chrono::Local>,
     bot_on: bool,
 ) -> JobAction {
+    // 程序型作业不调用大模型，不受机器人总开关影响；判定顺序与内容型一致
+    let bot_on = bot_on || job.is_app_job();
     if let Some(retry_at) = job.retry_at {
         if retry_at > now.timestamp_millis() {
             return JobAction::RetryPending;
@@ -1267,6 +1277,12 @@ pub struct JobEntry {
     pub pause_on_failure: bool,
     /// 执行档：None/"auto" = 到点直接执行；"preview" = 预演（只建提案卡+通知）
     pub mode: Option<String>,
+    /// 作业类型：content（内容型）/ app（程序型，跑程序不调用大模型）
+    pub job_kind: String,
+    /// 程序型作业要运行的程序 id
+    pub app_id: Option<String>,
+    /// 程序型作业的表单参数 JSON（编辑回填用）
+    pub app_params: Option<String>,
 }
 
 /// 提醒条目（kind="reminder"）
@@ -1322,6 +1338,9 @@ fn build_job_entry(
         retry_max: 0,
         pause_on_failure: false,
         mode: None,
+        job_kind: crate::db::JOB_KIND_CONTENT.to_string(),
+        app_id: None,
+        app_params: None,
     }
 }
 
@@ -1352,6 +1371,19 @@ pub async fn schedule_overview(app: AppHandle) -> CommandResult<Vec<ScheduleEntr
             e.retry_max = j.retry_max_or_zero();
             e.pause_on_failure = j.pause_on_failure == Some(true);
             e.mode = j.mode.clone();
+            if j.is_app_job() {
+                e.job_kind = crate::db::JOB_KIND_APP.to_string();
+                e.app_id = j.app_id.clone();
+                e.app_params = j.app_params.clone();
+                let app_name = j
+                    .app_id
+                    .as_deref()
+                    .and_then(|id| crate::db::apps::get_app(&conn, id).ok().flatten())
+                    .map(|a| a.name)
+                    .or_else(|| j.app_id.clone())
+                    .unwrap_or_else(|| "未知程序".to_string());
+                e.detail = Some(format!("程序：{app_name}"));
+            }
             out.push(ScheduleEntry::Job(e));
         }
         // 提醒（到点发系统通知，不建卡不执行）

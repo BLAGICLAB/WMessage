@@ -25,7 +25,10 @@ pub const SCHEDULED_JOBS_DDL: &str = "CREATE TABLE IF NOT EXISTS scheduled_jobs 
    retry_max  INTEGER,
    retry_at   INTEGER,
    retry_count INTEGER,
-   mode       TEXT
+   mode       TEXT,
+   kind       TEXT NOT NULL DEFAULT 'content',
+   app_id     TEXT,
+   app_params TEXT
  );";
 
 /// 每作业保留的执行历史条数（借鉴 XXL-JOB 调度日志：查得到前几次跑得怎样即可，
@@ -73,6 +76,9 @@ pub fn ensure_scheduled_jobs_columns(conn: &rusqlite::Connection) -> Result<(), 
             ("retry_at", "INTEGER"),
             ("retry_count", "INTEGER"),
             ("mode", "TEXT"),
+            ("kind", "TEXT NOT NULL DEFAULT 'content'"),
+            ("app_id", "TEXT"),
+            ("app_params", "TEXT"),
         ],
     )
 }
@@ -89,6 +95,14 @@ pub const RETRY_DELAY_MS: i64 = 5 * 60 * 1000;
 /// 执行档（mode 列）：auto = 到点直接执行（默认/存量）；preview = 预演
 pub const JOB_MODE_AUTO: &str = "auto";
 pub const JOB_MODE_PREVIEW: &str = "preview";
+
+/// 作业类型（kind 列）：content = 内容型（到点新建任务卡交机器人执行，缺省）；
+/// app = 程序型（到点直接运行程序，不调用大模型）
+pub const JOB_KIND_CONTENT: &str = "content";
+pub const JOB_KIND_APP: &str = "app";
+
+/// 程序型作业参数 JSON 的字节上限
+pub const MAX_APP_PARAMS_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +140,15 @@ pub struct ScheduledJob {
     /// 执行档：None/Some("auto") = 到点直接执行；Some("preview") = 预演（只建提案卡+通知，不执行）
     #[serde(default)]
     pub mode: Option<String>,
+    /// 作业类型：None/Some("content") = 内容型；Some("app") = 程序型（用 app_id/app_params）
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// 程序型作业要运行的 app id
+    #[serde(default)]
+    pub app_id: Option<String>,
+    /// 程序型作业的表单参数（JSON 对象串；None = 文件夹模式/无参数）
+    #[serde(default)]
+    pub app_params: Option<String>,
     #[serde(default, skip_serializing)]
     pub expected_updated_at: Option<i64>,
 }
@@ -136,6 +159,9 @@ impl ScheduledJob {
     }
     pub fn retry_max_or_zero(&self) -> i64 {
         self.retry_max.unwrap_or(0).clamp(0, MAX_RETRY)
+    }
+    pub fn is_app_job(&self) -> bool {
+        self.kind.as_deref() == Some(JOB_KIND_APP)
     }
 }
 
@@ -156,7 +182,8 @@ pub struct ScheduledJobRun {
 
 const JOB_COLS: &str =
     "SELECT id, content, schedule, sched_last, enabled, created_at, updated_at, \
-     last_status, last_error, pause_on_failure, retry_max, retry_at, retry_count, mode \
+     last_status, last_error, pause_on_failure, retry_max, retry_at, retry_count, mode, \
+     kind, app_id, app_params \
      FROM scheduled_jobs";
 
 fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledJob> {
@@ -175,6 +202,9 @@ fn job_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledJob> {
         retry_at: r.get(11)?,
         retry_count: r.get(12)?,
         mode: r.get(13)?,
+        kind: r.get(14)?,
+        app_id: r.get(15)?,
+        app_params: r.get(16)?,
         expected_updated_at: None,
     })
 }
@@ -228,13 +258,14 @@ pub fn upsert_scheduled_job(conn: &rusqlite::Connection, j: &ScheduledJob) -> Re
         }
     }
     conn.execute(
-        "INSERT INTO scheduled_jobs (id, content, schedule, sched_last, enabled, created_at, updated_at, pause_on_failure, retry_max, mode)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+        "INSERT INTO scheduled_jobs (id, content, schedule, sched_last, enabled, created_at, updated_at, pause_on_failure, retry_max, mode, kind, app_id, app_params)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
          ON CONFLICT(id) DO UPDATE SET
            content=excluded.content, schedule=excluded.schedule,
            sched_last=excluded.sched_last, enabled=excluded.enabled,
            pause_on_failure=excluded.pause_on_failure, retry_max=excluded.retry_max,
-           mode=excluded.mode, updated_at=excluded.updated_at",
+           mode=excluded.mode, kind=excluded.kind, app_id=excluded.app_id,
+           app_params=excluded.app_params, updated_at=excluded.updated_at",
         rusqlite::params![
             j.id,
             j.content,
@@ -246,6 +277,9 @@ pub fn upsert_scheduled_job(conn: &rusqlite::Connection, j: &ScheduledJob) -> Re
             j.pause_on_failure.map(|b| b as i64),
             j.retry_max,
             j.mode,
+            j.kind.as_deref().unwrap_or(JOB_KIND_CONTENT),
+            j.app_id,
+            j.app_params,
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -480,16 +514,97 @@ fn validate_content(content: &str) -> CommandResult<String> {
     Ok(t.to_string())
 }
 
-/// 新建内容型定时作业（定时任务模块「新建定时任务」入口）
+/// 作业类型归一化：缺省 = 内容型；只收 content / app 两值
+pub fn normalize_job_kind(raw: Option<&str>) -> Result<String, String> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(JOB_KIND_CONTENT.to_string()),
+        Some(JOB_KIND_CONTENT) => Ok(JOB_KIND_CONTENT.to_string()),
+        Some(JOB_KIND_APP) => Ok(JOB_KIND_APP.to_string()),
+        Some(other) => Err(format!(
+            "kind 只接受 {JOB_KIND_CONTENT} / {JOB_KIND_APP}（收到「{other}」）"
+        )),
+    }
+}
+
+/// 程序参数规范化：空/缺 = None；非空必须是 JSON 对象且序列化 ≤ 64KB。
+/// 入库统一 compact 串，同一份参数只有一种落库形态。
+pub fn normalize_app_params(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(t) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed: serde_json::Value =
+        serde_json::from_str(t).map_err(|e| format!("appParams 不是合法 JSON：{e}"))?;
+    if !parsed.is_object() {
+        return Err("appParams 必须是 JSON 对象（表单字段键值）".into());
+    }
+    let compact =
+        serde_json::to_string(&parsed).map_err(|e| format!("appParams 序列化失败：{e}"))?;
+    if compact.len() > MAX_APP_PARAMS_BYTES {
+        return Err(format!("appParams 超过 {MAX_APP_PARAMS_BYTES} 字节上限"));
+    }
+    Ok(Some(compact))
+}
+
+/// 程序型作业的目标程序校验：存在 / 未归档 / 一次性（batch）。
+pub(crate) fn validate_app_job_target(
+    conn: &rusqlite::Connection,
+    app_id: &str,
+) -> Result<crate::db::apps::App, CommandError> {
+    use crate::apps::commands::manifest_contract as mc;
+    let reject = |reason: String| CommandError::InvalidArgument {
+        field: "appId".into(),
+        value: app_id.to_string(),
+        reason,
+    };
+    let app = crate::db::apps::get_app(conn, app_id)
+        .map_err(CommandError::DbError)?
+        .ok_or_else(|| reject(format!("未找到程序「{app_id}」")))?;
+    if app.status == mc::STATUS_ARCHIVED {
+        return Err(reject(format!(
+            "程序「{}」已归档，不能设为定时作业",
+            app.name
+        )));
+    }
+    if app.runtime == mc::RUNTIME_SESSION {
+        return Err(reject(format!(
+            "程序「{}」是常驻会话程序，定时作业暂只支持一次性程序",
+            app.name
+        )));
+    }
+    Ok(app)
+}
+
+/// 新建定时作业（内容型缺省；kind="app" + appId/appParams 为程序型）
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn scheduled_job_create(
     app: AppHandle,
     content: String,
     schedule: String,
     retry_max: Option<i64>,
     pause_on_failure: Option<bool>,
+    kind: Option<String>,
+    app_id: Option<String>,
+    app_params: Option<String>,
 ) -> CommandResult<ScheduledJob> {
-    let content = validate_content(&content)?;
+    let kind =
+        normalize_job_kind(kind.as_deref()).map_err(|reason| CommandError::InvalidArgument {
+            field: "kind".into(),
+            value: kind.clone().unwrap_or_default(),
+            reason,
+        })?;
+    let is_app = kind == JOB_KIND_APP;
+    // 内容型：content 必填（≤500）；程序型：可留空，入库时按程序名自动生成标题
+    let content_given = if is_app {
+        let t = content.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(validate_content(&content)?)
+        }
+    } else {
+        Some(validate_content(&content)?)
+    };
     crate::bot::validate_schedule(schedule.trim()).map_err(|reason| {
         CommandError::InvalidArgument {
             field: "schedule".into(),
@@ -497,15 +612,47 @@ pub async fn scheduled_job_create(
             reason,
         }
     })?;
+    let app_id_in = app_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if is_app && app_id_in.is_none() {
+        return Err(CommandError::InvalidArgument {
+            field: "appId".into(),
+            value: String::new(),
+            reason: "程序型定时作业必须指定程序".into(),
+        });
+    }
+    let app_params_norm = if is_app {
+        normalize_app_params(app_params.as_deref()).map_err(|reason| {
+            CommandError::InvalidArgument {
+                field: "appParams".into(),
+                value: app_params.clone().unwrap_or_default(),
+                reason,
+            }
+        })?
+    } else {
+        None
+    };
     let retry_max = retry_max.map(|n| n.clamp(0, MAX_RETRY));
     let app_emit = app.clone();
     let row = tauri::async_runtime::spawn_blocking(move || -> CommandResult<ScheduledJob> {
         let _g = super::lock_db_write();
         let conn = super::open_db(&app)?;
         let now = crate::db::now_ms();
+        let (stored_app_id, final_content) = if is_app {
+            let aid = app_id_in.as_deref().unwrap_or_default();
+            let target = validate_app_job_target(&conn, aid)?;
+            let title = match content_given {
+                Some(c) => c,
+                None => format!("运行程序「{}」", target.name),
+            };
+            (Some(target.id), title)
+        } else {
+            (None, content_given.unwrap_or_default())
+        };
         let job = ScheduledJob {
             id: uuid::Uuid::new_v4().simple().to_string(),
-            content,
+            content: final_content,
             schedule: schedule.trim().to_string(),
             sched_last: None,
             enabled: None,
@@ -518,6 +665,9 @@ pub async fn scheduled_job_create(
             retry_at: None,
             retry_count: None,
             mode: None,
+            kind: Some(kind.clone()),
+            app_id: stored_app_id,
+            app_params: app_params_norm,
             expected_updated_at: None,
         };
         upsert_scheduled_job(&conn, &job).map_err(CommandError::from)?;
@@ -532,13 +682,15 @@ pub async fn scheduled_job_create(
         &[
             ("jobId", row.id.clone()),
             ("schedule", row.schedule.clone()),
+            ("kind", row.kind.clone().unwrap_or_default()),
         ],
     );
     Ok(row)
 }
 
-/// 编辑内容型定时作业（内容 / 时间 / 重试 / 自动暂停 / 执行档；None 参数 = 不改该字段）
+/// 编辑定时作业（内容型/程序型；None 参数 = 不改该字段）
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn scheduled_job_update(
     app: AppHandle,
     id: String,
@@ -547,11 +699,21 @@ pub async fn scheduled_job_update(
     retry_max: Option<i64>,
     pause_on_failure: Option<bool>,
     mode: Option<String>,
+    kind: Option<String>,
+    app_id: Option<String>,
+    app_params: Option<String>,
 ) -> CommandResult<ScheduledJob> {
-    let new_content = match &content {
-        Some(c) => Some(validate_content(c)?),
-        None => None,
-    };
+    let kind_patch =
+        match &kind {
+            Some(raw) => Some(normalize_job_kind(Some(raw)).map_err(|reason| {
+                CommandError::InvalidArgument {
+                    field: "kind".into(),
+                    value: raw.clone(),
+                    reason,
+                }
+            })?),
+            None => None,
+        };
     if let Some(m) = &mode {
         if m != JOB_MODE_AUTO && m != JOB_MODE_PREVIEW {
             return Err(CommandError::InvalidArgument {
@@ -570,6 +732,26 @@ pub async fn scheduled_job_update(
             }
         })?;
     }
+    // app_id 补丁：None=不改，Some("")=清空，Some(x)=设置
+    let app_id_patch: Option<Option<String>> = app_id.map(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    });
+    // app_params 补丁：None=不改，Some(raw)=规范化（空串清空）
+    let app_params_patch: Option<Option<String>> = match &app_params {
+        None => None,
+        Some(raw) => Some(normalize_app_params(Some(raw)).map_err(|reason| {
+            CommandError::InvalidArgument {
+                field: "appParams".into(),
+                value: raw.clone(),
+                reason,
+            }
+        })?),
+    };
     let retry_max = retry_max.map(|n| n.clamp(0, MAX_RETRY));
     let app_emit = app.clone();
     let row = tauri::async_runtime::spawn_blocking(move || -> CommandResult<ScheduledJob> {
@@ -577,8 +759,71 @@ pub async fn scheduled_job_update(
         let conn = super::open_db(&app)?;
         let mut job =
             load_scheduled_job(&conn, &id)?.ok_or(CommandError::TaskNotFound(id.clone()))?;
-        if let Some(c) = new_content {
-            job.content = c;
+        let eff_kind = kind_patch.unwrap_or_else(|| {
+            if job.is_app_job() {
+                JOB_KIND_APP.to_string()
+            } else {
+                JOB_KIND_CONTENT.to_string()
+            }
+        });
+        if let Some(m) = &mode {
+            if eff_kind == JOB_KIND_APP && m == JOB_MODE_PREVIEW {
+                return Err(CommandError::InvalidArgument {
+                    field: "mode".into(),
+                    value: m.clone(),
+                    reason: "程序型定时作业不支持预演档".into(),
+                });
+            }
+        }
+        if eff_kind == JOB_KIND_APP {
+            let eff_app_id = match app_id_patch {
+                Some(v) => v,
+                None => job.app_id.clone().filter(|s| !s.trim().is_empty()),
+            };
+            let aid = eff_app_id.ok_or_else(|| CommandError::InvalidArgument {
+                field: "appId".into(),
+                value: String::new(),
+                reason: "程序型定时作业必须指定程序".into(),
+            })?;
+            let target = validate_app_job_target(&conn, &aid)?;
+            job.content = match &content {
+                Some(c) => {
+                    let t = c.trim();
+                    if t.is_empty() {
+                        format!("运行程序「{}」", target.name)
+                    } else {
+                        validate_content(c)?
+                    }
+                }
+                None => {
+                    if job.content.trim().is_empty() {
+                        format!("运行程序「{}」", target.name)
+                    } else {
+                        job.content.clone()
+                    }
+                }
+            };
+            job.kind = Some(JOB_KIND_APP.into());
+            job.app_id = Some(target.id);
+            if let Some(p) = app_params_patch {
+                job.app_params = p;
+            }
+            if let Some(m) = mode {
+                job.mode = Some(m);
+            } else if job.mode.as_deref() == Some(JOB_MODE_PREVIEW) {
+                // 从内容型（预演档）切到程序型：预演档对程序作业无意义，回落自动
+                job.mode = None;
+            }
+        } else {
+            if let Some(c) = &content {
+                job.content = validate_content(c)?;
+            }
+            job.kind = Some(JOB_KIND_CONTENT.into());
+            job.app_id = None;
+            job.app_params = None;
+            if let Some(m) = mode {
+                job.mode = Some(m);
+            }
         }
         if let Some(s) = schedule {
             job.schedule = s.trim().to_string();
@@ -588,9 +833,6 @@ pub async fn scheduled_job_update(
         }
         if let Some(p) = pause_on_failure {
             job.pause_on_failure = Some(p);
-        }
-        if let Some(m) = mode {
-            job.mode = Some(m);
         }
         // 配置变更 → 重试状态失效（下一周期从零计）
         job.retry_at = None;
@@ -893,6 +1135,32 @@ mod tests {
         assert_eq!(load_job_runs(&conn, "j2", 10).unwrap().len(), 1);
     }
 
+    /// 程序型作业的执行记录：不建任务卡（card_id=NULL），耗时与摘要照常留档，
+    /// 定时页历史据此展示结果且不显示「痕迹」入口。
+    #[test]
+    fn app_job_run_record_keeps_duration_summary_with_null_card_id() {
+        let conn = mem_conn();
+        let _g = crate::db::lock_db_write();
+        record_job_run_in_tx(
+            &conn,
+            "j-app",
+            10_000,
+            "ok",
+            Some(1234),
+            Some("共 3 条"),
+            None,
+            Some(("运行程序「日报」", "daily:09:00")),
+        )
+        .unwrap();
+        let runs = load_job_runs(&conn, "j-app", 10).unwrap();
+        assert_eq!(runs.len(), 1);
+        let r = &runs[0];
+        assert_eq!(r.status, "ok");
+        assert_eq!(r.duration_ms, Some(1234));
+        assert_eq!(r.summary.as_deref(), Some("共 3 条"));
+        assert!(r.card_id.is_none(), "程序型作业不建任务卡，card_id 为 NULL");
+    }
+
     /// 收尾两笔写必须同事务：状态写失败时历史行也不能留——否则留下
     /// 「有 fail 行但 retry_at 为空」的中间态，失败不重试、徽标停在旧值。
     #[test]
@@ -943,6 +1211,9 @@ mod tests {
             retry_at: None,
             retry_count: None,
             mode: None,
+            kind: None,
+            app_id: None,
+            app_params: None,
             expected_updated_at: None,
         };
         upsert_scheduled_job(&conn, &job).unwrap();
@@ -978,6 +1249,9 @@ mod tests {
             retry_at: None,
             retry_count: None,
             mode: None,
+            kind: None,
+            app_id: None,
+            app_params: None,
             expected_updated_at: None,
         };
         upsert_scheduled_job(&conn, &job).unwrap();
@@ -1005,5 +1279,111 @@ mod tests {
         let loaded3 = load_scheduled_job(&conn, "j1").unwrap().unwrap();
         assert_eq!(loaded3.retry_max, None);
         assert_eq!(loaded3.pause_on_failure, None);
+    }
+
+    /// 老库（无 kind/app_id/app_params 列）补列：存量行缺省 content，幂等。
+    #[test]
+    fn legacy_table_gets_kind_columns_with_content_default() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE scheduled_jobs (
+               id TEXT PRIMARY KEY, content TEXT NOT NULL, schedule TEXT NOT NULL,
+               sched_last INTEGER, enabled INTEGER, created_at INTEGER, updated_at INTEGER,
+               last_status TEXT, last_error TEXT, pause_on_failure INTEGER,
+               retry_max INTEGER, retry_at INTEGER, retry_count INTEGER, mode TEXT
+             );
+             INSERT INTO scheduled_jobs (id, content, schedule)
+             VALUES ('old', '每天整理', 'daily:09:00');",
+        )
+        .unwrap();
+        ensure_scheduled_jobs_columns(&conn).unwrap();
+        // 幂等：open_db 每次都会跑一遍
+        ensure_scheduled_jobs_columns(&conn).unwrap();
+        let job = load_scheduled_job(&conn, "old").unwrap().unwrap();
+        assert_eq!(job.kind.as_deref(), Some(JOB_KIND_CONTENT));
+        assert_eq!(job.app_id, None);
+        assert_eq!(job.app_params, None);
+        assert!(!job.is_app_job());
+    }
+
+    /// kind / app_id / app_params 随 upsert 落库（INSERT 与 ON CONFLICT 都写），
+    /// 缺省 kind 归一为 content。
+    #[test]
+    fn upsert_persists_job_kind_and_app_fields() {
+        let conn = mem_conn();
+        let _g = crate::db::lock_db_write();
+        let mut job = ScheduledJob {
+            id: "j-app".into(),
+            content: "运行程序「日报」".into(),
+            schedule: "daily:09:00".into(),
+            sched_last: None,
+            enabled: None,
+            created_at: Some(1),
+            updated_at: Some(1),
+            last_status: None,
+            last_error: None,
+            pause_on_failure: None,
+            retry_max: None,
+            retry_at: None,
+            retry_count: None,
+            mode: None,
+            kind: Some(JOB_KIND_APP.into()),
+            app_id: Some("daily".into()),
+            app_params: Some(r#"{"date":"2026-12-15"}"#.into()),
+            expected_updated_at: None,
+        };
+        upsert_scheduled_job(&conn, &job).unwrap();
+        let loaded = load_scheduled_job(&conn, "j-app").unwrap().unwrap();
+        assert!(loaded.is_app_job());
+        assert_eq!(loaded.app_id.as_deref(), Some("daily"));
+        assert_eq!(
+            loaded.app_params.as_deref(),
+            Some(r#"{"date":"2026-12-15"}"#)
+        );
+
+        // ON CONFLICT 更新分支同样写三列
+        job.app_id = Some("weekly".into());
+        job.app_params = None;
+        job.expected_updated_at = loaded.updated_at;
+        job.updated_at = Some(2);
+        upsert_scheduled_job(&conn, &job).unwrap();
+        let loaded2 = load_scheduled_job(&conn, "j-app").unwrap().unwrap();
+        assert_eq!(loaded2.app_id.as_deref(), Some("weekly"));
+        assert_eq!(loaded2.app_params, None);
+
+        // kind=None 入库归一为 content（不写 NULL）
+        let mut content_job = loaded2;
+        content_job.id = "j-content".into();
+        content_job.kind = None;
+        content_job.app_id = None;
+        content_job.app_params = None;
+        content_job.expected_updated_at = None;
+        upsert_scheduled_job(&conn, &content_job).unwrap();
+        let loaded3 = load_scheduled_job(&conn, "j-content").unwrap().unwrap();
+        assert_eq!(loaded3.kind.as_deref(), Some(JOB_KIND_CONTENT));
+        assert!(!loaded3.is_app_job());
+    }
+
+    #[test]
+    fn normalize_app_params_rules() {
+        assert_eq!(normalize_app_params(None).unwrap(), None);
+        assert_eq!(normalize_app_params(Some("  ")).unwrap(), None);
+        assert_eq!(
+            normalize_app_params(Some(r#" { "b": 2, "a": 1 } "#)).unwrap(),
+            Some(r#"{"a":1,"b":2}"#.into())
+        );
+        assert!(normalize_app_params(Some("[1,2]")).is_err());
+        assert!(normalize_app_params(Some("42")).is_err());
+        assert!(normalize_app_params(Some("{bad")).is_err());
+        let huge = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_APP_PARAMS_BYTES));
+        assert!(normalize_app_params(Some(&huge)).is_err());
+    }
+
+    #[test]
+    fn normalize_job_kind_rules() {
+        assert_eq!(normalize_job_kind(None).unwrap(), JOB_KIND_CONTENT);
+        assert_eq!(normalize_job_kind(Some("")).unwrap(), JOB_KIND_CONTENT);
+        assert_eq!(normalize_job_kind(Some("app")).unwrap(), JOB_KIND_APP);
+        assert!(normalize_job_kind(Some("cron")).is_err());
     }
 }
