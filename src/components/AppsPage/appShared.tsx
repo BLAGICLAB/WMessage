@@ -24,6 +24,24 @@ export function DraftBadge() {
   );
 }
 
+/** 会话终态 → 中文文案（工作台会话卡与画中画小窗共用） */
+export function sessionStatusText(status: string | null): string {
+  switch (status) {
+    case "ok":
+      return "完成";
+    case "failed":
+      return "失败";
+    case "timeout":
+      return "超时";
+    case "stopped":
+      return "已停止";
+    case "error":
+      return "运行失败";
+    default:
+      return status ?? "";
+  }
+}
+
 /** 最近一次运行状态线（卡片列表用） */
 export function LastRunLine({ run }: { run: AppRun | null | undefined }) {
   if (run === undefined) return null;

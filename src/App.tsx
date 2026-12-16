@@ -36,6 +36,8 @@ import { ErrorDialogHost } from "./ui/ErrorDialogHost";
 import mainLogo from "./assets/main-logo.png";
 import { ArchivePage } from "./components/ArchivePage";
 import { AppsPage } from "./components/AppsPage/AppsPage";
+import { AppsSessionProvider } from "./components/AppsPage/AppsSessionContext";
+import { AppPipWindow } from "./components/AppsPage/AppPipWindow";
 import { TrashPage } from "./components/TrashPage";
 import { WorkspacePage } from "./components/WorkspacePage";
 import { SettingsPage } from "./components/SettingsPage";
@@ -256,6 +258,15 @@ function App() {
   const [archiveFocus, setArchiveFocus] = useState<string | null>(null);
   useEffect(() => {
     if (view !== "archive") setArchiveFocus(null);
+  }, [view]);
+  // 画中画「返回工作台」聚焦：nonce 变化让程序页重新挂载并直接打开目标程序；
+  // 离开程序页即清空，之后从导航进程序页回到程序库
+  const [appsFocus, setAppsFocus] = useState<{
+    appId: string;
+    nonce: number;
+  } | null>(null);
+  useEffect(() => {
+    if (view !== "apps") setAppsFocus(null);
   }, [view]);
 
   /** 打开浮窗统一入口：留快照（不保存关闭时按它回滚）+ 标记是否新建卡 */
@@ -992,7 +1003,7 @@ function App() {
   // inert：设置壳是模态，盖住期间主树不可聚焦/不可点（防串焦点）；
   // 它不暂停 JS 监听器——这正是我们要的（在途流式得继续收）。
   return (
-    <>
+    <AppsSessionProvider>
       <ErrorBoundary>
         <div
           className="flex h-screen overflow-hidden bg-[var(--bg)]"
@@ -1096,7 +1107,10 @@ function App() {
             ) : view === "workspace" ? (
               <WorkspacePage />
             ) : view === "apps" ? (
-              <AppsPage />
+              <AppsPage
+                key={appsFocus?.nonce ?? 0}
+                initialAppId={appsFocus?.appId ?? null}
+              />
             ) : view === "trash" ? (
               <TrashPage
                 tasks={visibleTasks}
@@ -1124,6 +1138,16 @@ function App() {
             {/* 应用内错误弹窗宿主（批 4：接管 errorHandler，替代原生 alert/confirm） */}
             <ErrorDialogHost />
           </main>
+          {/* 画中画小窗：常驻会话浮在任意页面右下角（会话事件由 Provider 跨页维持） */}
+          <AppPipWindow
+            onOpenApp={(appId) => {
+              setView("apps");
+              setAppsFocus((prev) => ({
+                appId,
+                nonce: (prev?.nonce ?? 0) + 1,
+              }));
+            }}
+          />
           {/* 全局任务编辑浮窗：任何页面上层滑出（新建/编辑统一入口） */}
           {editor && editorTask && (
             <TaskEditorOverlay
@@ -1184,7 +1208,7 @@ function App() {
           </div>
         </ErrorBoundary>
       )}
-    </>
+    </AppsSessionProvider>
   );
 }
 

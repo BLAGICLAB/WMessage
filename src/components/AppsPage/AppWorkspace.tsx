@@ -33,6 +33,7 @@ export function AppWorkspace({
   onRun,
   onSessionAction,
   onStopSession,
+  onPopOut,
   onBack,
   onPublish,
   onExport,
@@ -53,6 +54,7 @@ export function AppWorkspace({
     payload: Record<string, unknown>,
   ) => Promise<void>;
   onStopSession: (runId?: number) => void;
+  onPopOut: () => void;
   onBack: () => void;
   onPublish: () => void;
   onExport: () => void;
@@ -173,6 +175,7 @@ export function AppWorkspace({
           running={running}
           onSessionAction={onSessionAction}
           onStopSession={onStopSession}
+          onPopOut={onPopOut}
         />
         <div className="lg:col-span-2 xl:col-span-1">
           <HistoryRail

@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useState } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppsPage } from "./AppsPage";
+import { AppsSessionProvider } from "./AppsSessionContext";
+import { AppPipWindow } from "./AppPipWindow";
 import type { App, AppRun, AppRunResult } from "../../lib/apps";
 
 const invokeMock = vi.fn();
@@ -190,8 +193,14 @@ async function openApp(
   user: ReturnType<typeof userEvent.setup>,
   name: string,
 ) {
-  const title = await screen.findByText(name);
-  const card = title.closest(".nm-card");
+  const titles = await screen.findAllByText(name);
+  const card = titles
+    .map((t) => t.closest(".nm-card"))
+    .find(
+      (c) =>
+        c &&
+        within(c as HTMLElement).queryByRole("button", { name: "打开" }),
+    );
   if (!card) throw new Error(`找不到「${name}」的程序卡`);
   await user.click(
     within(card as HTMLElement).getByRole("button", { name: "打开" }),
@@ -249,9 +258,48 @@ function mockSessionBackend(run: () => Promise<AppRunResult>) {
   });
 }
 
+/** 程序页 + 会话 Provider + 画中画小窗（与 App 壳同构的聚焦/渲染单元） */
+function PipHost({
+  onOpenApps,
+}: {
+  onOpenApps?: (appId: string) => void;
+}) {
+  const [focus, setFocus] = useState<{ appId: string; nonce: number } | null>(
+    null,
+  );
+  return (
+    <AppsSessionProvider>
+      <AppsPage key={focus?.nonce ?? 0} initialAppId={focus?.appId ?? null} />
+      <AppPipWindow
+        onOpenApp={(appId) => {
+          onOpenApps?.(appId);
+          setFocus((prev) => ({
+            appId,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+      />
+    </AppsSessionProvider>
+  );
+}
+
+function renderAppsPage(onOpenApps?: (appId: string) => void) {
+  return render(<PipHost onOpenApps={onOpenApps} />);
+}
+
+/** 可卸载程序页的宿主：验证切去别的页面时画中画会话保活 */
+function PipHarness({ showPage }: { showPage: boolean }) {
+  return (
+    <AppsSessionProvider>
+      {showPage ? <AppsPage /> : null}
+      <AppPipWindow onOpenApp={vi.fn()} />
+    </AppsSessionProvider>
+  );
+}
+
 describe("AppsPage", () => {
   it("列表渲染：卡片名/输入模式徽章/上次运行状态线/草稿徽章", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     expect(await screen.findByText("工资单匹配")).toBeInTheDocument();
     expect(screen.getByText("日报汇总")).toBeInTheDocument();
     // wage-match 有成功记录（1 小时前）；daily-report / ai-draft 无记录 → 尚未运行
@@ -280,7 +328,7 @@ describe("AppsPage", () => {
       if (cmd === "apps_list_active") return Promise.resolve(apps);
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("竞品截图归档");
     // 只有草稿卡有「上架」；两张已启用卡没有
     expect(screen.getAllByRole("button", { name: /^上架$/u })).toHaveLength(1);
@@ -312,7 +360,7 @@ describe("AppsPage", () => {
       }
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("竞品截图归档");
     // 等每条卡的上次运行查询落地（ai-draft 也有成功记录了）
     await waitFor(() =>
@@ -327,7 +375,7 @@ describe("AppsPage", () => {
   it("取消上架确认就不发 apps_publish", async () => {
     const user = userEvent.setup();
     askMock.mockResolvedValue(false);
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("竞品截图归档");
     await user.click(screen.getByRole("button", { name: /^上架$/u }));
     expect(askMock).toHaveBeenCalled();
@@ -339,7 +387,7 @@ describe("AppsPage", () => {
 
   it("打开工作台点「运行」调 apps_run，结果画布显示完成（含耗时与摘要）", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(screen.getByRole("button", { name: "运行" }));
     const heading = await screen.findByText("「工资单匹配」运行完成");
@@ -352,7 +400,7 @@ describe("AppsPage", () => {
 
   it("文件夹模式点运行：先清空 input/ → 选文件 → 导入 → 才运行", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(screen.getByRole("button", { name: "运行" }));
     expect(await screen.findByText("「工资单匹配」运行完成")).toBeInTheDocument();
@@ -377,7 +425,7 @@ describe("AppsPage", () => {
       if (cmd === "pick_files_dialog") return Promise.resolve([]);
       return routeInvoke(cmd, args);
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(screen.getByRole("button", { name: "运行" }));
     expect(
@@ -396,7 +444,7 @@ describe("AppsPage", () => {
 
   it("表单模式不碰 input/：在工作台直接运行，空可选字段不写入 params", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "日报汇总");
     await user.click(screen.getByRole("button", { name: "运行" }));
     await waitFor(() =>
@@ -416,7 +464,7 @@ describe("AppsPage", () => {
 
   it("工作台右栏固定显示运行历史与版本页签", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     expect(await screen.findByText("匹配 32 行")).toBeInTheDocument();
     // 历史行时间走 MM-DD HH:mm
@@ -434,7 +482,7 @@ describe("AppsPage", () => {
       }
       return routeInvoke(cmd, args);
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     const summary = await screen.findByText("执行超时（1800s）已强制终止");
     expect(summary).toBeInTheDocument();
@@ -447,7 +495,7 @@ describe("AppsPage", () => {
 
   it("版本页签：列出快照，最新版无回滚钮、旧版可回滚", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(await screen.findByRole("button", { name: "版本" }));
     expect(await screen.findByText("v2")).toBeInTheDocument();
@@ -459,7 +507,7 @@ describe("AppsPage", () => {
 
   it("无程序时空态引导上架（头部 CTA + 空态行动钮）", async () => {
     invokeMock.mockImplementation(() => Promise.resolve([]));
-    render(<AppsPage />);
+    renderAppsPage();
     expect(await screen.findByText("还没有程序")).toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: "上架程序" }),
@@ -467,7 +515,7 @@ describe("AppsPage", () => {
   });
 
   it("上架弹窗：填表提交 apps_create", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await userEvent.click(screen.getAllByRole("button", { name: "上架程序" })[0]);
     const dialog = await screen.findByRole("dialog", { name: "上架程序" });
@@ -486,7 +534,7 @@ describe("AppsPage", () => {
   });
 
   it("声明了运行时长的程序，卡上看得见「最长 30 分钟」；没声明的不写时长", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("日报汇总");
     expect(screen.getByText("最长 30 分钟")).toBeInTheDocument();
     // 未声明 = 走内置默认，不是这个程序的属性 → 卡上不摆时长
@@ -494,7 +542,7 @@ describe("AppsPage", () => {
   });
 
   it("上架弹窗：填的运行时长随 apps_create 一起提交", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await userEvent.click(screen.getAllByRole("button", { name: "上架程序" })[0]);
     await userEvent.type(screen.getByPlaceholderText("wage-match"), "stt");
@@ -515,7 +563,7 @@ describe("AppsPage", () => {
   });
 
   it("上架弹窗：非整数时长当场拒（不静默按默认跑）", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await userEvent.click(screen.getAllByRole("button", { name: "上架程序" })[0]);
     await userEvent.type(screen.getByPlaceholderText("wage-match"), "stt");
@@ -535,7 +583,7 @@ describe("AppsPage", () => {
   it("程序页的删除键走归档（可逆）：确认后调 apps_archive，卡片从程序页消失", async () => {
     const user = userEvent.setup();
     askMock.mockResolvedValue(true);
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await user.click(screen.getByRole("button", { name: "归档程序：工资单匹配" }));
     expect(askMock).toHaveBeenCalled();
@@ -558,7 +606,7 @@ describe("AppsPage", () => {
   });
 
   it("程序页没有彻底删除键——不可逆的那一下只在归档视图里", async () => {
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     // 两个垃圾桶摆在一处、一个可逆一个不可逆时，光看图标分不出来：
     // 程序页这侧必须是归档键，彻底删除键不出现
@@ -578,7 +626,7 @@ describe("AppsPage", () => {
         });
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(screen.getByRole("button", { name: "运行" }));
     expect(await screen.findByText("「工资单匹配」运行失败")).toBeInTheDocument();
@@ -598,7 +646,7 @@ describe("AppsPage", () => {
         return Promise.resolve(hasArchived ? ARCHIVED : []);
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await user.click(screen.getByRole("button", { name: /已归档/ }));
     await user.click(await screen.findByRole("button", { name: "恢复" }));
@@ -611,7 +659,7 @@ describe("AppsPage", () => {
 
   it("「已归档」视图：列出归档程序，点恢复调 apps_unarchive", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await user.click(screen.getByRole("button", { name: /已归档/ }));
     expect(screen.getByText("旧工具")).toBeInTheDocument();
@@ -641,7 +689,7 @@ describe("AppsPage", () => {
         return Promise.resolve(hasArchived ? ARCHIVED : []);
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await user.click(screen.getByRole("button", { name: /已归档/ }));
     await user.click(
@@ -665,7 +713,7 @@ describe("AppsPage", () => {
   it("取消确认就不该发出删除命令", async () => {
     const user = userEvent.setup();
     askMock.mockResolvedValue(false);
-    render(<AppsPage />);
+    renderAppsPage();
     await screen.findByText("工资单匹配");
     await user.click(screen.getByRole("button", { name: /已归档/ }));
     await user.click(
@@ -702,7 +750,7 @@ describe("AppsPage", () => {
       if (cmd === "apps_list_active") return Promise.resolve(survey);
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "问卷统计");
     await user.click(screen.getByRole("button", { name: "运行" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -753,7 +801,7 @@ describe("AppsPage", () => {
       }
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     await user.click(screen.getByRole("button", { name: "运行" }));
     const heading = await screen.findByText("「工资单匹配」运行完成");
@@ -782,7 +830,7 @@ describe("AppsPage", () => {
 
   it("工作台「返回程序库」回到列表", async () => {
     const user = userEvent.setup();
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     expect(screen.getByText("返回程序库")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /返回程序库/ }));
@@ -803,7 +851,7 @@ describe("AppsPage", () => {
       if (cmd === "apps_list_active") return Promise.resolve(apps);
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "竞品截图归档");
     expect(screen.getByText("草稿")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^上架$/u }));
@@ -846,7 +894,7 @@ describe("AppsPage", () => {
       }
       return routeInvoke(cmd, args ?? {});
     });
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "工资单匹配");
     expect(await screen.findByText("还没有运行记录")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "运行" }));
@@ -860,7 +908,7 @@ describe("AppsPage", () => {
       resolveRun = res;
     });
     mockSessionBackend(() => runPromise);
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "答题小游戏");
     await waitFor(() =>
       expect(listenMock).toHaveBeenCalledWith(
@@ -938,7 +986,7 @@ describe("AppsPage", () => {
       rejectRun = rej;
     });
     mockSessionBackend(() => runPromise);
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "答题小游戏");
     await waitFor(() =>
       expect(listenMock).toHaveBeenCalledWith(
@@ -992,7 +1040,7 @@ describe("AppsPage", () => {
       rejectRun = rej;
     });
     mockSessionBackend(() => runPromise);
-    render(<AppsPage />);
+    renderAppsPage();
     await openApp(user, "答题小游戏");
     await waitFor(() =>
       expect(listenMock).toHaveBeenCalledWith(
@@ -1023,5 +1071,361 @@ describe("AppsPage", () => {
         recoverable: false,
       });
     });
+  });
+
+  it("会话收进画中画：返回程序库、小窗可交互并随事件更新", async () => {
+    const user = userEvent.setup();
+    let resolveRun!: (r: AppRunResult) => void;
+    const runPromise = new Promise<AppRunResult>((res) => {
+      resolveRun = res;
+    });
+    mockSessionBackend(() => runPromise);
+    renderAppsPage();
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 42,
+      nodes: [
+        { type: "text", text: "第 1 题：2+2=?" },
+        { type: "input", id: "answer", label: "答案", kind: "text" },
+        {
+          type: "button",
+          id: "submit",
+          action: "submit",
+          label: "提交",
+          primary: true,
+        },
+      ],
+    });
+    expect(await screen.findByText("第 1 题：2+2=?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+
+    expect(await screen.findByText("工资单匹配")).toBeInTheDocument();
+    expect(screen.queryByText("返回程序库")).not.toBeInTheDocument();
+    const pip = await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+    expect(within(pip).getByText("第 1 题：2+2=?")).toBeInTheDocument();
+    expect(within(pip).getByText("会话 #42")).toBeInTheDocument();
+
+    await user.type(within(pip).getByLabelText("答案"), "4");
+    await user.click(within(pip).getByRole("button", { name: "提交" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_action", {
+        args: { runId: 42, action: "submit", payload: { answer: "4" } },
+      }),
+    );
+
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 42,
+      nodes: [{ type: "text", text: "第 2 题：3+3=?" }],
+    });
+    expect(
+      await within(pip).findByText("第 2 题：3+3=?"),
+    ).toBeInTheDocument();
+
+    emitSession({ kind: "closed", appId: "quiz", runId: 42, status: "ok" });
+    expect(await within(pip).findByRole("status")).toHaveTextContent(
+      "会话已结束（完成）",
+    );
+
+    await act(async () => {
+      resolveRun({ ...RUN_RESULT, runId: 42, appId: "quiz", resultJson: null });
+    });
+  });
+
+  it("会话启动中也可收进画中画，首个 ui 到达后小窗渲染界面", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    mockSessionBackend(() => runPromise);
+    renderAppsPage();
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    const pip = await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+    expect(within(pip).getAllByText("会话启动中…").length).toBeGreaterThan(0);
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 47,
+      nodes: [{ type: "text", text: "第 1 题" }],
+    });
+    expect(await within(pip).findByText("第 1 题")).toBeInTheDocument();
+    expect(within(pip).getByText("会话 #47")).toBeInTheDocument();
+  });
+
+  it("画中画跨页保活：程序页卸载不取消会话，关闭小窗时停止会话", async () => {
+    const user = userEvent.setup();
+    let rejectRun!: (e: unknown) => void;
+    const runPromise = new Promise<AppRunResult>((_res, rej) => {
+      rejectRun = rej;
+    });
+    mockSessionBackend(() => runPromise);
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const { rerender } = render(<PipHarness showPage />);
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 45,
+      nodes: [{ type: "text", text: "第 1 题" }],
+    });
+    expect(await screen.findByText("第 1 题")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    const pip = await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+
+    // 切去别的页面：程序页卸载，但在途会话不取消
+    rerender(<PipHarness showPage={false} />);
+    expect(
+      invokeMock.mock.calls.filter((c) => c[0] === "apps_session_cancel"),
+    ).toHaveLength(0);
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 45,
+      nodes: [{ type: "text", text: "跨页更新" }],
+    });
+    expect(await within(pip).findByText("跨页更新")).toBeInTheDocument();
+
+    await user.click(
+      within(pip).getByRole("button", { name: "停止会话并关闭" }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: 45,
+      }),
+    );
+    expect(screen.queryByRole("complementary", { name: /^画中画：/ })).not.toBeInTheDocument();
+    await act(async () => {
+      rejectRun({
+        code: "DOMAIN_RULE",
+        message: "[apps] 已停止",
+        recoverable: false,
+      });
+    });
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("画中画「返回工作台」：收起小窗并打开原程序，不取消会话", async () => {
+    const user = userEvent.setup();
+    const onOpenApps = vi.fn();
+    let resolveRun!: (r: AppRunResult) => void;
+    const runPromise = new Promise<AppRunResult>((res) => {
+      resolveRun = res;
+    });
+    mockSessionBackend(() => runPromise);
+    renderAppsPage(onOpenApps);
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 46,
+      nodes: [{ type: "text", text: "进行中的一局" }],
+    });
+    expect(await screen.findByText("进行中的一局")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    const pip = await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+    await user.click(within(pip).getByRole("button", { name: "返回工作台" }));
+
+    expect(onOpenApps).toHaveBeenCalledWith("quiz");
+    expect(screen.queryByRole("complementary", { name: /^画中画：/ })).not.toBeInTheDocument();
+    expect(await screen.findByText("返回程序库")).toBeInTheDocument();
+    expect(await screen.findByText("「答题小游戏」会话")).toBeInTheDocument();
+    expect(screen.getByText("进行中的一局")).toBeInTheDocument();
+    expect(screen.getByText("进行中")).toBeInTheDocument();
+    expect(
+      invokeMock.mock.calls.some((c) => c[0] === "apps_session_cancel"),
+    ).toBe(false);
+    await act(async () => {
+      resolveRun({ ...RUN_RESULT, runId: 46, appId: "quiz", resultJson: null });
+    });
+    expect(
+      await screen.findByText("「答题小游戏」运行完成"),
+    ).toBeInTheDocument();
+  });
+
+  it("从程序库打开画中画中的程序：小窗收起由工作台接管，不取消会话", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    mockSessionBackend(() => runPromise);
+    renderAppsPage();
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 48,
+      nodes: [{ type: "text", text: "对局中" }],
+    });
+    expect(await screen.findByText("对局中")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+    expect(await screen.findByText("工资单匹配")).toBeInTheDocument();
+    await openApp(user, "答题小游戏");
+    expect(screen.queryByRole("complementary", { name: /^画中画：/ })).not.toBeInTheDocument();
+    expect(await screen.findByText("「答题小游戏」会话")).toBeInTheDocument();
+    expect(screen.getByText("对局中")).toBeInTheDocument();
+    expect(
+      invokeMock.mock.calls.some((c) => c[0] === "apps_session_cancel"),
+    ).toBe(false);
+  });
+
+  it("归档画中画中的程序：取消会话并关闭小窗", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    mockSessionBackend(() => runPromise);
+    renderAppsPage();
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 49,
+      nodes: [{ type: "text", text: "对局中" }],
+    });
+    expect(await screen.findByText("对局中")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+    expect(await screen.findByText("工资单匹配")).toBeInTheDocument();
+    const titles = await screen.findAllByText("答题小游戏");
+    const card = titles
+      .map((t) => t.closest(".nm-card"))
+      .find((c) =>
+        c
+          ? within(c as HTMLElement).queryByRole("button", {
+              name: "归档程序：答题小游戏",
+            })
+          : null,
+      );
+    if (!card) throw new Error("找不到「答题小游戏」的程序卡");
+    await user.click(
+      within(card as HTMLElement).getByRole("button", {
+        name: "归档程序：答题小游戏",
+      }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: null,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("complementary", { name: /^画中画：/ })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("未收进画中画时卸载程序页仍会取消在途会话", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    mockSessionBackend(() => runPromise);
+    const { rerender } = render(<PipHarness showPage />);
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 52,
+      nodes: [{ type: "text", text: "未收进小窗" }],
+    });
+    expect(await screen.findByText("未收进小窗")).toBeInTheDocument();
+    rerender(<PipHarness showPage={false} />);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: null,
+      }),
+    );
+  });
+
+  it("换一个程序进画中画时停掉上一个会话（单窗）", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    const quiz2: App = {
+      ...SESSION_APP,
+      id: "quiz2",
+      name: "猜数字",
+      icon: "🎲",
+    };
+    invokeMock.mockImplementation(
+      (cmd: string, args?: Record<string, unknown>) => {
+        const a = args ?? {};
+        switch (cmd) {
+          case "apps_list_active":
+            return Promise.resolve([...APPS, SESSION_APP, quiz2]);
+          case "apps_list_archived":
+            return Promise.resolve([]);
+          case "apps_runs_list":
+          case "apps_versions_list":
+            return Promise.resolve([]);
+          case "apps_run":
+            return runPromise;
+          case "apps_session_cancel":
+            return Promise.resolve(1);
+          default:
+            return routeInvoke(cmd, a);
+        }
+      },
+    );
+    renderAppsPage();
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz",
+      runId: 50,
+      nodes: [{ type: "text", text: "旧游戏" }],
+    });
+    expect(await screen.findByText("旧游戏")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    await screen.findByRole("complementary", {
+      name: "画中画：答题小游戏",
+    });
+
+    await openApp(user, "猜数字");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({
+      kind: "ui",
+      appId: "quiz2",
+      runId: 51,
+      nodes: [{ type: "text", text: "新游戏" }],
+    });
+    expect(await screen.findByText("新游戏")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "画中画" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("apps_session_cancel", {
+        appId: "quiz",
+        runId: null,
+      }),
+    );
+    const pip = await screen.findByRole("complementary", {
+      name: "画中画：猜数字",
+    });
+    expect(within(pip).getByText("新游戏")).toBeInTheDocument();
   });
 });

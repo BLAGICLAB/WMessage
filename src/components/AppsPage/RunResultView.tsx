@@ -5,6 +5,7 @@ import {
   FolderOpen,
   Loader2,
   MessageSquare,
+  PictureInPicture2,
   Square,
 } from "lucide-react";
 import {
@@ -18,23 +19,7 @@ import {
 import { relativeTime } from "../../format";
 import { handleCommandError } from "../../lib/errorHandler";
 import { SessionUiView } from "./SessionUiView";
-
-function sessionStatusText(status: string | null): string {
-  switch (status) {
-    case "ok":
-      return "完成";
-    case "failed":
-      return "失败";
-    case "timeout":
-      return "超时";
-    case "stopped":
-      return "已停止";
-    case "error":
-      return "运行失败";
-    default:
-      return status ?? "";
-  }
-}
+import { sessionStatusText } from "./appShared";
 
 /** 工作台中间结果画布：展示本次会话内真实发生的运行结果；历史记录只给记录字段，不回放全文 */
 export function RunResultView({
@@ -45,6 +30,7 @@ export function RunResultView({
   running,
   onSessionAction,
   onStopSession,
+  onPopOut,
 }: {
   app: App;
   result: AppRunResult | undefined;
@@ -57,6 +43,8 @@ export function RunResultView({
     payload: Record<string, unknown>,
   ) => Promise<void>;
   onStopSession: (runId?: number) => void;
+  /** 把进行中的会话收进画中画小窗（离开工作台但会话继续运行） */
+  onPopOut: () => void;
 }) {
   const sessionStarting = app.runtime === "session" && running && !sessionUi;
 
@@ -111,6 +99,15 @@ export function RunResultView({
             <button
               type="button"
               className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
+              title="收进画中画小窗：切到别的页面也会继续运行"
+              onClick={onPopOut}
+            >
+              <PictureInPicture2 size={12} aria-hidden />
+              画中画
+            </button>
+            <button
+              type="button"
+              className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
               onClick={() => onStopSession(sessionUi.runId)}
             >
               <Square size={11} aria-hidden />
@@ -138,14 +135,25 @@ export function RunResultView({
         className="wmsg-activity text-[var(--brand)]"
       />
       <p className="text-sm font-medium text-[var(--t2)]">会话启动中…</p>
-      <button
-        type="button"
-        className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
-        onClick={() => onStopSession()}
-      >
-        <Square size={11} aria-hidden />
-        停止会话
-      </button>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
+          title="收进画中画小窗：切到别的页面也会继续运行"
+          onClick={onPopOut}
+        >
+          <PictureInPicture2 size={12} aria-hidden />
+          画中画
+        </button>
+        <button
+          type="button"
+          className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px]"
+          onClick={() => onStopSession()}
+        >
+          <Square size={11} aria-hidden />
+          停止会话
+        </button>
+      </div>
     </section>
   ) : null;
 

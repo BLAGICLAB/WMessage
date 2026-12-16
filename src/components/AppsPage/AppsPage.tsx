@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, Boxes, Plus, Upload, X } from "lucide-react";
 import {
-  APPS_SESSION_EVENT,
   App,
   AppRun,
-  AppRunResult,
-  SessionEvent,
-  SessionUiState,
   archiveApp,
-  cancelSessionRun,
   clearAppInput,
   deleteApp,
   importAppInputs,
@@ -18,20 +13,40 @@ import {
   pickInputFiles,
   publishApp,
   runApp,
-  sendSessionAction,
   unarchiveApp,
 } from "../../lib/apps";
 import { ExportAppDialog, ImportAppDialog } from "./AppPackageDialogs";
 import { useConfirm } from "../../lib/useConfirm";
 import { EmptyState } from "../EmptyState";
 import { handleCommandError } from "../../lib/errorHandler";
-import { useTauriListen } from "../../lib/useTauriListen";
 import { AppCard } from "./AppCard";
 import { AppWorkspace } from "./AppWorkspace";
 import { CreateAppDialog } from "./CreateAppDialog";
+import { useAppsSession } from "./AppsSessionContext";
 
-export function AppsPage() {
+export function AppsPage({
+  initialAppId,
+}: {
+  /** 进入程序页时要直接打开的程序（画中画「返回工作台」/壳层聚焦） */
+  initialAppId?: string | null;
+} = {}) {
   const confirm = useConfirm();
+  const {
+    sessionUis,
+    starting,
+    results,
+    setRunResult,
+    beginSession,
+    finishSession,
+    failSession,
+    clearCancelRequested,
+    consumeCancelRequested,
+    cancelSession,
+    sendAction,
+    openPip,
+    closePip,
+    isPipped,
+  } = useAppsSession();
   const [apps, setApps] = useState<App[]>([]);
   const [archived, setArchived] = useState<App[]>([]);
   /** 已归档视图：归档是程序页的用户动作，没有恢复入口就是单向门 */
@@ -44,85 +59,25 @@ export function AppsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   /** 工作台当前打开的程序（null = 程序库视图） */
-  const [activeId, setActiveId] = useState<string | null>(null);
-  /** 本次会话内各程序的最近一次运行结果（只覆盖当前窗口生命周期，历史不回放） */
-  const [lastResults, setLastResults] = useState<
-    Record<string, AppRunResult | undefined>
-  >({});
+  const [activeId, setActiveId] = useState<string | null>(initialAppId ?? null);
   /** 运行前清空 input/ 后用户取消选文件：input/ 已空、没运行，必须说清 */
   const [notice, setNotice] = useState<string | null>(null);
-  /** 会话程序的实时界面（每次 ui 全量替换，closed 置终态） */
-  const [sessionUis, setSessionUis] = useState<
-    Record<string, SessionUiState | undefined>
-  >({});
   /** 在途运行的程序 id：离开页面/卸载时据此取消会话 */
   const runningAppRef = useRef<string | null>(null);
-  /** 用户主动停止/离开：运行命令随后的失败是预期结果，不弹错误 */
-  const cancelRequestedRef = useRef(false);
+  /** 工作台当前打开的会话程序：页面卸载时同样收掉其会话 */
+  const activeSessionAppRef = useRef<string | null>(null);
 
-  useTauriListen<SessionEvent>(APPS_SESSION_EVENT, (p) => {
-    if (!p || typeof p !== "object") return;
-    if (p.kind === "ui") {
-      setSessionUis((prev) => {
-        const cur = prev[p.appId];
-        if (cur && (cur.ended || cur.runId > p.runId)) return prev;
-        const seq = cur && cur.runId === p.runId ? cur.seq + 1 : 1;
-        return {
-          ...prev,
-          [p.appId]: {
-            runId: p.runId,
-            seq,
-            nodes: Array.isArray(p.nodes) ? p.nodes : [],
-            ended: false,
-            status: null,
-          },
-        };
-      });
-    } else if (p.kind === "closed") {
-      setSessionUis((prev) => {
-        const cur = prev[p.appId];
-        if (!cur || cur.runId !== p.runId || cur.ended) return prev;
-        return {
-          ...prev,
-          [p.appId]: { ...cur, ended: true, status: p.status ?? null },
-        };
-      });
-    }
-  });
-
-  // 程序页卸载（切走/关闭）：在途会话连同进程组一起收掉
+  // 程序页卸载（切走/关闭）：在途/工作台会话连同进程组一起收掉；已收进画中画的不动
   useEffect(() => {
     return () => {
-      const id = runningAppRef.current;
-      if (id) {
-        cancelRequestedRef.current = true;
-        void cancelSessionRun(id).catch(() => {});
+      const ids = new Set<string>();
+      if (runningAppRef.current) ids.add(runningAppRef.current);
+      if (activeSessionAppRef.current) ids.add(activeSessionAppRef.current);
+      for (const id of ids) {
+        if (!isPipped(id)) cancelSession(id);
       }
     };
-  }, []);
-
-  const requestCancelSession = useCallback((appId: string, runId?: number) => {
-    if (runningAppRef.current === appId) cancelRequestedRef.current = true;
-    cancelSessionRun(appId, runId).catch(() => {
-      // 会话可能已自然结束：取消失败不打断界面收尾
-    });
-  }, []);
-
-  const handleSessionAction = useCallback(
-    async (
-      runId: number,
-      action: string,
-      payload: Record<string, unknown>,
-    ) => {
-      try {
-        await sendSessionAction(runId, action, payload);
-      } catch (e) {
-        handleCommandError(e, "发送会话动作", { silent: true });
-        throw e;
-      }
-    },
-    [],
-  );
+  }, [cancelSession, isPipped]);
 
   // 每张卡一条「上次运行」状态线：limit=1 轻查询；单卡失败退「尚未运行」不阻塞整页
   const loadLastRun = useCallback((appId: string) => {
@@ -156,6 +111,11 @@ export function AppsPage() {
     ? apps.find((a) => a.id === activeId) ?? null
     : null;
 
+  useEffect(() => {
+    activeSessionAppRef.current =
+      selectedApp && selectedApp.runtime === "session" ? selectedApp.id : null;
+  }, [selectedApp]);
+
   const handleArchive = async (a: App) => {
     const ok = await confirm({
       title: "归档程序",
@@ -165,9 +125,14 @@ export function AppsPage() {
     if (!ok) return;
     try {
       await archiveApp(a.id);
-      if (activeId === a.id) {
-        if (a.runtime === "session") requestCancelSession(a.id);
-        setActiveId(null);
+      const pipped = isPipped(a.id);
+      const openHere = activeId === a.id;
+      if (openHere) setActiveId(null);
+      if (pipped) {
+        cancelSession(a.id);
+        closePip();
+      } else if (openHere && a.runtime === "session") {
+        cancelSession(a.id);
       }
       reload();
     } catch (e) {
@@ -223,13 +188,8 @@ export function AppsPage() {
   const handleRun = async (a: App, params: Record<string, unknown> | null) => {
     setRunning(a.id);
     runningAppRef.current = a.id;
-    cancelRequestedRef.current = false;
+    clearCancelRequested(a.id);
     setNotice(null);
-    if (a.runtime === "session") {
-      setSessionUis((prev) =>
-        prev[a.id] ? { ...prev, [a.id]: undefined } : prev,
-      );
-    }
     try {
       // 文件夹模式：每次运行先清空 input/，再让用户选本次输入（多选文件），
       // 复制进去才跑——旧输入不再混进本次运行
@@ -243,37 +203,22 @@ export function AppsPage() {
         }
         await importAppInputs(a.id, picked);
       }
+      if (a.runtime === "session") beginSession(a.id);
       const r = await runApp(a.id, params, undefined);
-      setLastResults((prev) => ({ ...prev, [a.id]: r }));
+      setRunResult(a.id, r);
       // 兜底置终态：closed 事件可能先到或缺失
-      setSessionUis((prev) => {
-        const cur = prev[a.id];
-        if (!cur || cur.runId !== r.runId || cur.ended) return prev;
-        return {
-          ...prev,
-          [a.id]: {
-            ...cur,
-            ended: true,
-            status: cur.status ?? (r.exitCode === 0 ? "ok" : "failed"),
-          },
-        };
-      });
+      if (a.runtime === "session") {
+        finishSession(a.id, r.runId, r.exitCode === 0 ? "ok" : "failed");
+      }
+      clearCancelRequested(a.id);
       reload();
     } catch (e) {
+      const cancelled = consumeCancelRequested(a.id);
       // 终态兜底：事件缺失时界面也不能卡在进行中
-      setSessionUis((prev) => {
-        const cur = prev[a.id];
-        if (!cur || cur.ended) return prev;
-        return {
-          ...prev,
-          [a.id]: {
-            ...cur,
-            ended: true,
-            status: cur.status ?? (cancelRequestedRef.current ? "stopped" : "error"),
-          },
-        };
-      });
-      if (cancelRequestedRef.current) {
+      if (a.runtime === "session") {
+        failSession(a.id, cancelled ? "stopped" : "error");
+      }
+      if (cancelled) {
         // 用户主动停止/离开：命令报「已停止」是预期结果，不弹错误
         reload();
       } else {
@@ -281,9 +226,17 @@ export function AppsPage() {
       }
     } finally {
       if (runningAppRef.current === a.id) runningAppRef.current = null;
-      cancelRequestedRef.current = false;
       setRunning(null);
     }
+  };
+
+  /** 把进行中的会话收进画中画：离开工作台但会话继续运行，所有权交给小窗 */
+  const handlePopOut = (a: App) => {
+    if (runningAppRef.current === a.id) runningAppRef.current = null;
+    setNotice(null);
+    setActiveId(null);
+    openPip({ appId: a.id, name: a.name, icon: a.icon });
+    reload();
   };
 
   const noticeBanner = notice && (
@@ -301,24 +254,31 @@ export function AppsPage() {
   );
 
   if (selectedApp && !showArchived) {
+    const selectedSession = sessionUis[selectedApp.id];
+    const selectedRunning =
+      running === selectedApp.id ||
+      !!starting[selectedApp.id] ||
+      (selectedSession !== undefined && !selectedSession.ended);
     return (
       <div className="flex flex-col gap-4">
         <AppWorkspace
           app={selectedApp}
           lastRun={lastRuns[selectedApp.id]}
-          result={lastResults[selectedApp.id]}
-          sessionUi={sessionUis[selectedApp.id]}
-          running={running === selectedApp.id}
+          result={results[selectedApp.id]}
+          sessionUi={selectedSession}
+          running={selectedRunning}
           notice={notice}
           onNotice={setNotice}
           onRun={(params) => void handleRun(selectedApp, params)}
-          onSessionAction={handleSessionAction}
-          onStopSession={(runId) =>
-            requestCancelSession(selectedApp.id, runId)
-          }
+          onSessionAction={sendAction}
+          onStopSession={(runId) => cancelSession(selectedApp.id, runId)}
+          onPopOut={() => handlePopOut(selectedApp)}
           onBack={() => {
-            if (selectedApp.runtime === "session") {
-              requestCancelSession(selectedApp.id);
+            if (
+              selectedApp.runtime === "session" &&
+              !isPipped(selectedApp.id)
+            ) {
+              cancelSession(selectedApp.id);
             }
             setNotice(null);
             setActiveId(null);
@@ -426,6 +386,7 @@ export function AppsPage() {
               app={a}
               lastRun={lastRuns[a.id]}
               onOpen={() => {
+                if (isPipped(a.id)) closePip();
                 setNotice(null);
                 setActiveId(a.id);
               }}
