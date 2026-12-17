@@ -17,8 +17,8 @@ export function HistoryRail({
   onChanged,
 }: {
   appId: string;
-  /** 运行结束后刷新运行记录（值为最新 runId 或 0） */
-  refreshKey: number;
+  /** 运行结束后刷新运行记录（最新 runId + 运行收尾计数） */
+  refreshKey: string | number;
   onChanged: () => void;
 }) {
   const [tab, setTab] = useState<"runs" | "versions">("runs");
@@ -70,7 +70,7 @@ function RunsList({
   refreshKey,
 }: {
   appId: string;
-  refreshKey: number;
+  refreshKey: string | number;
 }) {
   const [runs, setRuns] = useState<AppRun[] | null>(null);
   // 失败 ≠ 空库：catch 落错误态而不是 []，否则读失败被显示成「还没有运行记录」

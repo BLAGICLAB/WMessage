@@ -3,7 +3,7 @@ import { useState } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppsPage } from "./AppsPage";
-import { AppsSessionProvider } from "./AppsSessionContext";
+import { AppsSessionProvider, useAppsSession } from "./AppsSessionContext";
 import { AppPipWindow } from "./AppPipWindow";
 import type { App, AppRun, AppRunResult } from "../../lib/apps";
 
@@ -292,6 +292,27 @@ function PipHarness({ showPage }: { showPage: boolean }) {
   return (
     <AppsSessionProvider>
       {showPage ? <AppsPage /> : null}
+      <AppPipWindow onOpenApp={vi.fn()} />
+    </AppsSessionProvider>
+  );
+}
+
+/** 外部入口（非程序页按钮）先开会话画中画：用来直接钉住卸载清理的 isPipped 守卫 */
+function ExternalPipOpener() {
+  const { openPip } = useAppsSession();
+  const target = { appId: "quiz", name: "答题小游戏", icon: "🎯" };
+  return (
+    <button type="button" onClick={() => openPip(target)}>
+      外部收进画中画
+    </button>
+  );
+}
+
+function ExternalPipHarness({ showPage }: { showPage: boolean }) {
+  return (
+    <AppsSessionProvider>
+      {showPage ? <AppsPage /> : null}
+      <ExternalPipOpener />
       <AppPipWindow onOpenApp={vi.fn()} />
     </AppsSessionProvider>
   );
@@ -901,6 +922,26 @@ describe("AppsPage", () => {
     expect(await screen.findByText("新记录摘要")).toBeInTheDocument();
   });
 
+  it("运行失败（apps_run 报错）后右栏运行记录也自动刷新出新记录", async () => {
+    const user = userEvent.setup();
+    let runs: AppRun[] = [];
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "apps_run") {
+        runs = [{ ...RUN_TIMEOUT, id: 11, appId: "daily-report", summary: "失败后刷新的新记录" }];
+        return Promise.reject({ code: "DOMAIN_RULE", message: "执行超时（1s）已强制终止", recoverable: false });
+      }
+      if (cmd === "apps_runs_list") {
+        return Promise.resolve(args?.appId === "daily-report" ? runs : []);
+      }
+      return routeInvoke(cmd, args ?? {});
+    });
+    renderAppsPage();
+    await openApp(user, "日报汇总");
+    expect(await screen.findByText("还没有运行记录")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("失败后刷新的新记录")).toBeInTheDocument();
+  });
+
   it("会话程序：ui 事件渲染界面，action 回传 payload，closed 后 UI 置终态", async () => {
     const user = userEvent.setup();
     let resolveRun!: (r: AppRunResult) => void;
@@ -1335,6 +1376,24 @@ describe("AppsPage", () => {
     await waitFor(() =>
       expect(screen.queryByRole("complementary", { name: /^画中画：/ })).not.toBeInTheDocument(),
     );
+  });
+
+  it("卸载清理尊重画中画归属：已入小窗的会话即使引用未清也不被误杀", async () => {
+    const user = userEvent.setup();
+    const runPromise = new Promise<AppRunResult>(() => {});
+    mockSessionBackend(() => runPromise);
+    const { rerender } = render(<ExternalPipHarness showPage />);
+    await openApp(user, "答题小游戏");
+    await user.click(screen.getByRole("button", { name: "运行" }));
+    expect(await screen.findByText("会话启动中…")).toBeInTheDocument();
+    emitSession({ kind: "ui", appId: "quiz", runId: 61, nodes: [{ type: "text", text: "守卫用例" }] });
+    expect(await screen.findByText("守卫用例")).toBeInTheDocument();
+    // 外部入口先开画中画：此时工作台仍在、页面 refs 仍指向 quiz
+    await user.click(screen.getByRole("button", { name: "外部收进画中画" }));
+    await screen.findByRole("complementary", { name: "画中画：答题小游戏" });
+    // 程序页卸载：卸载清理必须认「已入画中画」，不能误杀该会话
+    rerender(<ExternalPipHarness showPage={false} />);
+    expect(invokeMock.mock.calls.some((c) => c[0] === "apps_session_cancel")).toBe(false);
   });
 
   it("未收进画中画时卸载程序页仍会取消在途会话", async () => {

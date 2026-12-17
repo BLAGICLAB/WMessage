@@ -58,6 +58,8 @@ export function AppsPage({
   const [exportTarget, setExportTarget] = useState<App | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
+  /** 每次运行收尾（成功/失败/停止）都推进：右栏运行记录不只认 result?.runId */
+  const [runEpoch, setRunEpoch] = useState(0);
   /** 工作台当前打开的程序（null = 程序库视图） */
   const [activeId, setActiveId] = useState<string | null>(initialAppId ?? null);
   /** 运行前清空 input/ 后用户取消选文件：input/ 已空、没运行，必须说清 */
@@ -211,6 +213,7 @@ export function AppsPage({
         finishSession(a.id, r.runId, r.exitCode === 0 ? "ok" : "failed");
       }
       clearCancelRequested(a.id);
+      setRunEpoch((v) => v + 1);
       reload();
     } catch (e) {
       const cancelled = consumeCancelRequested(a.id);
@@ -218,10 +221,11 @@ export function AppsPage({
       if (a.runtime === "session") {
         failSession(a.id, cancelled ? "stopped" : "error");
       }
-      if (cancelled) {
+      // 失败（超时等）/主动停止同样刷新右栏运行记录与「上次运行」
+      setRunEpoch((v) => v + 1);
+      reload();
+      if (!cancelled) {
         // 用户主动停止/离开：命令报「已停止」是预期结果，不弹错误
-        reload();
-      } else {
         handleCommandError(e, `运行 ${a.name}`);
       }
     } finally {
@@ -288,6 +292,7 @@ export function AppsPage({
           onExport={() => setExportTarget(selectedApp)}
           onArchive={() => void handleArchive(selectedApp)}
           onReload={reload}
+          runEpoch={runEpoch}
         />
         {exportTarget && (
           <ExportAppDialog

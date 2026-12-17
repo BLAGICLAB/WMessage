@@ -39,6 +39,7 @@ export function AppWorkspace({
   onExport,
   onArchive,
   onReload,
+  runEpoch,
 }: {
   app: App;
   lastRun: AppRun | null | undefined;
@@ -60,6 +61,8 @@ export function AppWorkspace({
   onExport: () => void;
   onArchive: () => void;
   onReload: () => void;
+  /** 运行收尾计数：失败/停止路径没有新 runId，也靠它刷新右栏 */
+  runEpoch: number;
 }) {
   const inputKind = parseInputSchema(app.inputSchema)?.kind ?? "folder";
   return (
@@ -180,7 +183,7 @@ export function AppWorkspace({
         <div className="lg:col-span-2 xl:col-span-1">
           <HistoryRail
             appId={app.id}
-            refreshKey={result?.runId ?? 0}
+            refreshKey={`${result?.runId ?? 0}:${runEpoch}`}
             onChanged={onReload}
           />
         </div>
