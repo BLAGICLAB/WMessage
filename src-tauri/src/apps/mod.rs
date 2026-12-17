@@ -95,19 +95,27 @@ fn script_rel_path(script_rel: &str) -> Result<std::path::PathBuf, String> {
     Ok(p.to_path_buf())
 }
 
-/// 跑一个 app。脚本路径相对 app 目录（M1 恒为 `app.py`）
-/// 产物目录 = `{app_dir}/output/<run_id>/`，由本函数创建并经 argv[2] 传给脚本
-/// 入参 params 是表单模式 JSON 串（写进脚本进程 cwd 的 `params.json`）；文件夹模式传 None
-/// 入参 timeout_secs 是本次运行的时长上限（秒）：调用方显式值 > 程序声明值 > 内置默认；
-/// 最终值由 `py::runtime::resolve_timeout_with_cap` 按 `APPS_MAX_TIMEOUT_SECS` 钳到声明天花板
-pub fn run(
+/// 运行启动前导产物：batch `run` 与 `run_session` 共用，执行器各自继续。
+struct PreparedRun {
+    run_id: i64,
+    dir: std::path::PathBuf,
+    output_dir: std::path::PathBuf,
+    script_text: String,
+    started: Instant,
+    now_ms: i64,
+}
+
+/// `run` / `run_session` 的公共前导：脚本路径闸与存在性检查 → 目录契约兜底 →
+/// 陈旧行清扫 → 持写锁记 running 行（kind 区分 batch/session）→ 审计
+/// `apps.run_started` → 建产物目录与读脚本（失败即回写 failed 行）。
+/// 错误文案与审计键与拆前逐字一致。
+fn prepare_run(
     app: &App,
     script_rel: &str,
-    params: Option<&str>,
+    kind: &str,
     timeout_secs: Option<u64>,
     app_handle: &AppHandle,
-    stop: Option<&StopToken>,
-) -> Result<AppRunResult, String> {
+) -> Result<PreparedRun, String> {
     let now_ms = db::now_ms();
     let dir = app_dir(app_handle, &app.id);
     let script_abs = dir.join(script_rel_path(script_rel)?);
@@ -132,7 +140,7 @@ pub fn run(
             now_ms,
             "running",
             process_generation(),
-            "batch",
+            kind,
         )
         .map_err(|e| e.to_string())?
     };
@@ -142,7 +150,7 @@ pub fn run(
         "apps.run_started",
         "app" => app.id.clone(),
         "run_id" => run_id,
-        "kind" => "batch",
+        "kind" => kind,
         "timeout_secs" => timeout_secs.map(|s| s.to_string()).unwrap_or_default(),
     );
     let started = Instant::now();
@@ -173,6 +181,37 @@ pub fn run(
             return Err(format!("读脚本失败：{e}"));
         }
     };
+    Ok(PreparedRun {
+        run_id,
+        dir,
+        output_dir,
+        script_text,
+        started,
+        now_ms,
+    })
+}
+
+/// 跑一个 app。脚本路径相对 app 目录（M1 恒为 `app.py`）
+/// 产物目录 = `{app_dir}/output/<run_id>/`，由本函数创建并经 argv[2] 传给脚本
+/// 入参 params 是表单模式 JSON 串（写进脚本进程 cwd 的 `params.json`）；文件夹模式传 None
+/// 入参 timeout_secs 是本次运行的时长上限（秒）：调用方显式值 > 程序声明值 > 内置默认；
+/// 最终值由 `py::runtime::resolve_timeout_with_cap` 按 `APPS_MAX_TIMEOUT_SECS` 钳到声明天花板
+pub fn run(
+    app: &App,
+    script_rel: &str,
+    params: Option<&str>,
+    timeout_secs: Option<u64>,
+    app_handle: &AppHandle,
+    stop: Option<&StopToken>,
+) -> Result<AppRunResult, String> {
+    let PreparedRun {
+        now_ms,
+        dir,
+        run_id,
+        started,
+        output_dir,
+        script_text,
+    } = prepare_run(app, script_rel, "batch", timeout_secs, app_handle)?;
     let params_owned = params.map(|s| s.to_string());
     let params_for_py = params_owned.as_deref();
     // 契约：argv[1] = app 目录绝对路径，argv[2] = 本次运行产物目录。
@@ -550,65 +589,14 @@ pub fn run_session(
     app_handle: &AppHandle,
     stop: Option<&StopToken>,
 ) -> Result<AppRunResult, String> {
-    let now_ms = db::now_ms();
-    let dir = app_dir(app_handle, &app.id);
-    let script_abs = dir.join(script_rel_path(script_rel)?);
-    if !script_abs.exists() {
-        return Err(format!(
-            "脚本文件不存在：{}（app_dir={}）",
-            script_abs.display(),
-            dir.display()
-        ));
-    }
-    ensure_contract_dirs(&dir).map_err(|e| format!("建程序目录失败：{e}"))?;
-    sweep_stale_runs(app_handle);
-    let run_id = {
-        let _g = db::lock_db_write();
-        let conn = db::open_db(app_handle).map_err(|e| e.to_string())?;
-        db::record_app_run(
-            &conn,
-            &app.id,
-            now_ms,
-            "running",
-            process_generation(),
-            "session",
-        )
-        .map_err(|e| e.to_string())?
-    };
-    crate::audit_event!(
-        app_handle,
-        crate::audit::AuditLevel::Info,
-        "apps.run_started",
-        "app" => app.id.clone(),
-        "run_id" => run_id,
-        "kind" => "session",
-        "timeout_secs" => timeout_secs.map(|s| s.to_string()).unwrap_or_default(),
-    );
-    let started = Instant::now();
-    let output_dir = dir.join("output").join(run_id.to_string());
-    if let Err(e) = std::fs::create_dir_all(&output_dir) {
-        mark_run_failed(
-            app_handle,
-            run_id,
-            started.elapsed().as_millis() as i64,
-            "failed",
-            &format!("建产物目录失败：{e}"),
-        );
-        return Err(format!("建产物目录失败：{e}"));
-    }
-    let script_text = match std::fs::read_to_string(&script_abs) {
-        Ok(t) => t,
-        Err(e) => {
-            mark_run_failed(
-                app_handle,
-                run_id,
-                started.elapsed().as_millis() as i64,
-                "failed",
-                &format!("读脚本失败：{e}"),
-            );
-            return Err(format!("读脚本失败：{e}"));
-        }
-    };
+    let PreparedRun {
+        now_ms,
+        dir,
+        run_id,
+        started,
+        output_dir,
+        script_text,
+    } = prepare_run(app, script_rel, "session", timeout_secs, app_handle)?;
     let ActiveSessionRegistration {
         mut lifecycle,
         _cancel_guard,
