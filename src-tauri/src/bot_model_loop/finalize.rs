@@ -271,25 +271,7 @@ pub(crate) async fn finalize_selfcheck(
             // 返回（与 in-loop 附解释语义一致），只留审计。
             *final_selfcheck_snapshot = Some(final_text.clone());
             let prompt = crate::prompts::FINAL_SELFCHECK_PROMPT.replace("{snippet}", &snippet);
-            let side_msgs = [crate::bot_chat::ChatMsg {
-                role: "user".to_string(),
-                content: prompt,
-            }];
-            let sidecall = crate::bot_chat::summarize_http(
-                &sc_http.client,
-                &sc_http.base_url,
-                &sc_http.api_key,
-                &sc_http.model,
-                "",
-                &side_msgs,
-                sc_http.provider,
-                // 判定 prompt 要求「仅回答 Y/N」——32 token 足够首字
-                // 符判定，截断不影响宽松前缀解析
-                32,
-                None,
-                None,
-            )
-            .await;
+            let sidecall = super::request::sidecall_yn(sc_http, prompt).await;
             match sidecall {
                 Ok(v) => {
                     if crate::prompts::parse_selfcheck_reply_lenient(v.trim()) == Some(false) {

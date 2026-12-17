@@ -712,7 +712,7 @@ mod stop_guard_tests {
     use super::*;
 
     /// `/stop` 必须覆盖主循环里两处长 await：
-    /// - 终稿自检的侧调（`summarize_http`，单次最多 60s）；
+    /// - 终稿自检的侧调（`sidecall_yn` → `summarize_http`，单次最多 60s）；
     /// - 重规划（`replan`，单次最多 60s）。
     ///
     /// 两处都不看停止信号时，用户点了停止后 UI 仍停在「收尾中」最长两分钟，
@@ -723,15 +723,23 @@ mod stop_guard_tests {
     /// 检查，且检查与调用之间没有别的 await」。
     #[test]
     fn stop_guards_the_two_long_awaits() {
-        for (what, needle) in [
-            ("终稿自检侧调", "crate::bot_chat::summarize_http("),
-            ("重规划", "replan(snapshot, reason).await"),
+        for (what, file_needle, call_needle) in [
+            (
+                "终稿自检侧调",
+                "FINAL_SELFCHECK_PROMPT.replace(\"{snippet}\", &snippet)",
+                "sidecall_yn(",
+            ),
+            (
+                "重规划",
+                "replan(snapshot, reason).await",
+                "replan(snapshot, reason).await",
+            ),
         ] {
             // 按调用点定位所在文件再扫——stop 检查与调用点的邻接关系只在
             // 同一个文件里成立，跨文件拼接会让邻接断言失去意义。
-            let src = prod_file_with(needle);
+            let src = prod_file_with(file_needle);
             let idx = src
-                .find(needle)
+                .find(call_needle)
                 .unwrap_or_else(|| panic!("应能找到{what}的调用点"));
             // 在整段前缀里找最后一次 stop 检查（rfind 返回的一定是字符边界，
             // 按字节切窗口会切在多字节字符中间）

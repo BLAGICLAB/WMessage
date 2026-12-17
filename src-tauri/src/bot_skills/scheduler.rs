@@ -179,6 +179,56 @@ where
     failed_steps == 0
 }
 
+/// 步骤失败收尾：回滚段 → 失败原因 → 已完成摘要 → 落库 outcome。
+/// 返回 (final_reason, DslOutcome)：调用方按各自分支补独有的审计/教训沉淀后返回。
+#[allow(clippy::too_many_arguments)]
+async fn fail_step<R: tauri::Runtime, X, XP, P>(
+    app: &tauri::AppHandle<R>,
+    name: &str,
+    rollback: &[super::parse::SkillStep],
+    ctx: &[CompletedStep],
+    step: &super::parse::SkillStep,
+    text: &str,
+    session_id: Option<&str>,
+    execute_tool: &X,
+    persist_outcome: &P,
+) -> (String, DslOutcome)
+where
+    X: Fn(String, String) -> XP,
+    XP: std::future::Future<Output = crate::bot::registry::ToolResult>,
+    P: Fn(&str, &str, Option<&str>, Option<&str>, Option<bool>),
+{
+    let rb_attempted = run_rollback_segment_core(
+        app,
+        name,
+        rollback,
+        ctx,
+        step.index,
+        text,
+        session_id,
+        execute_tool,
+    )
+    .await;
+    let final_reason = format!(
+        "技能「{name}」Step {} ({}) 失败：{text}",
+        step.index, step.title
+    );
+    let summary = format_completed_summary(ctx);
+    persist_outcome(
+        name,
+        "failed_recoverable",
+        Some(&final_reason),
+        Some(&summary),
+        Some(rb_attempted),
+    );
+    let outcome = DslOutcome::FailedButRecoverable {
+        reason: final_reason.clone(),
+        completed_summary: summary,
+        rollback_attempted: rb_attempted,
+    };
+    (final_reason, outcome)
+}
+
 /// 强制终止活动 Skill（/stop 联动；用户取消时调用）。
 /// 按会话过滤：会话 B 的 /stop 不误杀会话 A 的活动技能；
 /// session_id=None 终止所有会话（lib.rs 应用退出清理路径用）。
@@ -502,29 +552,18 @@ where
                 step.tool_name,
                 meta.allowed_tools.join(", ")
             );
-            let rb_attempted = run_rollback_segment_core(
+            let (_, outcome) = fail_step(
                 app,
                 name,
                 rollback_slice,
                 &ctx,
-                step.index,
+                step,
                 &text,
                 session_id,
                 &execute_tool,
+                &persist_outcome,
             )
             .await;
-            let final_reason = format!(
-                "技能「{name}」Step {} ({}) 失败：{}",
-                step.index, step.title, text
-            );
-            let summary = format_completed_summary(&ctx);
-            persist_outcome(
-                name,
-                "failed_recoverable",
-                Some(&final_reason),
-                Some(&summary),
-                Some(rb_attempted),
-            );
             crate::bot::audit_log_hook(
                 app,
                 &format!(
@@ -533,39 +572,24 @@ where
                     crate::bot::truncate_for_log(&step.tool_name, 60)
                 ),
             );
-            return Ok(DslOutcome::FailedButRecoverable {
-                reason: final_reason,
-                completed_summary: summary,
-                rollback_attempted: rb_attempted,
-            });
+            return Ok(outcome);
         }
         let tool_outcome = execute_tool(step.tool_name.clone(), resolved_args).await;
         let text = tool_outcome.text;
         let failed = !tool_outcome.status.is_success();
         if failed {
-            let rb_attempted = run_rollback_segment_core(
+            let (final_reason, outcome) = fail_step(
                 app,
                 name,
                 rollback_slice,
                 &ctx,
-                step.index,
+                step,
                 &text,
                 session_id,
                 &execute_tool,
+                &persist_outcome,
             )
             .await;
-            let final_reason = format!(
-                "技能「{name}」Step {} ({}) 失败：{}",
-                step.index, step.title, text
-            );
-            let summary = format_completed_summary(&ctx);
-            persist_outcome(
-                name,
-                "failed_recoverable",
-                Some(&final_reason),
-                Some(&summary),
-                Some(rb_attempted),
-            );
             // 失败教训直沉淀（有已执行动作才记，防空转噪音）
             if !ctx.is_empty() {
                 super::runtime::sink_skill_failure_lesson(
@@ -577,11 +601,7 @@ where
                         .collect::<Vec<_>>(),
                 );
             }
-            return Ok(DslOutcome::FailedButRecoverable {
-                reason: final_reason,
-                completed_summary: summary,
-                rollback_attempted: rb_attempted,
-            });
+            return Ok(outcome);
         }
         // 把这一步压进 ctx（变量替换的依赖源）：parsed 用于嵌套路径 `${step1.task.id}`
         // 纯文本 / Markdown 摘要 parse 失败为 None，substitute_vars 嵌套路径 fallback 保留 `${...}`

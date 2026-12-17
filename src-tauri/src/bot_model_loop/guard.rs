@@ -85,24 +85,7 @@ pub(crate) async fn side_selfcheck_verdict(
         .replace("{intent}", intent)
         .replace("{tool_name}", tool_name)
         .replace("{snippet}", snippet);
-    let side_msgs = [crate::bot_chat::ChatMsg {
-        role: "user".to_string(),
-        content: prompt,
-    }];
-    let sidecall = crate::bot_chat::summarize_http(
-        &sc_http.client,
-        &sc_http.base_url,
-        &sc_http.api_key,
-        &sc_http.model,
-        "",
-        &side_msgs,
-        sc_http.provider,
-        // 判定 prompt 要求「仅回答 Y/N」——32 token 足够首字符判定
-        32,
-        None,
-        None,
-    )
-    .await;
+    let sidecall = super::request::sidecall_yn(sc_http, prompt).await;
     match sidecall {
         Ok(v) => {
             // 宽松前缀判定：侧调模型爱在判定后加解释（「Y，已核对」），整段

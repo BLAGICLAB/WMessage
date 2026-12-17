@@ -35,6 +35,86 @@ pub fn run_migration(app: &AppHandle) -> Result<MigrationReport, CommandError> {
     run_migration_inner(app)
 }
 
+/// 源文件不存在时的对账结果（RepairMove 就地修复绑定 / Unbind 解绑）
+enum ReconcileOutcome {
+    Repaired,
+    Unbound,
+}
+
+/// 源文件不存在的对账上下文：集中持有本任务处理循环里要改写的跨分支状态，
+/// 避免把多个可变引用平铺成函数参数。
+struct ReconcileCtx<'a> {
+    app: &'a AppHandle,
+    jconn: &'a rusqlite::Connection,
+    task_id: &'a str,
+    /// 当前绑定项：RepairMove 改写 path 后放回 new_files；Unbind 直接丢弃解绑
+    file: db::TaskFile,
+    new_files: &'a mut Vec<db::TaskFile>,
+    journals_commit_after_batch: &'a mut Vec<i64>,
+    report: &'a mut MigrationReport,
+    task_changed: &'a mut bool,
+    /// delete 分支的解除绑定文案不带源路径后缀（保持既有文案）
+    unbind_with_src: bool,
+}
+
+impl ReconcileCtx<'_> {
+    fn reconcile_missing_src(
+        self,
+        name: &str,
+        src: &std::path::Path,
+        src_str: &str,
+    ) -> Result<ReconcileOutcome, String> {
+        // 源不存在时先对账 journal——「上一轮 move 成功但落库失败」
+        // 时 journal 仍 pending 且 dst 存在，此时应就地修复绑定到 dst，而非解绑
+        // （旧逻辑直接解绑 → 附件链接丢失一整个会话周期，要等重启 replay 才恢复）。
+        let pending = journal_find_pending(self.jconn, self.task_id, src)?;
+        let dst_exists = pending
+            .as_ref()
+            .and_then(|e| e.dst.as_ref())
+            .map(|d| PathBuf::from(d).exists())
+            .unwrap_or(false);
+        match decide_src_missing(pending, dst_exists) {
+            SrcMissingAction::RepairMove { dst, journal_id } => {
+                let mut file = self.file;
+                file.path = dst.clone();
+                let new_files = self.new_files;
+                let journals_commit = self.journals_commit_after_batch;
+                let report = self.report;
+                let task_changed = self.task_changed;
+                let app = self.app;
+                new_files.push(file);
+                *task_changed = true;
+                journals_commit.push(journal_id);
+                report.moved += 1;
+                let line = format!(
+                    "修复绑定「{name}」→ {dst}（上轮 move 落库失败，journal={journal_id} 对账恢复）"
+                );
+                report.log.push(line.clone());
+                log_line(app, &line);
+                Ok(ReconcileOutcome::Repaired)
+            }
+            SrcMissingAction::Unbind { commit_journal } => {
+                // 确认解绑：无 pending（用户外部删除/文件本就不存在），
+                // 或 pending 为 delete（解绑本就是其终态）/ move 但 dst 也丢失。
+                // 不回收 file：仅从绑定列表移除该文件，其余绑定不动。
+                *self.task_changed = true;
+                if let Some(id) = commit_journal {
+                    self.journals_commit_after_batch.push(id);
+                }
+                self.report.skipped += 1;
+                let line = if self.unbind_with_src {
+                    format!("解除绑定「{name}」：源文件已不存在（{src_str}）")
+                } else {
+                    format!("解除绑定「{name}」：源文件已不存在")
+                };
+                self.report.log.push(line.clone());
+                log_line(self.app, &line);
+                Ok(ReconcileOutcome::Unbound)
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_migration_inner(app: &AppHandle) -> Result<MigrationReport, CommandError> {
     // db_load/db_upsert 改 async 了；run_migration_inner 在 spawn_polling 的 std::thread
@@ -172,43 +252,19 @@ fn run_migration_inner(app: &AppHandle) -> Result<MigrationReport, CommandError>
                         continue;
                     }
                     if !src.exists() {
-                        // 源不存在时先对账 journal——「上一轮 move 成功但落库失败」
-                        // 时 journal 仍 pending 且 dst 存在，此时应就地修复绑定到 dst，而非解绑
-                        // （旧逻辑直接解绑 → 附件链接丢失一整个会话周期，要等重启 replay 才恢复）。
-                        let pending = journal_find_pending(&jconn, &t.id, &src)?;
-                        let dst_exists = pending
-                            .as_ref()
-                            .and_then(|e| e.dst.as_ref())
-                            .map(|d| PathBuf::from(d).exists())
-                            .unwrap_or(false);
-                        match decide_src_missing(pending, dst_exists) {
-                            SrcMissingAction::RepairMove { dst, journal_id } => {
-                                f.path = dst.clone();
-                                new_files.push(f);
-                                task_changed = true;
-                                journals_commit_after_batch.push(journal_id);
-                                report.moved += 1;
-                                let line = format!(
-                                    "修复绑定「{name}」→ {dst}（上轮 move 落库失败，journal={journal_id} 对账恢复）"
-                                );
-                                report.log.push(line.clone());
-                                log_line(app, &line);
-                            }
-                            SrcMissingAction::Unbind { commit_journal } => {
-                                // 确认解绑：无 pending（用户外部删除/文件本就不存在），
-                                // 或 pending 为 delete（解绑本就是其终态）/ move 但 dst 也丢失。
-                                // 不回收 f = 仅从绑定列表移除该文件，其余绑定不动
-                                task_changed = true;
-                                if let Some(id) = commit_journal {
-                                    journals_commit_after_batch.push(id);
-                                }
-                                report.skipped += 1;
-                                let line =
-                                    format!("解除绑定「{name}」：源文件已不存在（{src_str}）");
-                                report.log.push(line.clone());
-                                log_line(app, &line);
-                            }
+                        ReconcileCtx {
+                            app,
+                            jconn: &jconn,
+                            task_id: &t.id,
+                            file: f,
+                            new_files: &mut new_files,
+                            journals_commit_after_batch: &mut journals_commit_after_batch,
+                            report: &mut report,
+                            task_changed: &mut task_changed,
+                            unbind_with_src: true,
                         }
+                        .reconcile_missing_src(&name, &src, &src_str)
+                        .map_err(CommandError::Internal)?;
                         continue;
                     }
                     // 自搬防线：绑定已落在归档目录内 = 上轮已归档完成，而规则按文件名
@@ -287,36 +343,19 @@ fn run_migration_inner(app: &AppHandle) -> Result<MigrationReport, CommandError>
                     if !src.exists() {
                         // 同 move 分支——先对账 journal。pending delete 的终态本就是
                         // 解绑，落盘后提交 journal 关闭环路；pending move 且 dst 在 → 就地修复。
-                        let pending = journal_find_pending(&jconn, &t.id, &src)?;
-                        let dst_exists = pending
-                            .as_ref()
-                            .and_then(|e| e.dst.as_ref())
-                            .map(|d| PathBuf::from(d).exists())
-                            .unwrap_or(false);
-                        match decide_src_missing(pending, dst_exists) {
-                            SrcMissingAction::RepairMove { dst, journal_id } => {
-                                f.path = dst.clone();
-                                new_files.push(f);
-                                task_changed = true;
-                                journals_commit_after_batch.push(journal_id);
-                                report.moved += 1;
-                                let line = format!(
-                                    "修复绑定「{name}」→ {dst}（上轮 move 落库失败，journal={journal_id} 对账恢复）"
-                                );
-                                report.log.push(line.clone());
-                                log_line(app, &line);
-                            }
-                            SrcMissingAction::Unbind { commit_journal } => {
-                                task_changed = true;
-                                if let Some(id) = commit_journal {
-                                    journals_commit_after_batch.push(id);
-                                }
-                                report.skipped += 1;
-                                let line = format!("解除绑定「{name}」：源文件已不存在");
-                                report.log.push(line.clone());
-                                log_line(app, &line);
-                            }
+                        ReconcileCtx {
+                            app,
+                            jconn: &jconn,
+                            task_id: &t.id,
+                            file: f,
+                            new_files: &mut new_files,
+                            journals_commit_after_batch: &mut journals_commit_after_batch,
+                            report: &mut report,
+                            task_changed: &mut task_changed,
+                            unbind_with_src: false,
                         }
+                        .reconcile_missing_src(&name, &src, &src_str)
+                        .map_err(CommandError::Internal)?;
                         continue;
                     }
                     // write journal pending → delete → 末尾批量落盘 → 批后统一 committed

@@ -771,4 +771,26 @@ pub(crate) async fn request_round(
     Ok(RequestOutcome::Response(resp))
 }
 
+/// Y/N 判定类侧调请求：只带一条 user prompt，32 token 输出上限足够首字符判定。
+/// 终稿自检与工具自检共用同一调用参数。
+pub(crate) async fn sidecall_yn(http: &LlmHttp, prompt: String) -> Result<String, CommandError> {
+    let side_msgs = [crate::bot_chat::ChatMsg {
+        role: "user".to_string(),
+        content: prompt,
+    }];
+    crate::bot_chat::summarize_http(
+        &http.client,
+        &http.base_url,
+        &http.api_key,
+        &http.model,
+        "",
+        &side_msgs,
+        http.provider,
+        32,
+        None,
+        None,
+    )
+    .await
+}
+
 // 测试：feed_think / parse_sse_chunk / TOOLS schema
