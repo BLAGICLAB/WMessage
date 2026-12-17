@@ -33,7 +33,6 @@
   9. 【可核对】`grep -n "WRAP_UP_TOOLS" -A 6 src-tauri/src/bot/constants.rs` 命中收尾窗白名单，内容恰为 `write_artifact_file` / `write_file` / `edit_file` / `read_own_card` 四项；`grep -n "FUSE_SOFT_WARN_PCT\|FUSE_WRAP_UP_PCT\|WRAP_UP_ROUNDS" src-tauri/src/bot/constants.rs` 命中 90 / 95 / 3 三个数——两轴各在 90% 软告警、工具轴 95% 进窗、窗内再跑 3 轮。
   10. 【可核对】`grep -n "find_live_subagent_by_request" src-tauri/src/db/subagents.rs` 命中幂等键查询；`grep -n "已派发子 agent\|未重复派发" src-tauri/src/bot/subagent_tools.rs` 命中回执两种文案——幂等键命中时走的是第二句。
   11. 【可核对】`grep -n "SUBAGENT_CHECK_WAIT_MS_CAP" src-tauri/src/bot/constants.rs` 命中 `600_000`（等待上限 10 分钟）；`grep -n "finish_notify" src-tauri/src/bot_orchestrator.rs` 命中进程内 `Notify`——唤醒靠终态事件，不是固定心跳；`grep -rn "bot-check-heartbeat" src-tauri/src src/` 命中（等待期另有 60s 活性心跳，只刷前端活跃戳防看门狗误判，不参与唤醒）。
-    14. 【可核对】**声明时长真按 1800 秒天花板生效**（原「600 秒二次钳制」疑点已消解，2026-11-24 更正）：`py/runtime.rs` 已从 `resolve_timeout` 改为 `resolve_timeout_with_cap(timeout_secs, cap)`——执行层带**上限参数**下行，apps 路径传 `APPS_MAX_TIMEOUT_SECS = 1800`（`bot/constants.rs:126`），600 秒的 `PY_MAX_TIMEOUT_SECS` 只作用于 `run_python` 工具路径。验收时用一个声明 900 / 1800 秒的程序实测真实运行时长：**不到声明值就被砍**才算与 SPEC 不符（SPEC 4-102 写「一律钳到全局天花板 30 分钟」），否则通过。勘误提示：判据里写的 `grep "fn resolve_timeout"` 已不命中（函数改名），按 `grep -n "fn resolve_timeout_with_cap" src-tauri/src/py/runtime.rs` 查。
 - **证据**：截图（子 agent 列表同一目标只有一行 + 六态徽标 + `read_own_card` 返回体里的 `budgetUsage`）+ `<data_dir>/bot.log` 片段（`tool.call` / `llm.usage`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`tool.call` / `llm.usage` 两个都 grep 得到才算名还在）；子 agent 列表不出现行 = 前端监听问题（查 `subagent-spawned` 事件是否还在 `src/components/ChatPanel/ChatPanel.tsx` 注册）
 - **缺口补验**：10-29 全常量化后的 200 轮 / 400 工具安全网与两轴收尾窗新口径未验
@@ -307,7 +306,7 @@
 
 - **SPEC**：4-102
 - **层级**：L1+L2（自动档 `src-tauri/src/apps/manage/tests.rs`）
-- **历史卡**：M30,M42,M56,M69,M70（部分）
+- **历史卡**：M30,M42,M56,M69,M70（部分）；M272,M273（M271 未跑，文件夹模式面由 M293 覆盖）；M291–M310（2026-12-17 实机回填）
 - **前置**：应用已启动；程序页已有 ≥1 个程序（草稿或已上架）；能进「程序」分区；能查数据目录的 `apps/` 子目录
 - **步骤**：
   1. 左导航 → 「程序」，看每个程序卡右上角的图标（**钥匙扣/归档图标**），并确认这一排图标里**没有**垃圾桶。
@@ -326,7 +325,7 @@
   5. 【可核对】步骤 5：`apps` / `app_versions` / `app_runs` 三张表里该程序的行都没了（查库各得 0 行）；数据目录 `apps/<id>/` 整个目录不存在（`data/` / `input/` / `output/` 一并没了）。
   6. 【可核对】`grep -n "先库后文件" -B 4 -A 12 src-tauri/src/apps/manage.rs` 命中删除顺序——**先删库、后删目录**（反过来会留下「库里说有、盘上没了」的孤儿条目）。
   7. 【可观测】步骤 6：归档视图里的「恢复」把程序放回程序页，状态回到草稿态；恢复最后一条归档后「已归档」开关**仍然在**（还能切回程序列表）。
-  8. 【可观测】步骤 7：程序卡上显示声明的单次运行时长（形如「最长 N 分/秒」），编辑区有「单次运行时长（秒）」输入位，留空 = 用内置默认。
+  8. 【可观测】步骤 7：程序卡上显示声明的单次运行时长（形如「最长 N 分/秒」），手工「上架程序」弹窗有「单次运行时长（秒）」输入位（工作台改版后原编辑区并入该弹窗与聊天工具，M292 补跑实机），留空 = 用内置默认。
   9. 【可核对】`grep -n "fn normalize_declared_timeout" -A 8 src-tauri/src/apps/manage.rs` 命中声明值钳制（钳到 apps 域天花板 1800 秒 = 30 分钟）；`grep -n "APPS_MAX_TIMEOUT_SECS" src-tauri/src/py/runtime.rs` 命中 `1800`；`grep -n "DEFAULT_TIMEOUT_SECS" src-tauri/src/py/runtime.rs` 命中内置默认 120 秒。
   10. 【可核对】`grep -n "fn resolve_run_timeout" -A 8 src-tauri/src/apps/commands.rs` 命中取值优先级——调用方显式值 > 程序声明 > 内置默认 120 秒（该函数已把结果钳到 apps 天花板 1800）。
   11. 【可观测】步骤 8：超时的那次运行，运行记录的状态是「超时」一类（**不是**「运行启动失败」），且**记了真实耗时**（不是 0）。
@@ -335,7 +334,7 @@
     14. 【可核对】**声明时长真按 1800 秒天花板生效**（原「600 秒二次钳制」疑点已消解，2026-11-24 更正）：`py/runtime.rs` 已从 `resolve_timeout` 改为 `resolve_timeout_with_cap(timeout_secs, cap)`——执行层带**上限参数**下行，apps 路径传 `APPS_MAX_TIMEOUT_SECS = 1800`（`bot/constants.rs:126`），600 秒的 `PY_MAX_TIMEOUT_SECS` 只作用于 `run_python` 工具路径。验收时用一个声明 900 / 1800 秒的程序实测真实运行时长：**不到声明值就被砍**才算与 SPEC 不符（SPEC 4-102 写「一律钳到全局天花板 30 分钟」），否则通过。勘误提示：原判据写的 `grep "fn resolve_timeout"` 已不命中（函数改名），按 `grep -n "fn resolve_timeout_with_cap" src-tauri/src/py/runtime.rs` 查。
 - **证据**：截图（程序页归档图标 + 归档视图垃圾桶图标 + 两个确认框全文 + 运行记录状态）+ 三张表的查询输出 + `apps/` 目录列表（删除前后）+ grep 终端输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件，改用源码检索分家：`grep -n "fn delete_core" src-tauri/src/apps/manage.rs` 命中 = 彻底删除逻辑还在；不命中 = 卡片过期
-- **缺口补验**：归档视图、彻底删除三表与目录、整文件集上架、版本回滚、timeoutSecs 未验
+- **缺口补验**：2026-12-17 实机回填：归档/彻底删除确认框文案（M292）、手工「上架程序」弹窗时长输入位与卡片最长时长显示（M292 补跑）、超时运行记录状态与真实耗时（M294/M298，timeout 2046ms）、工作台/运行时 v2/声明式 UI 会话/apps_invoke/程序型定时/PiP（M291–M310 PASS）、程序包导出/导入/同名拒+改名/坏包两连（M272/M273）与 runtime 往返（M295）已验。**仍缺实机**：彻底删除确认后三表与 apps/<id>/ 目录删除前后对比（L1 delete_removes_all_three_tables_and_the_directory + AppsPage.test.tsx 背书）、程序包 includeData=true / 缺 openpyxl 提示 / 超大件或版本过新坏包 / 导入草稿试跑产物一致、Windows W35 与 W37–W40
 
 ### ACC-P-13 · 工作单元 work_items（批 5）
 

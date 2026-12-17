@@ -67,10 +67,9 @@
 > 画中画跨页保活清理误杀 / 关运行中小窗不取消会话）。
 >
 > **配套验收卡**：本轮未新增 SPEC 功能编号与 ACC 卡（SPEC.md 第 163 行「程序」
-> 条目已扩写覆盖批 0–3 与 PiP）；D-7 回填只落本方案 §十。既有 ACC-O-12 程序条目
-> 与 ACC-P-25~P-27 程序包旧实机缺口仍按 `docs/acceptance/realmachine-queue.md`
-> 推进；若实机跑卡命中旧卡缺口（归档/彻底删除确认框全文、程序卡时长输入位等），
-> 按 D-7 纪律同批回写矩阵、卡面并重跑队列生成脚本。
+> 条目已扩写覆盖批 0–3 与 PiP）；D-7 回填只落本方案 §十。ACC-O-12 程序条目的
+> 旧实机缺口（归档/彻底删除确认框全文、时长输入位、超时记录等）已由本轮
+> M292/M294/M298 命中并同批回写矩阵、卡面与队列（2026-12-17，见 §十四 ⑤）。
 >
 > **门禁前置**：实机前重跑 `bash scripts/test-all.sh` 确认全绿；本方案落盘时
 > 对拍门禁（doc_claims / 验收矩阵 / SOP 基线 / 文件行数）随提交实测。
@@ -237,7 +236,9 @@
   1. 表单模式按 `inputSchema.fields` 顺序渲染 `text`/`number`/`date`，`aria-label`
      为字段 label，必填带 ` *`；**必填为空当场拦下**：`role="alert"` 文案
      「请填写「{label}」」且不发 `apps_run`；number 非法提示「「{label}」必须是
-     数字」亦不发运行；
+     数字」亦不发运行（2026-12-17 勘误：`type="number"` 控件把非法/溢出串清洗为
+     空串，常规 UI 走不到该分支，实际触发必填提示；该分支由
+     `AppInputPanel.test.tsx` 临时改 text 构造非有限值钉住）；
   2. 合法提交：number 字段以**数字**写入 params（不是字符串）、空可选字段**不
      写入** params、text/date 原样；`apps_run` 的 params 为 JSON 串；运行中按钮
      文案「运行中…」且 disabled；
@@ -874,7 +875,7 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
 |---|---|---|
 | V295 | `publish_core` 归档拒绝分支删（放行 archived） | M291（归档程序被上架，判据 4 红；L1 `publish_is_idempotent_for_enabled_and_rejects_archived` 红） |
 | V296 | `AppInputPanel` 必填拦截删（空必填照发运行） | M293（空必填送去运行，判据 1 红；vitest 表单字段收集用例红） |
-| V297 | `AppInputPanel` number 校验删（非有限值不拦） | M293（非数字被提交，判据 1 红；同条 vitest 红） |
+| V297 | `AppInputPanel` number 校验删（非有限值不拦） | M293（非数字被提交，判据 1 红；同条 vitest 红）→ 执行勘误：type=number 清洗使 UI 不可达、原用例不红；补 `AppInputPanel.test.tsx` 后红（见 V297 台账） |
 | V298 | `RunResultView` 失败判定恒成功（`failed = false`） | M294（exit!=0 显示「运行完成」，判据 2 红；vitest 脚本失败用例红） |
 | V299 | `spawn_python_session` 摘掉共享沙箱环境裁剪（不调 `apply_child_env`） | M298（CANARY 泄进 session 进程，判据 4 红；L1 `session_shares_sandbox_env_allowlist` 红；**必须 KILLED**） |
 | V300 | `validate_runtime` 恒 Ok（非 batch/session 放行） | M295（非法 runtime 被落库/导入，判据 2 红；L1 `invalid_runtime_is_rejected_on_create_update_and_tool_args` + `load_rejects_invalid_runtime` 红） |
@@ -975,7 +976,7 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
 |---|---|---|---|
 | M291 | PASS | 确认框双文案（无成功记录提示先试跑 / 有成功记录后文案简化）；取消不发 `apps_publish`；确认后落库 `status=enabled`、`enabled_at`/`updated_at` 更新且 `app_versions` 计数不变；已启用卡/工作台无「上架」按钮；`smoke-check-1024-2` 归档→恢复→上架通；重复上架幂等与归档拒文由 L1 `publish_is_idempotent_for_enabled_and_rejects_archived` 背书 | 判据 4 归档直调由 L1 背书；无审计事件属诚实清单 |
 | M292 | PASS（补跑） | 卡片主按钮「打开」/图标键 aria-label、草稿徽章/「最长…」元数据、上次运行状态线；工作台 xl 三栏→lg 两栏→更窄单栏切换；右栏运行记录/版本页签常驻与空态；已归档视图；归档/彻底删除确认框文案；恢复最后一条归档后开关不消失。**补跑（判据 4/6）**：全部 17 条归档后空态——标题「程序」、无「N 个」徽章、「运行不连大模型，零成本」、已归档开关「已归档 17」、头部「导入程序」「上架程序」、空态「还没有程序」+描述「把 app.py 放进 data/apps/<id>/ 目录，点「上架程序」登记即可」+行动钮「上架程序」；点空态行动钮开手工弹窗——标题「上架程序」、提示「脚本须已放在 data/apps/<id>/ 下；上架只登记元数据并检查脚本可读」、字段 ID/名称/图标（默认 📦）/输入模式（文件夹、表单）/说明/单次运行时长（秒）、按钮「取消」「确认上架」；时长填 1.5 提交 → 弹窗内 alert「单次运行时长填非负整数秒，或留空用内置默认」不关窗且库内该 id count=0；改 45 提交 → 弹窗关闭新卡片「M292 手工上架」（尚未运行 / 最长 45 秒 / 文件夹）+头部「1 个」，已归档 17 仍在；库证 apps 行 status=enabled、timeout_secs=45、input_schema={"kind":"folder"}、runtime=batch、enabled_at 非空，app_versions 1 条 source=create，目录补齐 data/input/output | 补跑：预置 `apps/m292-manual-1/app.py`（输出 `##RESULT##` 摘要）→备份库→归档 17 条→点验→还原库（draft 4 / enabled 13）并删测试目录与 env.sh；瞬态按钮「上架中…」未捕获（初始「确认上架」已观察）；`apps_create` 代码无 audit_event，无创建审计行（判据用 UI+库证） |
-| M293 | PASS | 必填为空 `role=alert`「请填写「…」」且不发 `apps_run`；number 非数字提示「「…」必须是数字」；合法提交 number 转数字、空可选不写、params 为 JSON 串、运行中「运行中…」disabled；文件夹模式清空 input→选文件导入→运行；取消选择显示「已清空「…」的 input/，没有选择文件，本次未运行。」横幅；无字段提示与使用说明展开收起 | 表单/文件夹/无字段三态均实机 |
+| M293 | PASS | 必填为空 `role=alert`「请填写「…」」且不发 `apps_run`；number 字段为 `type="number"`，实机输入非法/溢出串被控件清洗为空串、触发的是必填提示「请填写「…」」（2026-12-17 勘误：原记「必须是数字」不实，`Number.isFinite` 分支经 UI 不可达，由 `AppInputPanel.test.tsx` 临时改 text 构造非有限值钉住）；合法提交 number 转数字、空可选不写、params 为 JSON 串、运行中「运行中…」disabled；文件夹模式清空 input→选文件导入→运行；取消选择显示「已清空「…」的 input/，没有选择文件，本次未运行。」横幅；无字段提示与使用说明展开收起 | 表单/文件夹/无字段三态均实机 |
 | M294 | PASS（修复后） | 空态两引导句与上次运行线；成功结果卡（标题/耗时/#runId/summary/resultJson 键值表/stdout·stderr 折叠/打开产物目录）；exit 2 显示「运行失败」不谎报完成；失败/超时显示被砍；版本页签快照/来源/回滚确认框/回滚新快照来源=回滚/最新版无回滚钮；读取失败错误态（vitest）。**首跑发现 F-1**：超时/失败后右栏运行记录不自动刷新 → 修复 `AppsPage` `runEpoch` + `AppWorkspace`/`HistoryRail` `refreshKey` + 回归用例「运行失败（apps_run 报错）后右栏运行记录也自动刷新出新记录」；重建后实机复验：超时 run 90162 结束后右栏自动出现 `12-17 01:06` 新行（旧行仍在下），无需手动刷新 | F-1 修复已提交 `4994e51b`；验证 = `df27c864` + `4994e51b` |
 | M295 | PASS | (a) 三列迁移与老行默认 batch 核对（列缺失形态由 L1 `legacy_rows_default_to_batch_after_schema_migration` 背书）；(b) `apps_create`/`apps_update_files` 缺省 batch、`runtime:"session"` 通、非法 `rt` 拒；只改 timeout 保持 runtime；(c) 版本快照带 runtime 且回滚恢复 runtime、timeoutSecs 保持当前值；(d) 导出 zip manifest `formatVersion=1`、`runtime="session"`；改名导入 `smoke-session-echo-2` draft runtime=session（`apps.package_imported`）；删 runtime 老包导入 `smoke-session-echo-3` runtime=batch；非法 `runtime:"rt"` 包 inspect 拒「参数校验失败：runtime=rt（runtime 只接受 batch 或 session）」（`apps.package_rejected` stage=inspect，库 count=0、apps 目录不存在）；(e) 运行行 kind 与 `apps.run_started` kind/timeout_secs 核对 | (d) 往返在本轮补跑完成；验证提交 = `df27c864` + `4994e51b` |
 | M296 | PASS | `smoke-session-echo` 工作台 90111：启动中「会话启动中…」→ 首个 ui 换会话卡「「冒烟会话回显」会话」+#90111+「进行中」+「画中画」+「停止会话」；8 节点按数据渲染；input/按钮/回车/select 送 action payload（number 转数字）；ui 全量替换 seq 递增；done → `app_runs` ok + 真实耗时、`apps.run_finished` 带 app/run_id/status=ok/duration_ms、closed → 「会话已结束（完成）」、输入/按钮禁用 file 仍可点；结果卡「运行完成」；日志 kind=session timeout_secs、运行期间无 openai 调用、无残留 python、无 running 行 | — |
@@ -1303,9 +1304,11 @@ Rust 结构字段名为 tools_json。）
        Finder reveal 目标目录。
      - `apps_publish` 无审计事件（判据用 UI + 库证）——维持现状。
   ⑤ **无新增 ACC 卡**：SPEC.md 第 163 行「程序」条目已扩写覆盖批 0–3 与 PiP；
-     `docs/acceptance/matrix.csv` 的 ACC-O-12 行仍引用旧卡号与旧缺口描述、
-     `docs/acceptance/realmachine-queue.md` 无本轮条目——本份跑完不触发 D-7 三处
-     回填，仅命中旧 ACC 缺口时按旧流程回写；矩阵/队列补登为候选挂账。
+     2026-12-17 账实收口：`docs/acceptance/matrix.csv` 的 ACC-O-12 行已补登
+     M272/M273/M291–M310（并记 M271 未跑）与改写缺口说明，
+     `docs/acceptance/cards-06-orchestration.md` 的 ACC-O-12 历史卡与「缺口补验」
+     同批回写，`docs/acceptance/realmachine-queue.md` 已重生成（残余实机缺口见
+     矩阵与卡面）；不再挂候选账。
   ⑥ 既有 `docs/realmachine-smoke-test-2026-12-13.md` 头部仍标「方案，未跑」而
      §十 已回填（实测首轮 + 变异轮 + 补跑）——历史快照不改，以该文 §十 为准。
   ⑦ **Windows 专章四张（W37–W40）** 本机 macOS 跑不了，随 Windows 总缺口
