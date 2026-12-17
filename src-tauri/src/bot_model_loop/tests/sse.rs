@@ -29,6 +29,57 @@ mod stop_emit_gate_tests {
         }
     }
 
+    /// 单块 body 的 200 mock 响应（拆行 / 注释 / 超限等用例共用）
+    fn mock_response(chunk: &str) -> reqwest::Response {
+        let chunk = chunk.to_string();
+        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async move {
+            Ok::<_, std::io::Error>(chunk)
+        }));
+        reqwest::Response::from(
+            http::Response::builder()
+                .status(200)
+                .body(body)
+                .expect("应能造出响应"),
+        )
+    }
+
+    type EmitFn = dyn Fn(&str, serde_json::Value) + Send + Sync;
+    type AuditFn =
+        dyn Fn(crate::audit::AuditLevel, &'static str, Vec<(&'static str, String)>) + Send + Sync;
+
+    fn noop_skill_finish(_: bool, _: &str) -> String {
+        String::new()
+    }
+    fn noop_skill_run(_: Option<&str>) -> Option<crate::bot_skills::SkillRun> {
+        None
+    }
+    fn noop_on_round(_: usize) {}
+
+    static NOOP_SKILL_FINISH: fn(bool, &str) -> String = noop_skill_finish;
+    static NOOP_SKILL_RUN: fn(Option<&str>) -> Option<crate::bot_skills::SkillRun> = noop_skill_run;
+    static NOOP_ON_ROUND: fn(usize) = noop_on_round;
+
+    /// 测试直驱 read_sse_stream 的最小 deps：只需传入 emit 与 audit 两个观测口
+    fn deps<'a>(emit: &'a EmitFn, audit: &'a AuditFn) -> ModelLoopDeps<'a> {
+        ModelLoopDeps {
+            fuse_cap_override: None,
+            emit,
+            audit,
+            skill_finish: &NOOP_SKILL_FINISH,
+            active_skill_run: &NOOP_SKILL_RUN,
+            conv_sidecar_dir: None,
+            final_selfcheck_round_gap: Some(0),
+            final_selfcheck_http: None,
+            on_round: &NOOP_ON_ROUND,
+            turn_status: None,
+            deliverable_ready: None,
+            repeat_ask: None,
+            session_tools: None,
+            guard_claim_keywords: &[],
+            file_receipts: None,
+        }
+    }
+
     /// 用户叫停后到达的那一块数据：不再往前端推流式增量，但正文照旧记账。
     ///
     /// 回归背景（真机 2026-10-26）：读流循环只在**每轮开头**查一次停止标志，
@@ -57,28 +108,9 @@ mod stop_emit_gate_tests {
         let emit = move |ev: &str, _payload: serde_json::Value| {
             sink.lock().expect("锁不该中毒").push(ev.to_string());
         };
-        let audit = |_: crate::audit::AuditLevel, _: &str, _: Vec<(&'static str, String)>| {};
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let deps = deps(&emit, &audit);
 
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
@@ -103,43 +135,16 @@ mod stop_emit_gate_tests {
     async fn running_stream_still_emits_delta() {
         let app = tauri::test::mock_app();
         let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
-        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(CHUNK.to_string())
-        }));
-        let resp = reqwest::Response::from(
-            http::Response::builder()
-                .status(200)
-                .body(body)
-                .expect("应能造出响应"),
-        );
+        let resp = mock_response(CHUNK);
 
         let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = emitted.clone();
         let emit = move |ev: &str, _payload: serde_json::Value| {
             sink.lock().expect("锁不该中毒").push(ev.to_string());
         };
-        let audit = |_: crate::audit::AuditLevel, _: &str, _: Vec<(&'static str, String)>| {};
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let deps = deps(&emit, &audit);
 
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
@@ -160,45 +165,17 @@ mod stop_emit_gate_tests {
     async fn split_data_lines_are_joined_into_one_event() {
         let app = tauri::test::mock_app();
         let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
-        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(
-                "data: {\"choices\":[{\"delta\":{\ndata: \"content\":\"世界\"}}]}\n\n".to_string(),
-            )
-        }));
-        let resp = reqwest::Response::from(
-            http::Response::builder()
-                .status(200)
-                .body(body)
-                .expect("应能造出响应"),
-        );
+        let resp =
+            mock_response("data: {\"choices\":[{\"delta\":{\ndata: \"content\":\"世界\"}}]}\n\n");
 
         let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = emitted.clone();
         let emit = move |ev: &str, _payload: serde_json::Value| {
             sink.lock().expect("锁不该中毒").push(ev.to_string());
         };
-        let audit = |_: crate::audit::AuditLevel, _: &str, _: Vec<(&'static str, String)>| {};
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let deps = deps(&emit, &audit);
 
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
@@ -219,45 +196,17 @@ mod stop_emit_gate_tests {
         let app = tauri::test::mock_app();
         let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
         // 把 "delta" 键名从中间劈开：第一行止于 "delt，第二行起于 a"
-        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(
-                "data: {\"choices\":[{\"delt\ndata: a\":{\"content\":\"世界\"}}]}\n\n".to_string(),
-            )
-        }));
-        let resp = reqwest::Response::from(
-            http::Response::builder()
-                .status(200)
-                .body(body)
-                .expect("应能造出响应"),
-        );
+        let resp =
+            mock_response("data: {\"choices\":[{\"delt\ndata: a\":{\"content\":\"世界\"}}]}\n\n");
 
         let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = emitted.clone();
         let emit = move |ev: &str, _payload: serde_json::Value| {
             sink.lock().expect("锁不该中毒").push(ev.to_string());
         };
-        let audit = |_: crate::audit::AuditLevel, _: &str, _: Vec<(&'static str, String)>| {};
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let deps = deps(&emit, &audit);
 
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
@@ -276,45 +225,17 @@ mod stop_emit_gate_tests {
     async fn comment_lines_do_not_break_data_batch() {
         let app = tauri::test::mock_app();
         let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
-        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(
-                "data: {\"choices\":[{\"delta\":{\n: keep-alive\ndata: \"content\":\"拼回\"}}]}\n\n"
-                    .to_string(),
-            )
-        }));
-        let resp = reqwest::Response::from(
-            http::Response::builder()
-                .status(200)
-                .body(body)
-                .expect("应能造出响应"),
+        let resp = mock_response(
+            "data: {\"choices\":[{\"delta\":{\n: keep-alive\ndata: \"content\":\"拼回\"}}]}\n\n",
         );
         let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = emitted.clone();
         let emit = move |ev: &str, _: serde_json::Value| {
             sink.lock().expect("锁不该中毒").push(ev.to_string());
         };
-        let audit = |_: crate::audit::AuditLevel, _: &str, _: Vec<(&'static str, String)>| {};
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let deps = deps(&emit, &audit);
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
             Err(f) => panic!("注释行不该让流失败：{}", f.err),
@@ -340,42 +261,15 @@ mod stop_emit_gate_tests {
             body_text.push_str(&"x".repeat(1000));
             body_text.push('\n');
         }
-        let body = reqwest::Body::wrap_stream(futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(body_text)
-        }));
-        let resp = reqwest::Response::from(
-            http::Response::builder()
-                .status(200)
-                .body(body)
-                .expect("应能造出响应"),
-        );
+        let resp = mock_response(&body_text);
         let audits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = audits.clone();
         let emit = |_: &str, _: serde_json::Value| {};
-        let audit = move |_: crate::audit::AuditLevel, ev: &str, _: Vec<(&'static str, String)>| {
-            sink.lock().expect("锁不该中毒").push(ev.to_string());
-        };
-        let skill_finish = |_: bool, _: &str| String::new();
-        let no_skill_run = |_: Option<&str>| None;
-        let on_round = |_: usize| {};
-        let no_keywords: Vec<String> = Vec::new();
-        let deps = ModelLoopDeps {
-            fuse_cap_override: None,
-            emit: &emit,
-            audit: &audit,
-            skill_finish: &skill_finish,
-            active_skill_run: &no_skill_run,
-            conv_sidecar_dir: None,
-            final_selfcheck_round_gap: Some(0),
-            final_selfcheck_http: None,
-            on_round: &on_round,
-            turn_status: None,
-            deliverable_ready: None,
-            repeat_ask: None,
-            session_tools: None,
-            guard_claim_keywords: &no_keywords,
-            file_receipts: None,
-        };
+        let audit =
+            move |_: crate::audit::AuditLevel, ev: &'static str, _: Vec<(&'static str, String)>| {
+                sink.lock().expect("锁不该中毒").push(ev.to_string());
+            };
+        let deps = deps(&emit, &audit);
         let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
             Ok(s) => s,
             Err(f) => panic!("攒批超限是截停不是流失败：{}", f.err),

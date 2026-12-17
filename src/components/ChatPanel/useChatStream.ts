@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { unlistenSafe } from "../../lib/useTauriListen";
-import type { AppResultCardData, Msg, SkillFailure, TurnStatus } from "./types";
+import type { AppResultCardData, Msg, SkillFailure, ToolCall, TurnStatus } from "./types";
 import { DELTA_BATCH_MS, STREAM_DEAD_IDLE_MS } from "./constants";
 import * as streamState from "./streamState";
 import * as planStore from "./planStore";
@@ -23,6 +23,15 @@ export type ChatStreamParams = {
   setSessionUsage: Dispatch<SetStateAction<Record<string, { input: number; output: number; cacheRead: number; cacheCreation: number; lastInput: number; lastCacheRead: number; }>>>;
   streamHandlersRef: RefObject<Record<string, (p: unknown) => void>>;
 };
+
+/** 把工具数组替换到末尾流式气泡（没有流式气泡则原样返回） */
+function patchLastStreaming(prev: Msg[], tools: ToolCall[]): Msg[] {
+  const last = prev[prev.length - 1];
+  if (!last || !last.streaming) return prev;
+  const copy = [...prev];
+  copy[copy.length - 1] = { ...last, tools };
+  return copy;
+}
 
 export function useChatStream(params: ChatStreamParams) {
   const {
@@ -153,32 +162,33 @@ export function useChatStream(params: ChatStreamParams) {
         queue(sid, "", true);
       },
     );
+    // 工具事件共用前置守卫：会话非空、当前视图或在途会话、序号去重（含活动戳）
+    const gateToolEvent = (
+      p: { sessionId?: string | null; seq?: number } | null | undefined,
+    ) => {
+      const sid = p?.sessionId ?? null;
+      if (sid === null) return null;
+      if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return null;
+      if (!streamState.noteSeq(sid, p?.seq)) return null;
+      return { sid, meta: streamState.ensureMeta(sid) };
+    };
     const unTool = reg<{
       id?: string;
       name?: string;
       sessionId?: string | null;
       seq?: number;
     }>("bot-tool", (p) => {
-      const sid = p?.sessionId ?? null;
       // 元数据按回复所属会话累加（SWITCH-1）；视觉更新仅当前视图
-      if (sid === null) return;
-      if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return;
-      // 序号去重：补齐与实时会重叠（同一条事件两边各来一次）
-      if (!streamState.noteSeq(sid, p?.seq)) return;
+      const ctx = gateToolEvent(p);
+      if (!ctx) return;
       const { id, name } = p ?? {};
       if (!id) return;
-      const m = streamState.ensureMeta(sid);
+      const { sid, meta: m } = ctx;
       const tools = [...(m.tools ?? [])];
       if (!tools.some((x) => x.id === id)) tools.push({ id, name: name ?? "" });
       m.tools = tools;
       if (sid !== sessionIdRef.current) return;
-      setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || !last.streaming) return prev;
-        const copy = [...prev];
-        copy[copy.length - 1] = { ...last, tools };
-        return copy;
-      });
+      setMessages((prev) => patchLastStreaming(prev, tools));
     });
     const unToolName = reg<{
       id?: string;
@@ -186,26 +196,17 @@ export function useChatStream(params: ChatStreamParams) {
       sessionId?: string | null;
       seq?: number;
     }>("bot-tool-name", (p) => {
-      const sid = p?.sessionId ?? null;
-      if (sid === null) return;
-      if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return;
-      // 序号去重：补齐与实时会重叠（同一条事件两边各来一次）
-      if (!streamState.noteSeq(sid, p?.seq)) return;
+      const ctx = gateToolEvent(p);
+      if (!ctx) return;
       const { id, name } = p ?? {};
       if (!id || !name) return;
-      const m = streamState.ensureMeta(sid);
+      const { sid, meta: m } = ctx;
       const tools = (m.tools ?? []).map((x) =>
         x.id === id ? { ...x, name } : x,
       );
       m.tools = tools;
       if (sid !== sessionIdRef.current) return;
-      setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || !last.streaming) return prev;
-        const copy = [...prev];
-        copy[copy.length - 1] = { ...last, tools };
-        return copy;
-      });
+      setMessages((prev) => patchLastStreaming(prev, tools));
     });
     const unToolDone = reg<{
       id?: string;
@@ -218,14 +219,11 @@ export function useChatStream(params: ChatStreamParams) {
       sessionId?: string | null;
       seq?: number;
     }>("bot-tool-done", (p) => {
-      const sid = p?.sessionId ?? null;
-      if (sid === null) return;
-      if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return;
-      // 序号去重：补齐与实时会重叠（同一条事件两边各来一次）
-      if (!streamState.noteSeq(sid, p?.seq)) return;
+      const ctx = gateToolEvent(p);
+      if (!ctx) return;
       const { id, name, args, result, ms, ok, card } = p ?? {};
       if (!id) return;
-      const m = streamState.ensureMeta(sid);
+      const { sid, meta: m } = ctx;
       const tools = (m.tools ?? []).map((x) =>
         x.id === id
           ? {
@@ -242,13 +240,7 @@ export function useChatStream(params: ChatStreamParams) {
       );
       m.tools = tools;
       if (sid !== sessionIdRef.current) return;
-      setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || !last.streaming) return prev;
-        const copy = [...prev];
-        copy[copy.length - 1] = { ...last, tools };
-        return copy;
-      });
+      setMessages((prev) => patchLastStreaming(prev, tools));
     });
     const unToolRunning = reg<{
       id?: string;
@@ -257,14 +249,11 @@ export function useChatStream(params: ChatStreamParams) {
       sessionId?: string | null;
       seq?: number;
     }>("bot-tool-running", (p) => {
-      const sid = p?.sessionId ?? null;
-      if (sid === null) return;
-      if (sid !== sessionIdRef.current && !streamState.isInflight(sid)) return;
-      // 序号去重：补齐与实时会重叠（同一条事件两边各来一次）
-      if (!streamState.noteSeq(sid, p?.seq)) return;
+      const ctx = gateToolEvent(p);
+      if (!ctx) return;
       const { id, name, args_preview: argsPreview } = p ?? {};
       if (!id) return;
-      const m = streamState.ensureMeta(sid);
+      const { sid, meta: m } = ctx;
       // 记本地开始时刻：工具返回后以 done 事件的 ms 为准，前端计时只在
       // 「bot-tool 已收到但还没回」这段窗口里显示，不与后端耗时重复计。
       const tools = (m.tools ?? []).map((x) =>
@@ -272,13 +261,7 @@ export function useChatStream(params: ChatStreamParams) {
       );
       m.tools = tools;
       if (sid !== sessionIdRef.current) return;
-      setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || !last.streaming) return prev;
-        const copy = [...prev];
-        copy[copy.length - 1] = { ...last, tools };
-        return copy;
-      });
+      setMessages((prev) => patchLastStreaming(prev, tools));
     });
     //  回合状态机（借鉴 ZCode turn view model）：running/settling 都算进行中。
     //  settling 是关键——正文已输出完但终稿自检还在跑，此时若把气泡置为
