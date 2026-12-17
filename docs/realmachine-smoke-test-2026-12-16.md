@@ -1,10 +1,11 @@
 # 实机冒烟测试方案：v0.6.0 冻结基线后全部改动（草稿上架 / 程序库→三栏工作台 / 运行方式 v2 / 声明式 UI 会话 / 聊天 apps_invoke 与程序型定时 / PiP 画中画）
 
-> **执行状态**：**已跑（2026-12-17，macOS arm64；含 M292 补跑）**——21 张主卡
-> 21 PASS（M292 空程序库空态与手工「上架程序」弹窗已补跑实机点验）；必须 KILLED
-> 变异 10/10 判红；首跑发现并修复 F-1（超时/失败后右栏运行记录不自动刷新，提交
-> `4994e51b`，含回归测试）；W37–W40 未跑（Windows 专章，随 Windows 总缺口挂账）。
-> 逐条判定以 §十 为准。
+> **执行状态**：**已跑（2026-12-17，macOS arm64；含 M292 补跑与 32 条非必须杀变异补跑）**
+> ——21 张主卡 21 PASS（M292 空程序库空态与手工「上架程序」弹窗已补跑实机点验）；
+> 变异台账 42 条全 KILLED（10 条必须 KILLED + 32 条非必须杀补跑，V297 补回归用例
+> 后红）；首跑发现并修复 F-1（超时/失败后右栏运行记录不自动刷新，提交 `4994e51b`，
+> 含回归测试）；W37–W40 未跑（Windows 专章，随 Windows 总缺口挂账）。逐条判定以
+> §十 为准。
 >
 > **覆盖范围**：v0.6.0（`3c10b337` 冻结基线，2026-12-14 09:50）→ 本方案落盘点
 > HEAD（`df27c864`，2026-12-16 08:49）的全部 **6 笔提交**，分六组：
@@ -997,57 +998,66 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
 
 ### 变异执行台账
 
-**2026-12-17 实机轮（macOS arm64）**：按前轮口径实跑 **10 条必须 KILLED**——Rust
-7 条走 L1 红绿（V299/V307/V310/V316/V325/V326 定向 `cargo test --lib` 红→还原绿；
-V318 无 L1 用例，按方案判据走实机：变异重建二进制后在 ask 档 + 移走
-`py-enabled.flag` 下 `apps_invoke` 直接跑成功（run 90161 ok），对照组同条件
-denied），前端 3 条走 vitest 红绿（V328/V331 命中既有用例；V329 字面变异在原有
-用例下存活，补回归用例后红）= **10/10 KILLED**；其余 32 条非必须杀未跑。
+**2026-12-17 实机轮（macOS arm64）**：
+- **首轮 10 条必须 KILLED**：Rust 7 条走 L1 红绿（V299/V307/V310/V316/V325/V326
+  定向 `cargo test --lib` 红→还原绿；V318 无 L1 用例，按方案判据走实机：变异重建
+  二进制后在 ask 档 + 移走 `py-enabled.flag` 下 `apps_invoke` 直接跑成功（run 90161
+  ok），对照组同条件 denied），前端 3 条走 vitest 红绿（V328/V331 命中既有用例；
+  V329 字面变异在原有用例下存活，补回归用例后红）= **10/10 KILLED**。
+- **补跑 32 条非必须杀**（同日；API key 临时写进仓外 `env.sh` + env 回退补丁启动，
+  跑完还原补丁/库并重编干净二进制）：Rust L1 14 条（V295/V300/V301/V302/V303/V304/
+  V305/V308/V311/V317/V319/V320/V322/V336 定向 `cargo test --lib` 红→还原）；
+  前端 vitest 13 条（V296/V298/V312/V313/V314/V315/V323/V324/V330/V332/V333/V334
+  命中既有用例红；V297 原用例只测合法 number 转换→存活，补
+  `src/components/AppsPage/AppInputPanel.test.tsx` 非有限值用例后红）；实机 5 条
+  （V306/V309/V321/V327/V335，变异重建二进制 + AX/聊天操作 + 日志/库证，见下表；
+  V335 实际症状为超时终态标签退化成「运行失败」，正常 done 有 `finishSession` 兜底
+  不卡「进行中」，与锚点表预告不同）→ **合计 42/42 KILLED**。
 
 | 锚点 | 判定 | 一句话证据 |
 |---|---|---|
-| V295 | 未跑 | |
-| V296 | 未跑 | |
-| V297 | 未跑 | |
-| V298 | 未跑 | |
+| V295 | **KILLED** | 删 `publish_core` 归档拒绝分支 → `publish_is_idempotent_for_enabled_and_rejects_archived` RED（归档可上架/`unwrap_err` 得 Ok）；还原后绿 |
+| V296 | **KILLED** | 删 `AppInputPanel` 必填拦截 → vitest「表单字段收集：必填为空当场拦下…」RED（空必填照发运行）；还原后绿 |
+| V297 | **KILLED（补测）** | 删 `AppInputPanel` number 校验 → 既有 vitest「表单字段收集…」仍绿（存活：只测合法 number 转换；jsdom/WKWebView 的 type=number 把非法/溢出串清洗为空串，UI 不可达，原表「同条 vitest 红」不确）→ 新增 `AppInputPanel.test.tsx`「number 字段收到非有限值时当场拦下，不提交 NaN」后该变异 RED；还原后新用例绿 |
+| V298 | **KILLED** | `RunResultView` 的 `failed = false` → vitest「脚本失败（exit_code!=0）结果画布显示失败态，不谎报运行完成」RED；还原后绿 |
 | V299 | **KILLED** | 摘除 `spawn_sandboxed_python` 的 `apply_child_env(&mut cmd)` → `session_shares_sandbox_env_allowlist` RED（leak=true）；还原后绿 |
-| V300 | 未跑 | |
-| V301 | 未跑 | |
-| V302 | 未跑 | |
-| V303 | 未跑 | |
-| V304 | 未跑 | |
-| V305 | 未跑 | |
-| V306 | 未跑 | |
+| V300 | **KILLED** | `validate_runtime` 恒 Ok → `invalid_runtime_is_rejected_on_create_update_and_tool_args` + `load_rejects_invalid_runtime` 双 RED；还原后绿 |
+| V301 | **KILLED** | 删 `SessionMachine` ready 协议版本闸 → `machine_rejects_unsupported_protocol_version` RED（left Continue vs Fail）；还原后绿 |
+| V302 | **KILLED** | `read_lines_capped` 删 TooLong 分支（截断续读）→ `read_lines_capped_splits_lines_and_flags_overlong` + `run_fails_on_overlong_line` 双 RED；还原后绿 |
+| V303 | **KILLED** | 删 `SessionMachine` ui 累计字节闸 → `machine_enforces_ui_byte_budget` RED；还原后绿 |
+| V304 | **KILLED** | 删合法行清零 `consecutive_invalid` → `machine_terminates_after_consecutive_invalid_and_resets_on_valid` RED；还原后绿 |
+| V305 | **KILLED** | `drive_loop` 删 cancel 令牌判定（只认 stop）→ `run_stops_on_cancel_token` RED；还原后绿 |
+| V306 | **KILLED（实机）** | `apps_run` 的 session 分流改恒 batch → 重建带 env 启动，smoke-session-echo 工作台运行 run 90163：日志 `apps.run_started` kind=batch、`apps.run_finished` status=ok，库 `app_runs.kind=batch`，界面出批次结果卡「运行完成」无会话卡；已还原并重建 |
 | V307 | **KILLED** | `sanitize_file_node` 越界分支改为原样返回 file 节点 → `file_node_outside_output_is_replaced_with_refusal_text` + `file_node_rejects_symlink_escape` 双 RED；还原后绿 |
-| V308 | 未跑 | |
-| V309 | 未跑 | |
+| V308 | **KILLED** | `sanitize_node` 删 card.children 递归清洗 → `malformed_nodes_and_children_are_rejected_safely` RED；还原后绿 |
+| V309 | **KILLED（实机）** | 删 `emit_session_ui` 的 rejected>0 审计块 → 重建运行 v_nodes run 90164：界面正常渲染会话卡（含「[不支持的节点类型：webview]」），日志仅 `apps.run_started` 无 `apps.session_ui_rejected` 行（基线 rejected=2）；停止落 stopped，还原脚本并重建 |
 | V310 | **KILLED** | `prepare_action` 删 `allowed.contains(action)` 校验 → `prepare_action_only_forwards_declared_actions_within_size` RED（`hack` 返回 Ok）；还原后绿 |
-| V311 | 未跑 | |
-| V312 | 未跑 | |
-| V313 | 未跑 | |
-| V314 | 未跑 | |
-| V315 | 未跑 | |
+| V311 | **KILLED** | 删 `action_name_of` 的 64 字符上限 → `action_name_rejects_empty_and_overlong` RED；还原后绿 |
+| V312 | **KILLED** | `SessionUiView` 删 ended 禁用（select/input/button）→ vitest「会话结束后输入与动作按钮全部禁用，file 仍可打开」RED；还原后绿 |
+| V313 | **KILLED** | `SessionUiView.actionNameOf` 优先级反转（id 先于 action）→ vitest「按钮点击回传 payload…」+「input 动作缺省用 id…」双 RED；还原后绿 |
+| V314 | **KILLED** | `SessionUiView.collectPayload` number 不转数字 → vitest「按钮点击回传 payload…」RED；还原后绿 |
+| V315 | **KILLED** | `SessionUiView` 未知节点 default 不渲染 → vitest「未知节点类型降级为文本提示，不影响其余节点」RED；还原后绿 |
 | V316 | **KILLED** | `validate_invocable_app` 删 session 拒 → `validate_invocable_app_rejects_archived_and_session` RED（session `unwrap_err` 得 Ok）；还原后绿 |
-| V317 | 未跑 | |
+| V317 | **KILLED** | `validate_invocable_app` 删归档拒 → `validate_invocable_app_rejects_archived_and_session` RED；还原后绿 |
 | V318 | **KILLED（实机）** | 删 `tool_apps_invoke` 的 `ensure_py_enabled` 闸 → 重建二进制，在 `permMode=ask` + 移走 `py-enabled.flag` 下聊天 `apps_invoke smoke-batch-form` 直接执行成功（`apps.run_started` run_id=90161 ok）；未变异同条件为 denied「无法运行程序：Python 编程未开启…」；已还原配置/flag 并重建 |
-| V319 | 未跑 | |
-| V320 | 未跑 | |
-| V321 | 未跑 | |
-| V322 | 未跑 | |
-| V323 | 未跑 | |
-| V324 | 未跑 | |
-| V325 | **KILLED** | 删 `bot_on || job.is_app_job()` → `classify_job_app_kind_ignores_bot_switch` RED（app 作业 bot_on=false 得 Held≠Dispatch）；还原后绿 |
+| V319 | **KILLED** | `build_result_card` 删 4000B 截断闸 → `result_card_truncates_oversize_or_non_object_result` RED；还原后绿 |
+| V320 | **KILLED** | `turn_record` 无卡片也写 `"card":null` → `tool_done_card_persists_only_when_present` RED；还原后绿 |
+| V321 | **KILLED（实机）** | `bot_model_loop` 删 done 载荷附 card 块 → 重建聊天 `apps_invoke smoke-batch-form` run 90166 ok：新 assistant 消息 5837 tools 的 apps_invoke 记录 keys 无 `card`（对照首跑消息 5835 有 card），界面新消息无内嵌程序结果卡；模型文本正常；已还原 |
+| V322 | **KILLED** | `normalize_app_params` 删对象/64KB 校验 → `normalize_app_params_rules` RED；还原后绿 |
+| V323 | **KILLED** | `ScheduleEntryEditor.appParamsError` 恒 null（删校验）→ vitest「程序参数非法（坏 JSON / 非对象）→ 提示并禁用提交」RED；还原后绿 |
+| V324 | **KILLED** | `SchedulePage` 程序型行也显示预演切换 → vitest「程序型作业行：标签「程序」…不显示预演/自动切换」RED；还原后绿 |
+| V325 | **KILLED** | 删 `bot_on \|\| job.is_app_job()` → `classify_job_app_kind_ignores_bot_switch` RED（app 作业 bot_on=false 得 Held≠Dispatch）；还原后绿 |
 | V326 | **KILLED** | `finish_app_job` 把 `sched-status` 广播提前到 `finalize_job_run` 之前 → `app_job_done_broadcast_comes_after_finalize` RED（finalize=346 > broadcast=193）；还原后绿 |
-| V327 | 未跑 | |
+| V327 | **KILLED（实机）** | `finish_app_job` 的 `finalize_job_run` 传 card_id=Some("app-result-card") → 重建后定时页 job-slow-001「立即执行」run 90167 ok 落 `scheduled_job_runs` id=54 card_id=app-result-card（基线 id=51/52 为 NULL）；已还原库与代码 |
 | V328 | **KILLED** | `openPip` 注释掉 `cancelSession(prev.appId)` → vitest「换一个程序进画中画时停掉上一个会话（单窗）」RED（未收到 `apps_session_cancel`）；还原后绿 |
 | V329 | **KILLED（补测）** | 字面变异（卸载清理去掉 `if (!isPipped(id))` 改无条件取消）在原有用例下存活（实测清理时 `ids=[]`：`handlePopOut` 已清两个 ref、effect 也清空 `activeSessionAppRef`）；补回归用例「卸载清理尊重画中画归属：已入小窗的会话即使引用未清也不被误杀」后该变异 RED（误发 1 次 `apps_session_cancel`），原「跨页保活」用例仍绿；还原后 41 用例全绿 |
-| V330 | 未跑 | |
+| V330 | **KILLED** | `AppsPage.handleArchive` 删 pipped 分支 → vitest「归档画中画中的程序：取消会话并关闭小窗」RED；还原后绿 |
 | V331 | **KILLED** | `AppPipWindow.handleClose` 注释掉两处 `cancelSession` → vitest「画中画跨页保活：程序页卸载不取消会话，关闭小窗时停止会话」RED（关窗后未收到 `apps_session_cancel`）；还原后绿 |
-| V332 | 未跑 | |
-| V333 | 未跑 | |
-| V334 | 未跑 | |
-| V335 | 未跑 | |
-| V336 | 未跑 | |
+| V332 | **KILLED** | `AppPipWindow.handleExpand` 返回工作台时加取消会话 → vitest「画中画「返回工作台」：收起小窗并打开原程序，不取消会话」RED；还原后绿 |
+| V333 | **KILLED** | `AppsPage.onOpen` 删 `if (isPipped(a.id)) closePip()` → vitest「从程序库打开画中画中的程序：小窗收起由工作台接管，不取消会话」RED；还原后绿 |
+| V334 | **KILLED** | `AppsSessionContext` 删 closed 事件处理器（不置 ended）→ vitest「会话程序：ui 事件渲染界面，action 回传 payload，closed 后 UI 置终态」RED；还原后绿 |
+| V335 | **KILLED（实机）** | `SessionLifecycleGuard::drop` 删 closed 广播 → 重建后 smoke-session-echo 超时 2s run 90165：界面终态标签「会话已结束（运行失败）」（closed 缺失走 failSession error），干净对照二进制同条件为「会话已结束（超时）」；正常 done 有 finishSession 兜底未卡「进行中」（实际症状为终态状态标签退化）；已还原并重建 |
+| V336 | **KILLED** | `promote_running` 删 Starting 检查恒 true → `promote_running_refuses_when_watcher_already_marked_terminal` + `print_and_exit_script_is_never_registered_as_running` 双 RED；还原后绿 |
 
 ---
 
@@ -1300,12 +1310,15 @@ Rust 结构字段名为 tools_json。）
      §十 已回填（实测首轮 + 变异轮 + 补跑）——历史快照不改，以该文 §十 为准。
   ⑦ **Windows 专章四张（W37–W40）** 本机 macOS 跑不了，随 Windows 总缺口
      （C-2 挂账）一起排期。
-  ⑧ **实机执行结果（2026-12-17，macOS arm64；含 M292 补跑）**：M291–M311 共
-     21 张主卡实跑（21 PASS；M292 空程序库空态与手工「上架程序」弹窗由补跑实机
-     点验——归档 17 条看空态、预置脚本提交 m292-manual-1 落库 enabled/runtime=batch
-     并还原库；瞬态「上架中…」未捕获）；必须 KILLED 变异 10/10 判红（V318 实机、
-     V329 补回归用例后红）；W37–W40 未跑（Windows 挂账）；首跑发现 F-1 已修复并
-     实机复验（提交 `4994e51b`，详见 §十 M294/M298 与 S0）。
+  ⑧ **实机执行结果（2026-12-17，macOS arm64；含 M292 补跑与变异补跑）**：
+     M291–M311 共 21 张主卡实跑（21 PASS；M292 空程序库空态与手工「上架程序」
+     弹窗由补跑实机点验——归档 17 条看空态、预置脚本提交 m292-manual-1 落库
+     enabled/runtime=batch 并还原库；瞬态「上架中…」未捕获）；变异台账 42 条全
+     KILLED（10 条必须 KILLED：V318 实机、V329 补回归用例后红；32 条非必须杀补跑：
+     Rust L1 14 + 前端 13（V297 补 `AppInputPanel.test.tsx` 后红）+ 实机 5
+     （V306/V309/V321/V327/V335，带 env.sh 启动并还原库/补丁/重编））；W37–W40
+     未跑（Windows 挂账）；首跑发现 F-1 已修复并实机复验（提交 `4994e51b`，详见
+     §十 M294/M298 与 S0）。
   ⑨ 设计稿/SPEC 中批 1 历史文案「批 1 的 `apps_run` 对 session 程序不回发
      `action`（宿主传 no-op 回调）」已被批 2 覆盖（现码已接活动会话动作通道）——
      以现码为准，设计稿历史段保留不改。
