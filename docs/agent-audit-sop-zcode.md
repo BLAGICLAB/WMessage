@@ -177,7 +177,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1055 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1312 | 轮次推进、工具循环 |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1319 | 轮次推进、工具循环 |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 725 | 自检、证据收集、判决 |
 | 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |

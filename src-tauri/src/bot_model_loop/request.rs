@@ -148,6 +148,35 @@ pub(crate) fn build_request_body(
 pub const LLM_HEADER_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(crate::bot::constants::LLM_HEADER_TIMEOUT_SECS);
 
+/// 就地重建请求 body：msgs 被就地改写（删 thinking 块 / 砍史）后必须重走
+/// 协议构造，否则重发还是旧 body。构建失败统一收尾技能 + 记审计后 Fatal。
+fn rebuild_body(
+    http: &LlmHttp,
+    work: &mut RequestWork<'_>,
+    plan: &RequestPlan,
+    deps: &ModelLoopDeps<'_>,
+) -> Result<(), ErrorDisposition> {
+    work.body = match build_request_body(
+        http,
+        &*work.msgs,
+        &plan.tools,
+        plan.state.openai_usage_supported,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            let hint = (deps.skill_finish)(false, "消息转换失败");
+            let err = CommandError::Internal(format!("Anthropic 消息转换失败：{e}{hint}"));
+            (deps.audit)(
+                crate::audit::AuditLevel::Error,
+                "llm.request_failed",
+                crate::audit::error_kv(&err),
+            );
+            return Err(ErrorDisposition::Fatal(err));
+        }
+    };
+    Ok(())
+}
+
 /// 非 2xx 响应的处置：按状态码与正文决定重发、叫停还是报错收场。
 ///
 /// 降级顺序与原内联块一致：stream_options 探测降级 → Anthropic thinking
@@ -210,24 +239,9 @@ async fn handle_error_response(
                 }
             }
             // body 已序列化：删完必须重建，否则重发还是带旧块
-            work.body = match build_request_body(
-                http,
-                &*work.msgs,
-                &plan.tools,
-                plan.state.openai_usage_supported,
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    let hint = (deps.skill_finish)(false, "消息转换失败");
-                    let err: CommandError = format!("Anthropic 消息转换失败：{e}{hint}").into();
-                    (deps.audit)(
-                        crate::audit::AuditLevel::Error,
-                        "llm.request_failed",
-                        crate::audit::error_kv(&err),
-                    );
-                    return ErrorDisposition::Fatal(err);
-                }
-            };
+            if let Err(d) = rebuild_body(http, work, plan, deps) {
+                return d;
+            }
             (deps.audit)(
                 crate::audit::AuditLevel::Warn,
                 "llm.anthropic_thinking_dropped",
@@ -267,24 +281,9 @@ async fn handle_error_response(
             // Anthropic 的 body 会被拒（role=system / role=tool
             // 都不认）→ 那个 400 还不再像超长，用户拿不到
             // 「请 /compact」的指引。
-            work.body = match build_request_body(
-                http,
-                &*work.msgs,
-                &plan.tools,
-                plan.state.openai_usage_supported,
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    let hint = (deps.skill_finish)(false, "消息转换失败");
-                    let err: CommandError = format!("Anthropic 消息转换失败：{e}{hint}").into();
-                    (deps.audit)(
-                        crate::audit::AuditLevel::Error,
-                        "llm.request_failed",
-                        crate::audit::error_kv(&err),
-                    );
-                    return ErrorDisposition::Fatal(err);
-                }
-            };
+            if let Err(d) = rebuild_body(http, work, plan, deps) {
+                return d;
+            }
             let after = work.msgs.iter().map(msg_chars).sum::<usize>();
             (deps.audit)(
                 crate::audit::AuditLevel::Warn,

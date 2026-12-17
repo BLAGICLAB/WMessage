@@ -2,6 +2,7 @@
 //!
 //! 本文件由 bot_model_loop.rs 拆分而来（纯搬移，行为零变化）。
 
+use super::sse::StreamFailure;
 use super::{
     answered_text, ask_draft, compact_before_round, fallback_text, finalize_without_tools,
     fuse_message, gate_call, inject_soft_warnings, is_exempt_tool, mutation_succeeded,
@@ -42,6 +43,66 @@ pub(super) fn fail_hint_for(tool: &str, reason: &str, consec_failures: usize) ->
             "【系统提示】上一步调用的工具 {tool} 失败了（原因：{reason}）。不要重复同样的调用；分析原因后换策略：换参数、换工具、或把任务拆成更小的步骤再试一次。"
         )
     }
+}
+
+/// 流失败的统一处置结果（读侧 `read_sse_stream` 与收尾侧 `stream_round` 共用）
+enum StreamFailureAction {
+    /// 已安排重发本轮：调用方退避等待后 continue
+    Retry,
+    /// 重试间隙用户叫停：调用方以该文案作为「已停止」正文返回
+    Stopped(String),
+    /// 放弃重试：调用方上抛该错误
+    Fail(CommandError),
+}
+
+/// 流失败统一处置：可重试且未吐过答复内容 → 计数 + 审计 + 清场后交调用方退避重发；
+/// 叫停 → 收尾技能并返回停止正文；否则拼「已重试仍败」与收尾提示后返回错误。
+fn handle_stream_failure(
+    fail: StreamFailure,
+    stream_retry: &mut usize,
+    stop: &StopGuard,
+    deps: &ModelLoopDeps<'_>,
+) -> StreamFailureAction {
+    let audit = deps.audit;
+    let skill_finish = deps.skill_finish;
+    let emit = deps.emit;
+    // 没吐过答复内容（正文/工具行）+ 该失败值得重发 → 重发本轮。
+    // 只吐过思考也算「没吐过」：思考是过程不是答复，重发前有
+    // `bot-turn-restart` 清场；吐过正文/工具行就不重发
+    // （重发＝给用户看两遍）。
+    if fail.retryable && !fail.emitted_body && *stream_retry < MAX_STREAM_RETRIES {
+        *stream_retry += 1;
+        audit(
+            crate::audit::AuditLevel::Warn,
+            "llm.stream_retry",
+            vec![
+                ("attempt", stream_retry.to_string()),
+                ("err", fail.err.to_string()),
+            ],
+        );
+        if stop.stopped() {
+            let hint = skill_finish(false, "用户停止");
+            return StreamFailureAction::Stopped(format!("⏹ 已停止{hint}"));
+        }
+        // 重发前清场：本轮已出的思考增量从气泡与落库事实里撤走
+        //（思考是追加渲染的，不清场用户会看到两段思考拼在一起）。
+        // 此时本轮工具尚未执行（工具执行发生在流成功之后），
+        // 折叠行本来就是空壳；历史轮的工具结果在 msgs 里，不受影响。
+        emit("bot-turn-restart", serde_json::json!({}));
+        return StreamFailureAction::Retry;
+    }
+    // 放弃重试：收尾技能（不留悬空 run）后上抛。
+    // 收尾原因由失败类型决定（流内错误 vs 流式中断），
+    // 回滚建议接到错误正文尾部——用户看得见才有用。
+    // 自动重试发生过就把「已重试仍败」补进文案：错误对象
+    // 出生在重试判定之前，自己不知道是不是重试后的那一发。
+    let retried_note = if *stream_retry > 0 {
+        format!("（已自动重试 {} 次仍失败）", stream_retry)
+    } else {
+        String::new()
+    };
+    let hint = skill_finish(false, fail.reason);
+    StreamFailureAction::Fail(fail.err.append_detail(&retried_note).append_detail(&hint))
 }
 
 /// 流完整性收尾状态：替代旧 `saw_done_or_finish: bool`，区分具体收尾来源。
@@ -316,9 +377,6 @@ where
             // 这里统一收口：还没向前端吐过内容 → 重发本轮；吐过了 → 收尾技能后
             // 上抛（重发会把用户已看到的正文/工具行再来一遍）。
             let mut stream_retry = 0usize;
-            // 局部绑定：清场事件经它发射（重发分支两次），也是一致性对拍
-            // 识别「前端 listen 的事件在 Rust 侧有人 emit」的形态之一
-            let emit = deps.emit;
             // 本轮 = 「请求 + 读流 + 收尾」。三段任一段失败都可能要求**重发本轮**
             // （换一条新连接重试同一请求），故三段收在同一个重发循环里——
             // `continue` 必须回到这里重发，而不是跳到下一轮（下一轮会带着
@@ -350,83 +408,32 @@ where
                 .await
                 {
                     Ok(sse) => sse,
-                    Err(fail) => {
-                        // 没吐过答复内容（正文/工具行）+ 该失败值得重发 → 重发本轮。
-                        // 只吐过思考也算「没吐过」：思考是过程不是答复，重发前有
-                        // `bot-turn-restart` 清场；吐过正文/工具行就不重发
-                        // （重发＝给用户看两遍）。
-                        if fail.retryable && !fail.emitted_body && stream_retry < MAX_STREAM_RETRIES
-                        {
-                            stream_retry += 1;
-                            audit(
-                                crate::audit::AuditLevel::Warn,
-                                "llm.stream_retry",
-                                vec![
-                                    ("attempt", stream_retry.to_string()),
-                                    ("err", fail.err.to_string()),
-                                ],
-                            );
-                            if stop.stopped() {
-                                let hint = skill_finish(false, "用户停止");
-                                return Ok((format!("⏹ 已停止{hint}"), collected_refs, msgs));
-                            }
-                            // 重发前清场：本轮已出的思考增量从气泡与落库事实里撤走
-                            //（思考是追加渲染的，不清场用户会看到两段思考拼在一起）。
-                            // 此时本轮工具尚未执行（工具执行发生在流成功之后），
-                            // 折叠行本来就是空壳；历史轮的工具结果在 msgs 里，不受影响。
-                            emit("bot-turn-restart", serde_json::json!({}));
+                    Err(fail) => match handle_stream_failure(fail, &mut stream_retry, stop, deps) {
+                        StreamFailureAction::Retry => {
                             tokio::time::sleep(LLM_RETRY_DELAY).await;
                             continue;
                         }
-                        // 放弃重试：收尾技能（不留悬空 run）后上抛。
-                        // 收尾原因由失败类型决定（流内错误 vs 流式中断），
-                        // 回滚建议接到错误正文尾部——用户看得见才有用。
-                        // 自动重试发生过就把「已重试仍败」补进文案：错误对象
-                        // 出生在重试判定之前，自己不知道是不是重试后的那一发。
-                        let retried_note = if stream_retry > 0 {
-                            format!("（已自动重试 {stream_retry} 次仍失败）")
-                        } else {
-                            String::new()
-                        };
-                        let hint = skill_finish(false, fail.reason);
-                        return Err(fail.err.append_detail(&retried_note).append_detail(&hint));
-                    }
+                        StreamFailureAction::Stopped(msg) => {
+                            return Ok((msg, collected_refs, msgs));
+                        }
+                        StreamFailureAction::Fail(err) => return Err(err),
+                    },
                 };
 
                 // 收尾侧：坏块可见化 / token 记账 / 流内错误判定 / 截断防线。
                 // 这里的失败与读侧同一处置：上游瞬时故障且没吐过答复内容 → 重发本轮。
                 match stream_round(sse, deps, expecting_selfcheck, expecting_final_selfcheck) {
                     Ok(rs) => break rs,
-                    Err(fail) => {
-                        if fail.retryable && !fail.emitted_body && stream_retry < MAX_STREAM_RETRIES
-                        {
-                            stream_retry += 1;
-                            audit(
-                                crate::audit::AuditLevel::Warn,
-                                "llm.stream_retry",
-                                vec![
-                                    ("attempt", stream_retry.to_string()),
-                                    ("err", fail.err.to_string()),
-                                ],
-                            );
-                            if stop.stopped() {
-                                let hint = skill_finish(false, "用户停止");
-                                return Ok((format!("⏹ 已停止{hint}"), collected_refs, msgs));
-                            }
-                            // 重发前清场（同读侧：思考是追加渲染，先撤已出的思考）
-                            emit("bot-turn-restart", serde_json::json!({}));
+                    Err(fail) => match handle_stream_failure(fail, &mut stream_retry, stop, deps) {
+                        StreamFailureAction::Retry => {
                             tokio::time::sleep(LLM_RETRY_DELAY).await;
                             continue;
                         }
-                        // 放弃重试：收尾技能（不留悬空 run）后上抛。
-                        let retried_note = if stream_retry > 0 {
-                            format!("（已自动重试 {stream_retry} 次仍失败）")
-                        } else {
-                            String::new()
-                        };
-                        let hint = skill_finish(false, fail.reason);
-                        return Err(fail.err.append_detail(&retried_note).append_detail(&hint));
-                    }
+                        StreamFailureAction::Stopped(msg) => {
+                            return Ok((msg, collected_refs, msgs));
+                        }
+                        StreamFailureAction::Fail(err) => return Err(err),
+                    },
                 }
             };
             if rs.stopped {
