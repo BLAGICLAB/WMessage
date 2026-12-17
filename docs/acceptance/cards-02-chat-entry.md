@@ -109,7 +109,7 @@
   2. 【可观测】步骤 3：该会话里用户消息与助手回复都在，顺序不变；助手侧不是空占位气泡。
   3. 【可观测】步骤 4 刷新后：同一轮的助手回复正文仍在（不是只剩用户消息那一半），且与刷新前逐字一致。
   4. 【可观测】刷新后没有出现同一段正文重复两遍（残缺视图被整段写回库的老问题不复现）。
-  5. 【可核对】`grep -rn "bot_history_save" src-tauri/src/lib.rs` **无命中**——该命令已随真源化（2026-11-06 批）断代删除，库里只剩 `bot_history_save_inner` / `bot_history_save_audited` 两个内部函数，不对外暴露（2026-11-25 更正：原判据写「grep 命中 src-tauri/src/」，那个命令早已不在，照原文查命令注册会判错）；现行落库口径三处 grep 命中：`grep -n "bot-msg-upserted" src-tauri/src/bot_chat.rs`（用户行与回合终稿经行内核 upsert 后广播，库里始终是这一轮的真源）、`grep -n "fn build_final_row" src-tauri/src/bot_chat.rs`（终稿行构造）、`grep -n "bot_history_replace_summary" src-tauri/src/bot_chat.rs`（摘要行投影）。
+  5. 【可核对】`grep -rn "bot_history_save" src-tauri/src/startup/commands.rs` **无命中**——该命令已随真源化（2026-11-06 批）断代删除，库里只剩 `bot_history_save_inner` / `bot_history_save_audited` 两个内部函数，不对外暴露（2026-11-25 更正：原判据写「grep 命中 src-tauri/src/」，那个命令早已不在，照原文查命令注册会判错）；现行落库口径三处 grep 命中：`grep -n "bot-msg-upserted" src-tauri/src/bot_chat.rs`（用户行与回合终稿经行内核 upsert 后广播，库里始终是这一轮的真源）、`grep -n "fn build_final_row" src-tauri/src/bot_chat.rs`（终稿行构造）、`grep -n "bot_history_replace_summary" src-tauri/src/bot_chat.rs`（摘要行投影）。
 - **证据**：截图（切走前 / 切回后 / 刷新后同一会话）+ `<data_dir>/bot.log` 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`chat.history_truncated` / `chat.history_save_truncated` 是历史截断事件，只在历史超限时出现；它不出现不等于本卡失败）
 - **缺口补验**：**L1 已验（2026-11-25）**：用户行与终稿落库真源、上下文从库重建、按 client_msg_id 幂等 upsert（bot_chat/user_turn_tests.rs）+ 现行落库口径三处 grep 命中（bot_history_save 命令已随真源化断代删除，库里只剩同名内部函数）+ 不重复（ChatPanel.inflight.test.tsx「在途回灌：同号事件再从实时通道来一次 → 不重复叠加」「二次回灌窗口与本地游标不连续 → 清残迹整轮重建，旧文不混入」+ ChatPanel.stream.test.tsx「bot-think-delta 走序号去重闸：回灌重放与实时重叠的同一条增量只累加一次」）；**仍缺**：判据 3/4 的「刷新窗口后逐字一致、同一段正文不重复两遍」无用例（jsdom 侧覆盖的是事件投影与在途回灌，不覆盖 webview 重载后的整轮还原）；实机切页与刷新结果未跑
@@ -176,9 +176,9 @@
   3. 【可观测】步骤 3：主窗口被推到最前（可见且盖在别的应用窗口之上），同时切到聊天页。
   4. 【可观测】步骤 4：再点「打开聊天」不叠出第二个窗口，窗口数不变。
   5. 【可观测】步骤 4：点「打开聊天」不切走当前会话（空载荷只切视图）。
-  6. 【可核对】`grep -n "tray_open\|tray_chat" src-tauri/src/lib.rs` 三项菜单 id 齐全；`grep -n "bring_main_to_front" src-tauri/src/lib.rs` 在 `tray_chat` 分支被调用。
+  6. 【可核对】`grep -n "tray_open\|tray_chat" src-tauri/src/startup/services.rs` 三项菜单 id 齐全；`grep -n "bring_main_to_front" src-tauri/src/startup/services.rs` 在 `tray_chat` 分支被调用。
 - **证据**：截图（托盘菜单展开态）+ 录屏（主窗口置顶瞬间）
-- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "tray_chat" src-tauri/src/lib.rs`：菜单项不在 = 卡片过期）
+- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "tray_chat" src-tauri/src/startup/services.rs`：菜单项不在 = 卡片过期）
 - **缺口补验**：托盘「打开聊天」推到最顶层并发空载荷事件未验
 
 ### ACC-C-09 · 聊天区不再有「选任务模式」与任务引用块

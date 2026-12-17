@@ -50,7 +50,7 @@
   4. 【可核对】`curl -N "http://127.0.0.1:<端口>/api/events" -H "Authorization: Bearer <令牌>"` 建立的连接响应头是 `Content-Type: text/event-stream`；步骤 3 里新建任务卡后，SSE 流收到该任务的事件。
   5. 【可核对】步骤 4：换令牌后旧 token 立刻失效（`/api/tasks` 返回 401），新 token 返回 200。
   6. 【可核对】步骤 5：关掉开关后该端口不再 LISTEN（`lsof -nP -iTCP:<端口> -sTCP:LISTEN` 无输出）。
-  7. 【可核对】`grep -n "api_start\|api_stop\|api_status\|api_rotate_token" src-tauri/src/lib.rs` 四个命令齐全；`grep -n "verify_bearer" src-tauri/src/api_auth.rs` 命中鉴权口径。
+  7. 【可核对】`grep -n "api_start\|api_stop\|api_status\|api_rotate_token" src-tauri/src/startup/commands.rs` 四个命令齐全；`grep -n "verify_bearer" src-tauri/src/api_auth.rs` 命中鉴权口径。
   8. 【可核对】令牌落盘在 `<data_dir>/runtime/flags/api-token.txt`（权限 0600），开关标志在 `<data_dir>/runtime/flags/api-enabled.flag`——不落明文配置。
   9. 【可审计】服务异常时 `<data_dir>/bot.log` 中出现 `api.handler_panic`（处理器 panic）或 `api.recv_error`（连接错误）（检索命令：`grep -F "api.handler_panic" "<data_dir>/bot.log" | tail -20`）。
 - **证据**：截图（本地 HTTP API 卡）+ 每条 `curl` 的状态码与响应体 + `<data_dir>/bot.log` 片段
@@ -201,10 +201,10 @@
   3. 【可观测】按 `Cmd+Ctrl+N`：主窗口被唤起，并直接进入新建任务的标题编辑态（任务编辑浮窗打开、焦点在标题输入框），不需要再点一次「新建任务」。
   4. 【可观测】按 `Cmd+Ctrl+T`：主题切换一次（浅色 ↔ 深色），且切换结果持久化——重开应用仍是切换后的态。
   5. 【可观测】步骤 4：快捷键被别的应用占用时，wmessage **照常启动**（不崩、不卡在启动页），只有日志里有注册失败告警。
-  6. 【可核对】`grep -n "hotkey_mods" -A 5 src-tauri/src/lib.rs` 命中——macOS 用 Cmd+Ctrl，Windows/Linux 用 Ctrl+Alt。
-  7. 【可核对】`grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/lib.rs` 三处齐全；注册失败只 `log::warn!` 不让启动失败。
+  6. 【可核对】`grep -n "hotkey_mods" -A 5 src-tauri/src/startup/services.rs` 命中——macOS 用 Cmd+Ctrl，Windows/Linux 用 Ctrl+Alt。
+  7. 【可核对】`grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/startup/services.rs` 三处齐全；注册失败只 `log::warn!` 不让启动失败。
 - **证据**：录屏（三次按键的前后对照）+ 截图（唤起态 / 标题编辑态 / 主题切换态）
-- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/lib.rs`：键位不在 = 卡片过期；键位在但按了没反应 = 应用侧回归）
+- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/startup/services.rs`：键位不在 = 卡片过期；键位在但按了没反应 = 应用侧回归）
 - **缺口补验**：无实机卡：三个全局快捷键未验
 
 ### ACC-P-09 · UI 体系：nm 组件类 + 深浅色三态 + a11y 基线
@@ -306,7 +306,7 @@
 - **步骤**：
   1. 后端面：跑 `cargo test --lib -- db::trace`（rollback 三支五例：modify 恢复/漂移拒/篡改快照拒 + delete 恢复与防覆盖 + create 撤销进回收站与漂移拒；回合聚合一例 modify+delete 恢复 create 漂移跳过；孤儿清扫一例 live/orphan-old/orphan-new 三态）。
   2. 组件面：`grep -n "onTurnRollback" src/components/ChatPanel/ChatPanel.tsx src/components/ChatPanel/MessageList.tsx` 命中（弹层接线在案）；`grep -n 'c.kind === "delete"' src/components/TracePanel/TracePanel.tsx` 命中（三 kind 判定）。
-  3. 对拍：`grep -n "bot_turn_rollback" src-tauri/src/lib.rs` 命中（命令注册在案）。
+  3. 对拍：`grep -n "bot_turn_rollback" src-tauri/src/startup/commands.rs` 命中（命令注册在案）。
 - **判据**：
   1. 【可核对】delete 回滚：目标被重建 → 拒且重建内容原样保留；已删 → 快照按字节恢复全文。
   2. 【可核对】create 撤销：内容与 after_sha 一致 → 移入系统回收站；漂移 → 拒。
@@ -342,7 +342,7 @@
 - **前置**：per-server `allowElicitation` 默认 false（默认行为=rmcp 自动 Decline，零变化）；需要一个会发 elicitation 的 HTTP MCP server
 - **步骤**：
   1. 后端面：跑 `cargo test --lib -- bot::mcp::elicit`（四例：多字段与未知字段类型 Decline / URL 模式与无在途调用 Decline / elicit_respond 唤醒 waiter 且同 qid 二次应答报不存在 / **桥接 handler 声明 form 能力且默认 handler 不声明**）。
-  2. 组件面：`grep -n "elicit_respond" src/components/ChatPanel/AskCard.tsx src-tauri/src/lib.rs` 命中（应答分叉 + 命令注册在案）；`grep -n "allow_elicitation" src-tauri/src/bot/mcp/config.rs src-tauri/src/bot/mcp/manager.rs` 命中（开关 + handler 注入在案）。
+  2. 组件面：`grep -n "elicit_respond" src/components/ChatPanel/AskCard.tsx src-tauri/src/startup/commands.rs` 命中（应答分叉 + 命令注册在案）；`grep -n "allow_elicitation" src-tauri/src/bot/mcp/config.rs src-tauri/src/bot/mcp/manager.rs` 命中（开关 + handler 注入在案）。
   3. 对拍：`grep -n "source.*mcp_elicit" src-tauri/src/bot/mcp/elicit.rs src/components/ChatPanel/askStore.ts` 命中（来源标记两侧一致）。
   4. 实机端到端：官方 MCP TypeScript SDK（1.32.2）写 elicit 服务器（`server.elicitInput()` + `StreamableHTTPServerTransport`，**按会话复用**），主聊天调它的工具 → 开关开/关各跑一次。
 - **判据**：
@@ -383,7 +383,7 @@
 - **前置**：需要一个支持 OAuth 2.1（授权码 + PKCE）的 HTTP MCP 服务器；未配置 OAuth 的服务器行为零变化
 - **步骤**：
   1. 后端面：跑 `cargo test --lib -- bot::mcp::oauth`（五例：PKCE 对合法性（S256 base64url + CSPRNG 两次不同）/ 回调解析三字段 + urldecode / TokenBlob roundtrip 与过期窗判定 / 授权服务器根推导（9728 → 根回退）/ token 响应解析含缺字段拒）。
-  2. 组件面：`grep -n "mcp_oauth_login" src-tauri/src/lib.rs src/components/SettingsPage/McpPanel.tsx` 命中（命令注册 + 登录按钮在案）。
+  2. 组件面：`grep -n "mcp_oauth_login" src-tauri/src/startup/commands.rs src/components/SettingsPage/McpPanel.tsx` 命中（命令注册 + 登录按钮在案）。
   3. 对拍：`grep -n "mcp-oauth:" src-tauri/src/bot/mcp/oauth.rs src-tauri/src/bot/mcp/secrets.rs` 命中（独立 keyring 条目在案）。
 - **判据**：
   1. 【可核对】非 HTTP 传输调 mcp_oauth_login → 明确报错；state 不匹配的回调 → 拒（伪造防线）。
@@ -422,7 +422,7 @@
   7. 【可核对】提醒行的下次时间取持久化的 remind_at，不在前端解析 schedule（`grep -n "fn next_fire_at" -A 4 src-tauri/src/bot_scheduler.rs` 命中后端单源计算）。
   8. 【可观测】步骤 10：通知未授权时**只在提醒 tab**出现提示条（作业不依赖系统通知，不提示）；查不到授权状态不算未授权（不报假警）；「重新检查」能复查并让提示条消失（`grep -n "isPermissionGranted" src/components/SchedulePage/SchedulePage.tsx` 命中）。
 - **证据**：两个标签的截图（含计数）+ 提醒行截图（灰态/已暂停/编辑面板）+ reminders 表查询输出 + bot.log 事件行
-- **失败处置**：先分清「应用坏了」还是「卡片过期」——`grep -n "reminder_set_enabled" src-tauri/src/lib.rs` 命中 = 命令注册在；不命中 = 卡片过期
+- **失败处置**：先分清「应用坏了」还是「卡片过期」——`grep -n "reminder_set_enabled" src-tauri/src/startup/commands.rs` 命中 = 命令注册在；不命中 = 卡片过期
 - **缺口补验**：实机 2026-11-15 已验：提醒页签分组 + 行操作、到点系统通知真弹 + 触发即删（一次性）、每日提醒推进/暂停恢复重算不补响/改期重算/过期丢弃全过。**仍缺**：M196 未授权提示条半面环境受限（驱动 System Settings 超预算，组件测试钉渲染）；提醒到点实际响铃未验
 
 ### ACC-P-23 · 自定义厂商与本地模型服务（免鉴权）
@@ -493,7 +493,7 @@
 - **判据**：
   1. 【可核对】快照一致性走 SQLite 在线备份 API——`grep -n "rusqlite::backup::Backup" src-tauri/src/db/backup.rs` 命中（裸拷在并发写窗口会撕裂）。
   2. 【可核对】暂存库过 quick_check 才写标记——`grep -n "quick_check_result" src-tauri/src/db/backup.rs` 在 restore_stage_in 内命中。
-  3. 【可核对】启动替换在一切 open_db 之前——`grep -n "apply_pending_restore" src-tauri/src/lib.rs` 命中 setup 首段；旧边车随旧库走（`for ext in ["-wal", "-shm"]`）。
+  3. 【可核对】启动替换在一切 open_db 之前——`grep -n "apply_pending_restore" src-tauri/src/startup/services.rs` 命中 setup 首段；旧边车随旧库走（`for ext in ["-wal", "-shm"]`）。
   4. 【可观测】审计留痕——`db.backup` / `db.backup_inspected` / `db.restore_staged` / `db.restore_applied` 在 bot.log 可查。
   5. 【可核对】sha 闸 fail-closed——`grep -n "备份包已损坏" src-tauri/src/db/backup.rs` 命中拒收路径。
 - **证据**：备份包清单输出 + 预览弹窗截图 + 重启前后数据对比查询
@@ -542,7 +542,7 @@
   2. 【可核对】干净收掉历史告警——`grep -n "resolve_service_alert" src-tauri/src/db/integrity.rs` 命中成功分支。
   3. 【可核对】open_db 失败文案带目录——`grep -n "数据库打开失败（数据目录" src-tauri/src/db/mod.rs` 命中。
   4. 【可核对】schema 序列单事务——`grep -n "unchecked_transaction" src-tauri/src/db/mod.rs` 命中 open_db_inner；`grep -n "apply_schema_failure_rolls_back" src-tauri/src/db/tests/schema_tx.rs` 命中回滚锚点。
-  5. 【可核对】journal replay 提前——`grep -n "replay_pending_at_startup" src-tauri/src/lib.rs` 命中 setup 段。
+  5. 【可核对】journal replay 提前——`grep -n "replay_pending_at_startup" src-tauri/src/startup/background.rs` 命中 setup 段。
 - **证据**：告警截图 + bot.log 事件行 + 损坏注入前后的备份对照
 - **失败处置**：告警没弹先查通知中心的 service_alert 过滤；损坏注入误伤真实库时用 ACC-P-25 的备份恢复
 - **缺口补验**：实机未跑（损坏注入/打开失败注入两条注入路径）
@@ -638,7 +638,7 @@
 - **判据**：
   1. 【可核对】探针命令——`grep -n "onboarding_probe" src-tauri/src/bot_desktop.rs` 命中三项后端探针（macOS 双权限 C 查询 + 模型目录）。
   2. 【可核对】一次性关闭——`grep -n "wmessage-onboarding-dismissed" src/components/SettingsPage/OnboardingCard.tsx` 命中 localStorage 口径。
-  3. 【可核对】托盘 template——`grep -n "icon_as_template" src-tauri/src/lib.rs` 命中。
+  3. 【可核对】托盘 template——`grep -n "icon_as_template" src-tauri/src/startup/services.rs` 命中。
 - **证据**：检查卡截图（含未就绪项）+ 深浅色菜单栏对比截图
 - **缺口补验**：实机未跑（新装机流程/托盘观感）
 

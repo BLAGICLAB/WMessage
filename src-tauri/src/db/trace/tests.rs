@@ -373,7 +373,7 @@ fn retention_sweep_is_wired_into_app_startup() {
         TRACE_RETENTION_DAYS, 30,
         "设置页公示的默认保留期，改它要连提示文案一起改"
     );
-    let lib_src = include_str!("../../lib.rs");
+    let lib_src = include_str!("../../startup/background.rs");
     assert!(
         lib_src.contains("db::trace::spawn_retention_sweep"),
         "启动路径必须挂上保留期清扫，否则公示的保留期无人执行"

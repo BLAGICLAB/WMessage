@@ -92,8 +92,8 @@ def test_every_config_write_path_migrates_mcp_secrets_first(violations):
 
 
 def test_migration_is_invoked_at_startup_and_mcp_commands():
-    """启动迁移（lib.rs）与 MCP 写路径迁移（mcp/commands.rs）两处显式调用点必须存在。"""
-    lib = (SRC / "lib.rs").read_text()
-    assert f"{MIGRATE_FN}(" in lib, "lib.rs 启动迁移缺失"
+    """启动迁移（startup/background.rs）与 MCP 写路径迁移（mcp/commands.rs）两处显式调用点必须存在。"""
+    startup_src = "\n".join(p.read_text() for p in sorted((SRC / "startup").glob("*.rs")))
+    assert f"{MIGRATE_FN}(" in startup_src, "startup 启动迁移缺失"
     mcp_cmds = (SRC / "bot/mcp/commands.rs").read_text()
     assert f"{MIGRATE_FN}(" in mcp_cmds, "mcp/commands.rs 写路径迁移缺失"

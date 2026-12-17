@@ -678,7 +678,7 @@ mod tests {
     /// 接线守卫：开关命令必须注册进 invoke_handler
     #[test]
     fn ui_flag_commands_are_registered() {
-        let src = include_str!("../lib.rs");
+        let src = include_str!("../startup/commands.rs");
         assert!(
             src.contains("crate::ui::ui_get_enabled"),
             "ui_get_enabled 必须注册进 invoke_handler"

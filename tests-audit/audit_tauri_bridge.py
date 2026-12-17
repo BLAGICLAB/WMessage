@@ -18,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 LIB_RS = (ROOT / "src-tauri/src/lib.rs").read_text()
+COMMANDS_RS = (ROOT / "src-tauri/src/startup/commands.rs").read_text()
 RUST_SRC = {
     str(p.relative_to(ROOT)): p.read_text()
     for p in (ROOT / "src-tauri/src").glob("**/*.rs")
@@ -31,8 +32,8 @@ TS_SRC = {
 
 def registered_commands():
     """invoke_handler(tauri::generate_handler![ ... ]) 里的命令名（取路径末段）"""
-    m = re.search(r"generate_handler!\[(.*?)\]\s*\)", LIB_RS, re.S)
-    assert m, "lib.rs 未找到 invoke_handler generate_handler! 块"
+    m = re.search(r"generate_handler!\[(.*?)\]", LIB_RS + "\n" + COMMANDS_RS, re.S)
+    assert m, "lib.rs / startup/commands.rs 未找到 invoke_handler generate_handler! 块"
     cmds = set()
     for entry in m.group(1).split(","):
         entry = entry.strip()

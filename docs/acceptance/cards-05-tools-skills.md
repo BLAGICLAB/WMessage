@@ -32,7 +32,7 @@
   9. 【可观测】步骤 6：「环境信息」段只给**概览**——文件数 + 「累计 +N / -M 行」一行，**不列文件清单**；清单入口是「在右侧栏看改动清单 →」一行跳转，点了落到右侧栏文件页的「改动」子页。
   10. 【可核对】`grep -c "rusqlite" src-tauri/src/bot/plan_state.rs` 返回 0 —— 计划状态存进程内会话表、**不入库**（`static PLANS: OnceLock<Mutex<HashMap<..>>>`）。
   11. 【可观测】步骤 8：关掉再打开浮层，计划清单仍在——面板挂载时用 `bot_plan_state` 拉快照，不靠事件回放。
-  12. 【可核对】`grep -n "bot_plan_state" src-tauri/src/lib.rs` 命中命令注册；`grep -n "applyEvent\|applySnapshot" src/components/ChatPanel/planStore.ts` 命中「事件=变化流、命令=状态源」两条写入口，且两条都按 `updatedAt` 比新旧（旧的不许盖新的）。
+  12. 【可核对】`grep -n "bot_plan_state" src-tauri/src/startup/commands.rs` 命中命令注册；`grep -n "applyEvent\|applySnapshot" src/components/ChatPanel/planStore.ts` 命中「事件=变化流、命令=状态源」两条写入口，且两条都按 `updatedAt` 比新旧（旧的不许盖新的）。
 - **证据**：截图（浮层三段 + 三态图标 + 过期提示 + 环境信息概览）+ <data_dir>/bot.log 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "bot-plan" src-tauri/src` 确认事件名还在源码里（`bot-plan` grep 不到 = 卡片过期；grep 得到但机器上无事件 = 应用侧回归）
 - **缺口补验**：**L1 已验（2026-11-25）**：三段与三态渲染、无计划时的空态、命令回包比事件旧不覆盖、过期标记、bot-plan 事件会话过滤与在途回灌（PlanPanel.test.tsx 10 例 + ChatPanel.plan.test.tsx 3 例）+ 后端「任一时刻只允许一条正在做」与入参不合法不留半份状态（plan_state.rs + bot/tools/plan.rs）；判据 9 的「环境信息只给概览、不列文件清单」（PlanPanel.test.tsx 断言 +12/-3 在、文件名 a.rs 不在）；**仍缺**：不新增独立 OS 窗口无用例；判据 9 的「清单入口点了之后真落到右侧栏『改动』子页」只断言了回调被调、没断言真实导航；实机浮层观感与 bot-plan 审计行未跑
@@ -369,7 +369,7 @@
   6. 点右侧栏文件页的「打开产物文件夹（AI_Gen_Files）」→ 看系统文件管理器打开的是不是同一个目录。
   7. 让机器人跑一个会产出文件的 Python 脚本 → 看产物是不是也落在同一目录。
 - **判据**：
-  1. 【可核对】`grep -n "fn gen_dir" -A 8 src-tauri/src/db/paths.rs` 命中——产物目录唯一入口是 `<data_dir>/AI_Gen_Files`，**解析即建**（`create_dir_all`），启动时预建（`grep -n "gen_dir(app.handle())" src-tauri/src/lib.rs` 命中启动预建调用）。
+  1. 【可核对】`grep -n "fn gen_dir" -A 8 src-tauri/src/db/paths.rs` 命中——产物目录唯一入口是 `<data_dir>/AI_Gen_Files`，**解析即建**（`create_dir_all`），启动时预建（`grep -n "gen_dir(app.handle())" src-tauri/src/startup/background.rs` 命中启动预建调用）。
   2. 【可观测】步骤 1：应用刚启动完，产物目录就已存在（不用先生成任何东西）。
   3. 【可观测】步骤 2/3：同名产物落成 `周报.docx`、`周报 (1).docx`、`周报 (2).docx` —— **同名加 `(n)`，永不覆盖**。
   4. 【可核对】`grep -n "fn gen_out_path_in" -A 18 src-tauri/src/py/document.rs` 命中——命名循环从 `(1)` 起递增，`while candidate.exists()` 保证不覆盖既有文件。

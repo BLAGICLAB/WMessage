@@ -1,15 +1,18 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 364 个文件、约 16.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 368 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (1384)         模块总表、Tauri setup、invoke_handler 注册、托盘/快捷键、退出清理
-│                        （setup 里另起清扫：上次被杀留下的 app_runs running 僵尸行）
-├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（lib.rs setup `app.manage` 注入）：
+├── lib.rs (750)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
+├── startup/mod.rs (19)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
+├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
+├── startup/background.rs (263) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
+├── startup/commands.rs (206) invoke_handler 命令注册清单（generate_handler!）
+├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
 ├── error.rs             CommandError 结构化错误（code=CommandErrorCode 枚举/message/recoverable），全命令统一
@@ -110,7 +113,7 @@ src-tauri/src/
 │                        双表 CRUD（DDL 在 db/migrations.rs ensure_meta_tables，open_db 幂等建表）+
 │                        8 个 meta_* 命令；user_custom 行永不被同步覆盖（ON CONFLICT WHERE 守卫）
 └── meta/sync.rs         models.dev 同步：parse_models_dev 纯函数 + sync_models_dev
-                         （shared_llm_client + 30s 超时；lib.rs setup 后台 spawn，失败仅审计不阻断）
+                         （shared_llm_client + 30s 超时；startup/background.rs 后台 spawn，失败仅审计不阻断）
 │
 │─ 本地 HTTP API（127.0.0.1 微服务，与 bot 解耦，只操作任务数据）
 ├── api.rs               trait TaskStore + MemStore(测试) + TauriStore(生产)
@@ -716,7 +719,7 @@ src-tauri/src/
 
 ### 2.1 运行期全局状态（阶段 3 收口，2026-09-13）
 
-单一入口 **`app_state.rs`**：`AppState` 由 `lib.rs` setup `app.manage(AppState::default())` 注入，
+单一入口 **`app_state.rs`**：`AppState` 由 `startup/services.rs` setup `app.manage(AppState::default())` 注入，
 各模块用 `try_state` 取值（缺失则退回进程级兜底实例，语义不变）。已收口 **15 张执行期表**：
 
 | 字段 | 原位置 | 持有者 / 清理 |
@@ -795,7 +798,7 @@ src-tauri/src/
 bot_chat(编排) → bot_model_loop(决策) → bot::execute_tool(分发；表在 bot/registry.rs)
     → bot/tools.rs 内部 tool_* / bot_fs / bot_web / bot_py / ocr / memory / bot_skills(实现)
 bot_anthropic  只被 bot_model_loop 边界调用
-app_state  运行期表容器（lib.rs 注入；各层 try_state 取）
+app_state  运行期表容器（startup/services.rs 注入；各层 try_state 取）
 db / audit / paths / error   全员共享底座
 ```
 
@@ -908,7 +911,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 364 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 368 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1022,6 +1025,10 @@ flowchart TD
 - `paths.rs`
 - `profile.rs`
 - `prompt_builder.rs`
+- `startup/background.rs`
+- `startup/commands.rs`
+- `startup/mod.rs`
+- `startup/services.rs`
 - `tag_similar.rs`
 - `task_autotag.rs`
 - `task_out.rs`

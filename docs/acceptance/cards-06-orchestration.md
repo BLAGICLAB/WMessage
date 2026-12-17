@@ -138,7 +138,7 @@
   6. 【可观测】步骤 6：同名导入**被拒**且错误文案说明「已存在：不会静默覆盖」；被导入的那份内容没被换掉（导出后与导入前逐字一致）。
   7. 【可观测】步骤 7：导出的文件是**落盘原文**——行内注释（含 `#` 开头的行）原样保留，不是重新序列化的结果。
   8. 【可观测】步骤 3：坏文件那行**仍可导出**（导出键不禁用）——坏在 YAML 或字段上，原文往往正是要手改的东西。
-  9. 【可核对】`grep -n "onions_list\|onions_import\|onions_export" src-tauri/src/lib.rs` 命中三条命令注册；`grep -n "check_import_contract" -A 25 src-tauri/src/bot_onions.rs` 命中判定核（后缀 → 名字闸 → 解析校验 → 文件名与 `onion_id` 一致），命令与单测共用同一个核。
+  9. 【可核对】`grep -n "onions_list\|onions_import\|onions_export" src-tauri/src/startup/commands.rs` 命中三条命令注册；`grep -n "check_import_contract" -A 25 src-tauri/src/bot_onions.rs` 命中判定核（后缀 → 名字闸 → 解析校验 → 文件名与 `onion_id` 一致），命令与单测共用同一个核。
   10. 【可核对】`grep -n "不会静默覆盖" src-tauri/src/bot_onions.rs` 命中同名拒；`grep -n "落盘原文" src-tauri/src/bot_onions.rs` 命中导出按原文写盘。
 - **证据**：截图（配置档列表 + 坏文件行 + 导入被拒提示）+ 导出文件的编辑器截图（注释还在）+ grep 终端输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件，改用源码检索分家：`grep -n "check_import_contract" src-tauri/src/bot_onions.rs` 命中 = 契约还在；不命中 = 卡片过期
@@ -247,7 +247,7 @@
   6. 【可观测】步骤 5：数据管理卡公示执行痕迹保留期（默认 30 天），并有手动清理入口；点完给出清理条数或「无过期痕迹」的明确回执，不是静默无反应。
   7. 【可审计】步骤 5：有痕迹被删时 `<data_dir>/bot.log` 中出现 `trace.retired`，行里带 `removed=`（删掉条数）与 `days=`（按的天数）；没有过期痕迹时**不产生**这一条（`removed=0` 不写）。
   8. 【可审计】步骤 6：启动后自动清扫发生时 `<data_dir>/bot.log` 中同样出现 `trace.retired`（启动一次 + 每天一次，两条触发共用同一口径）。
-  9. 【可核对】`grep -n "spawn_retention_sweep" src-tauri/src/lib.rs` 命中启动即跑；`grep -n "fn retire_traces_before_days" -A 20 src-tauri/src/db/trace.rs` 命中手动与自动共用的清理内核；`grep -n "trace.retention_days" src-tauri/src/bot/params.rs` 命中参数表里的保留期那一行。
+  9. 【可核对】`grep -n "spawn_retention_sweep" src-tauri/src/startup/background.rs` 命中启动即跑；`grep -n "fn retire_traces_before_days" -A 20 src-tauri/src/db/trace.rs` 命中手动与自动共用的清理内核；`grep -n "trace.retention_days" src-tauri/src/bot/params.rs` 命中参数表里的保留期那一行。
   10. 【可核对】`grep -n "KIND_MEMORY\|KIND_TASK_QUESTION" src-tauri/src/notifications.rs` 命中通知 kind 常量（决策消息落库按 kind 分类，不是一锅粥）。
 - **证据**：截图（执行详情面板 + 回滚前后 + 通知收件箱三类卡 + 数据管理保留期卡）+ `<data_dir>/bot.log` 片段（`file.rollback` / `trace.export` / `trace.retired`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`file.rollback` / `trace.export` / `trace.retired` 三个都 grep 得到才算名还在）
@@ -352,7 +352,7 @@
 - **判据**：
   1. 【可核对】步骤 1-3 每步的查询输出与所述一致；`session_id` 唯一索引存在（`grep -n "idx_work_items_session" src-tauri/src/db/work_items.rs`）。
   2. 【可观测】步骤 4：`stage=failed` 且 error 文案含「进程重启」；调度 tick 的陈旧清扫不误伤 `awaiting_answer` 行（`grep -n "sweep_stale_working" src-tauri/src/bot_scheduler.rs` 命中 30s tick 接线）。
-  3. 【可核对】聚合面命令注册（2026-11-24 更正：原写 `work_items_list` / `work_items_needing_human` 两命令，已随 2026-11-16 的死代码清零 90f1b61e 删除——照原 grep 命中 0 会被误判成「卡片过期」）：`grep -n "needs_attention_list" src-tauri/src/lib.rs` 命中；「需要人处理」聚合面由这一个命令提供（person 族阶段的行 + 失败/超限的 subagent + 失败的作业，查询时聚合）。
+  3. 【可核对】聚合面命令注册（2026-11-24 更正：原写 `work_items_list` / `work_items_needing_human` 两命令，已随 2026-11-16 的死代码清零 90f1b61e 删除——照原 grep 命中 0 会被误判成「卡片过期」）：`grep -n "needs_attention_list" src-tauri/src/startup/commands.rs` 命中；「需要人处理」聚合面由这一个命令提供（person 族阶段的行 + 失败/超限的 subagent + 失败的作业，查询时聚合）。
 - **证据**：work_items 表查询输出（各步骤）+ 重启前后对比 + grep 终端输出
 - **失败处置**：`grep -n "upsert_for_session" src-tauri/src/bot_chat/flow.rs` 命中 = 接线在；不命中 = 卡片过期
 

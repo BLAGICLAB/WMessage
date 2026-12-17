@@ -221,7 +221,7 @@ fn frontend_snapshot_write_path_is_retired() {
         !history.contains("bot_history_save"),
         "前端不得再调用 bot_history_save"
     );
-    let lib = include_str!("../lib.rs");
+    let lib = include_str!("../startup/commands.rs");
     assert!(
         !lib.contains("bot_history::bot_history_save,"),
         "bot_history_save 命令已断代删除，不得再注册"

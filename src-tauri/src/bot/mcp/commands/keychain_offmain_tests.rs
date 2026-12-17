@@ -373,7 +373,7 @@ fn mcp_sync_commands_never_reach_the_keychain() {
 
 #[test]
 fn startup_mcp_materialize_runs_off_the_main_thread() {
-    let code = code_only(include_str!("../../../lib.rs"));
+    let code = code_only(include_str!("../../../startup/background.rs"));
     let at = code
         .find("bot::mcp::builtin::materialize_at_startup")
         .expect("启动期应补写内置 MCP 条目");

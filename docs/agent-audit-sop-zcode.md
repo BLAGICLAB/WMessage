@@ -569,7 +569,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 
 #### L. 崩溃一致性
 
-真值：`src-tauri/src/lib.rs` setup 序列 + `db/work_items.rs`（清扫）
+真值：`src-tauri/src/startup/` setup 序列 + `db/work_items.rs`（清扫）
 + `db/bot_sessions.rs::bot_session_delete_inner`（删除级联）。
 
 - [ ] **启动恢复序列**逐条在场：app_runs 僵尸行（2h）→ MCP 对齐 → migration
