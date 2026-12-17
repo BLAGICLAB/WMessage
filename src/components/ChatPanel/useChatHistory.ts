@@ -7,6 +7,7 @@
 import { useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { handleCommandError } from "../../lib/errorHandler";
+import type { BotHistoryRow } from "../../lib/botHistory";
 import type { FileChangeLite, Msg, Session, TaskRef, ToolCall } from "./types";
 import * as streamState from "./streamState";
 import * as askStore from "./askStore";
@@ -65,17 +66,7 @@ export function useChatHistory(params: ChatHistoryParams) {
     }
   };
   const rowsToMsgs = (
-    rows: {
-      msgId?: string | null;
-      role: string;
-      content: string;
-      refsJson?: string | null;
-      thinking?: string | null;
-      toolsJson?: string | null;
-      turnStatus?: string | null;
-      fileChangesJson?: string | null;
-      traceId?: number | null;
-    }[],
+    rows: BotHistoryRow[],
     sid?: string | null,
   ): Msg[] =>
     rows.map((r, i) => ({
@@ -103,18 +94,9 @@ export function useChatHistory(params: ChatHistoryParams) {
   const loadFinalText = useCallback(
     async (sid: string, attempt = 0, startedAt = Date.now()) => {
       try {
-        const rows = await invoke<
-          {
-            msgId?: string | null;
-            role: string;
-            content: string;
-            refsJson?: string | null;
-            thinking?: string | null;
-            toolsJson?: string | null;
-            fileChangesJson?: string | null;
-            traceId?: number | null;
-          }[]
-        >("bot_history_load", { sessionId: sid });
+        const rows = await invoke<BotHistoryRow[]>("bot_history_load", {
+          sessionId: sid,
+        });
         const msgs = rowsToMsgs(rows ?? [], sid);
         const last = msgs[msgs.length - 1];
         if (

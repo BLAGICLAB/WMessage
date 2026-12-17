@@ -9,6 +9,7 @@ import { useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Download, Upload, X } from "lucide-react";
 import { Modal } from "../../ui/Modal";
+import { formatBytes } from "../../format";
 import {
   App,
   PackagePreview,
@@ -18,12 +19,6 @@ import {
   listAppVersions,
 } from "../../lib/apps";
 import { formatCommandError } from "../../lib/errorHandler";
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
 
 function DialogShell({
   title,
@@ -250,7 +245,7 @@ export function ImportAppDialog({
             <p className="mt-1 text-[11px] text-[var(--t5)]">
               导出自 {preview.manifest.exportedBy.platform} · wmessage{" "}
               {preview.manifest.exportedBy.appVersion} · 包大小{" "}
-              {fmtBytes(preview.totalBytes)}
+              {formatBytes(preview.totalBytes)}
               {a.timeoutSecs != null && ` · 单次最长 ${a.timeoutSecs} 秒`}
             </p>
           </div>
@@ -298,7 +293,7 @@ export function ImportAppDialog({
                 >
                   <span className="min-w-0 flex-1 truncate">{f.path}</span>
                   <span className="shrink-0 tabular-nums text-[var(--t5)]">
-                    {fmtBytes(f.bytes)}
+                    {formatBytes(f.bytes)}
                   </span>
                 </li>
               ))}

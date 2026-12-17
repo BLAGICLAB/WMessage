@@ -6,9 +6,9 @@ export interface NotificationItem {
   /**
    * service_alert = 受管服务告警（只告知不决策）；
    * reminder = 提醒已投递的留档行（出生即 done，只回看不操作）。
-   * 与 Rust notifications::KIND_* 一一对应——新增 kind 必须同步两处穷举映射
-   * （NotificationsPage 的 KIND_META、HomePanels 的 KIND_LABEL），漏一处
-   * 通知页渲染到该行即整页崩（Record 索引取到 undefined）。
+   * 与 Rust notifications::KIND_* 一一对应——新增 kind 必须同步单一穷举映射
+   * KIND_META（src/lib/notificationMeta.tsx，通知中心与首页共用），漏项即
+   * 编译期报错；运行时仍须防老库脏值导致 Record 索引取到 undefined。
    */
   kind:
     | "memory_proposal"

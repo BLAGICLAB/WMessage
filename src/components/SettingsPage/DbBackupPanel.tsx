@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { DatabaseBackup, Upload, X } from "lucide-react";
 import { Modal } from "../../ui/Modal";
+import { formatBytes } from "../../format";
 import { formatCommandError } from "../../lib/errorHandler";
 import {
   backupDbToFile,
@@ -21,12 +22,6 @@ import {
   type DbBackupPreview,
   type DiskUsageEntry,
 } from "../../storage";
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -95,7 +90,7 @@ export function DbBackupPanel() {
       if (typeof target !== "string") return; // 用户取消
       const r = await backupDbToFile(target);
       setMsg(
-        `备份完成：${r.tableKinds} 张表共 ${r.tablesTotalRows} 行、${fmtBytes(r.totalBytes)}。` +
+        `备份完成：${r.tableKinds} 张表共 ${r.tablesTotalRows} 行、${formatBytes(r.totalBytes)}。` +
           `密钥不在包内（${r.secretsConfigured}/${r.secretsTotal} 项在场），换机按 manifest 需重录清单重录。`,
       );
     } catch (e) {
@@ -248,7 +243,7 @@ export function DbBackupPanel() {
             <div className="mt-1.5 space-y-0.5">
               {usage.map((u) => (
                 <p key={u.key} className="text-[11px] text-[var(--t3)]">
-                  {u.label} · {fmtBytes(u.bytes)}
+                  {u.label} · {formatBytes(u.bytes)}
                 </p>
               ))}
             </div>
@@ -308,7 +303,7 @@ function RestorePreviewModal({
         </div>
         <p className="text-xs leading-relaxed text-[var(--t3)]">
           {fmtTime(preview.exportedAt)} 由 wmessage {preview.appVersion}（
-          {preview.platform}）导出，库 {fmtBytes(preview.dbBytes)}、完整性{" "}
+          {preview.platform}）导出，库 {formatBytes(preview.dbBytes)}、完整性{" "}
           {preview.integrity === "quick_check:ok" ? "正常" : "异常！"}。
         </p>
         {!preview.schemaVersionMatches && (

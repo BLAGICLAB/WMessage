@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  Bell,
-  BellRing,
-  BrainCircuit,
-  FolderInput,
-  HelpCircle,
-} from "lucide-react";
+import { AlertTriangle, Bell } from "lucide-react";
 import type { ReactNode } from "react";
+import { KIND_META } from "../../lib/notificationMeta";
 import { AskAnswerFields, useAskAnswer } from "../AskAnswerFields";
 import { EmptyState } from "../EmptyState";
 import { formatMonthDayTime } from "../../format";
@@ -33,32 +27,6 @@ import {
 import type { NotificationItem } from "../../lib/notifications";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { useRaceSeq } from "../../lib/useRaceSeq";
-
-const KIND_META: Record<
-  NotificationItem["kind"],
-  { icon: ReactNode; label: string }
-> = {
-  memory_proposal: {
-    icon: <BrainCircuit size={15} aria-hidden />,
-    label: "记忆提案",
-  },
-  artifact_bind: {
-    icon: <FolderInput size={15} aria-hidden />,
-    label: "产物绑定",
-  },
-  task_question: {
-    icon: <HelpCircle size={15} aria-hidden />,
-    label: "任务提问",
-  },
-  service_alert: {
-    icon: <AlertTriangle size={15} aria-hidden />,
-    label: "服务告警",
-  },
-  reminder: {
-    icon: <BellRing size={15} aria-hidden />,
-    label: "提醒",
-  },
-};
 
 /** 记忆提案 ids（payload.ids: number[]） */
 function memoryIds(n: NotificationItem): number[] {

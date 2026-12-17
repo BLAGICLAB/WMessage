@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
 import { newMsgId } from "../../lib/msgId";
+import type { BotHistoryRow } from "../../lib/botHistory";
 import type { Msg, ReasoningLevel, Session, TaskRef } from "./types";
 import type { ChatDraft } from "./chatDrafts";
 import * as streamState from "./streamState";
@@ -31,7 +32,7 @@ export type ChatSessionActionsParams = {
   mergeInflight: (rows: Msg[], sid: string) => Msg[];
   messagesRef: RefObject<Msg[]>;
   resumeInflight: (sid: string) => Promise<void>;
-  rowsToMsgs: (rows: { role: string; content: string; refsJson?: string | null | undefined; thinking?: string | null | undefined; toolsJson?: string | null | undefined; turnStatus?: string | null | undefined; }[], sid?: string | null | undefined) => Msg[];
+  rowsToMsgs: (rows: BotHistoryRow[], sid?: string | null | undefined) => Msg[];
   sessionId: string | null;
   sessionIdRef: RefObject<string | null>;
   sessions: Session[];
@@ -87,16 +88,7 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       try {
         // 首屏只取最近 PAGE_SIZE 条（长会话性能面）；「加载更早」按游标翻页
         const page = await invoke<{
-          rows: {
-            msgId?: string | null;
-            role: string;
-            content: string;
-            refsJson?: string | null;
-            thinking?: string | null;
-            toolsJson?: string | null;
-            fileChangesJson?: string | null;
-            traceId?: number | null;
-          }[];
+          rows: BotHistoryRow[];
           hasMore: boolean;
           oldestOrd: number | null;
         }>("bot_history_load_page", {

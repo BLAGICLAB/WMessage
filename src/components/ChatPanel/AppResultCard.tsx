@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { Check, CircleX, FolderOpen } from "lucide-react";
 import { openAppOutput } from "../../lib/apps";
+import { formatDisplayValue } from "../../format";
 import { formatCommandError } from "../../lib/errorHandler";
 import type { AppResultCardData } from "./types";
 
@@ -14,24 +15,6 @@ import type { AppResultCardData } from "./types";
 const MAX_EXTRA_FIELDS = 6;
 /** 单个字段值的展示上限（字符） */
 const FIELD_VALUE_MAX = 200;
-
-function formatValue(v: unknown): string {
-  let s: string;
-  if (v === null || v === undefined) {
-    s = "—";
-  } else if (typeof v === "string") {
-    s = v;
-  } else if (typeof v === "number" || typeof v === "boolean") {
-    s = String(v);
-  } else {
-    try {
-      s = JSON.stringify(v) ?? String(v);
-    } catch {
-      s = String(v);
-    }
-  }
-  return s.length > FIELD_VALUE_MAX ? `${s.slice(0, FIELD_VALUE_MAX)}…` : s;
-}
 
 export function AppResultCard({ card }: { card: AppResultCardData }) {
   const [opening, setOpening] = useState(false);
@@ -106,7 +89,7 @@ export function AppResultCard({ card }: { card: AppResultCardData }) {
                 {k}
               </dt>
               <dd className="min-w-0 break-words text-[var(--t2)]">
-                {formatValue(v)}
+                {formatDisplayValue(v, FIELD_VALUE_MAX)}
               </dd>
             </div>
           ))}

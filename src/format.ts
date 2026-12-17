@@ -40,6 +40,36 @@ export function formatMsShort(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/** 字节数 → 可读大小（备份 / 程序包 / 磁盘占用共用）：B / KB / MB 一位小数 */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 结构化结果字段值 → 展示文案（工作台结果画布与聊天内嵌结果卡共用）：
+ *  null/undefined → 破折号，基础类型直出，其余 JSON 序列化（失败回落 String）。
+ *  maxLen 给定时超长截断并补省略号。 */
+export function formatDisplayValue(v: unknown, maxLen?: number): string {
+  let s: string;
+  if (v === null || v === undefined) {
+    s = "—";
+  } else if (typeof v === "string") {
+    s = v;
+  } else if (typeof v === "number" || typeof v === "boolean") {
+    s = String(v);
+  } else {
+    try {
+      s = JSON.stringify(v) ?? String(v);
+    } catch {
+      s = String(v);
+    }
+  }
+  return maxLen !== undefined && s.length > maxLen
+    ? `${s.slice(0, maxLen)}…`
+    : s;
+}
+
 /** 图片扩展名白名单（与 Rust bot_chat.rs::IMAGE_EXTS 对齐；后端 attach_images
  *  按同一列表判断是否转 base64 image_url）。改动需两侧同步。 */
 const IMAGE_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "bmp"] as const;

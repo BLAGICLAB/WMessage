@@ -10,6 +10,8 @@ import {
   relativeTime,
   untilTime,
   formatMsShort,
+  formatBytes,
+  formatDisplayValue,
 } from "./format";
 
 describe("isValidDateTimeLocal", () => {
@@ -147,5 +149,34 @@ describe("formatMsShort（执行耗时短文案）", () => {
     expect(formatMsShort(999)).toBe("999ms");
     expect(formatMsShort(1000)).toBe("1.0s");
     expect(formatMsShort(255_000)).toBe("255.0s");
+  });
+});
+
+describe("formatBytes（字节大小文案）", () => {
+  it("B / KB / MB 三档，非 B 保留一位小数", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(1023)).toBe("1023 B");
+    expect(formatBytes(1024)).toBe("1.0 KB");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
+  });
+});
+
+describe("formatDisplayValue（结构化结果字段展示）", () => {
+  it("空值破折号，基础类型直出，对象走 JSON", () => {
+    expect(formatDisplayValue(null)).toBe("—");
+    expect(formatDisplayValue(undefined)).toBe("—");
+    expect(formatDisplayValue("abc")).toBe("abc");
+    expect(formatDisplayValue(12)).toBe("12");
+    expect(formatDisplayValue(false)).toBe("false");
+    expect(formatDisplayValue({ a: 1 })).toBe('{"a":1}');
+    expect(formatDisplayValue([1, 2])).toBe("[1,2]");
+  });
+
+  it("maxLen 给定时超长截断加省略号，未超长原样", () => {
+    expect(formatDisplayValue("abcdef", 4)).toBe("abcd…");
+    expect(formatDisplayValue("abcd", 4)).toBe("abcd");
+    expect(formatDisplayValue({ a: 1 }, 200)).toBe('{"a":1}');
   });
 });

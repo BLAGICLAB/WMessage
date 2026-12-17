@@ -16,7 +16,7 @@ import {
   parseInputSchema,
   SessionUiState,
 } from "../../lib/apps";
-import { relativeTime } from "../../format";
+import { formatDisplayValue, relativeTime } from "../../format";
 import { handleCommandError } from "../../lib/errorHandler";
 import { SessionUiView } from "./SessionUiView";
 import { sessionStatusText } from "./appShared";
@@ -217,7 +217,7 @@ function ResultCard({ app, result }: { app: App; result: AppRunResult }) {
                 {k}
               </dt>
               <dd className="min-w-0 break-words text-[var(--t2)]">
-                {formatValue(v)}
+                {formatDisplayValue(v)}
               </dd>
             </div>
           ))}
@@ -270,13 +270,3 @@ function ResultCard({ app, result }: { app: App; result: AppRunResult }) {
   );
 }
 
-function formatValue(v: unknown): string {
-  if (v === null || v === undefined) return "—";
-  if (typeof v === "string") return v;
-  if (typeof v === "number" || typeof v === "boolean") return String(v);
-  try {
-    return JSON.stringify(v);
-  } catch {
-    return String(v);
-  }
-}

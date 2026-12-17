@@ -16,6 +16,7 @@ import { getBotConfig } from "../../lib/botConfig";
 import type { Task } from "../../types";
 import { useConfirm } from "../../lib/useConfirm";
 import { handleCommandError, formatCommandError, isCommandError } from "../../lib/errorHandler";
+import type { BotHistoryRow } from "../../lib/botHistory";
 import type { ChatModelEntry, Msg, PermMode, Session, SubagentRow } from "./types";
 import { execTaskDedup, finishedExecTasks, SUBAGENT_STATUS } from "./constants";
 import { useAutoGrow } from "./useChatUi";
@@ -312,18 +313,9 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   // 消息行投影（真源化）：库行变更事件按 id 对账。只听当前会话；同一 id 就地
   // 替换（同 id upsert = 同一条消息）；投影里没有这一行（切走错过/后端重建
   // 换血）→ 整段 reload 兜底——正确性永远以 load 为准，事件只是实时增量
-  useTauriListen<{
-    sessionId: string;
-    msgId: string | null;
-    role: string;
-    content: string;
-    refsJson?: string | null;
-    thinking?: string | null;
-    toolsJson?: string | null;
-    fileChangesJson?: string | null;
-    turnStatus?: string | null;
-    traceId?: number | null;
-  }>("bot-msg-upserted", (payload) => {
+  useTauriListen<
+    BotHistoryRow & { sessionId: string; msgId: string | null }
+  >("bot-msg-upserted", (payload) => {
     const sid = sessionIdRef.current;
     if (!sid || payload.sessionId !== sid) return;
     const rows = messagesRef.current;

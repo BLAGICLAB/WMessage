@@ -9,6 +9,7 @@ import {
   type TraceRow,
 } from "../../lib/trace";
 import type { NotificationItem } from "../../lib/notifications";
+import { KIND_META } from "../../lib/notificationMeta";
 import { formatMsShort, relativeTime } from "../../format";
 import { planColorVar } from "../TaskTimeline/week";
 import type { ArchivePulse } from "./homeData";
@@ -146,14 +147,6 @@ export function BotPanel({
   );
 }
 
-const KIND_LABEL: Record<NotificationItem["kind"], string> = {
-  memory_proposal: "记忆提案",
-  artifact_bind: "产物绑定",
-  task_question: "任务提问",
-  service_alert: "服务告警",
-  reminder: "提醒",
-};
-
 export function NotifyPanel({
   notifications,
   notifError,
@@ -195,7 +188,7 @@ export function NotifyPanel({
           <Row key={n.id}>
             <span aria-hidden className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]" />
             <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--t2)]">
-              {KIND_LABEL[n.kind]} · {n.title}
+              {KIND_META[n.kind].label} · {n.title}
             </span>
             <button
               onClick={onMore}
