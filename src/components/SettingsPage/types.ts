@@ -394,3 +394,16 @@ export type SettingsConfig = {
   };
   memoryTuning: Record<string, number> | null;
 };
+
+/** 配置保存入口（由 useSettingsVendors 提供：元数据同步、厂商编辑与设置页共用）。 */
+export type SaveConfigFn = (
+  override?: SettingsConfig | ((c: SettingsConfig) => SettingsConfig),
+  opts?: {
+    skipReload?: boolean;
+    /** 显式指定本次要写入的厂商 key（addCustomVendor 用）：saveConfig 的
+     *  默认 keyInput/activeVendor 闭包读到的是调用瞬间的旧 state，
+     *  同一事件里先 setActiveVendor 再 saveConfig 拿不到新值。
+     *  null = 本次明确不写 key（跳过 keyInput 兜底） */
+    vendorKey?: { vendor: string; key: string } | null;
+  },
+) => Promise<boolean>;
