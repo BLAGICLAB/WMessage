@@ -620,7 +620,7 @@
 - **判据**：
   1. 【可核对】打包版解析链——`grep -n "Contents/Resources\|bundle" src-tauri/src/memory/embed.rs` 命中 pick_model_dir 的资源档；`grep -n "pick_model_dir_falls_back_to_bundle_resources" src-tauri/src/memory/embed.rs` 命中锚点。
   2. 【可核对】录屏预检——`grep -n "CGPreflightScreenCaptureAccess" src-tauri/src/bot_desktop.rs` 命中 platform_capture 内的预检分支（未授权先于 screencapture 返回）。
-  3. 【可核对】通知授权上报——`grep -n "frontend_service_alert" src-tauri/src/notifications.rs` 命中命令 + `grep -n "frontend_service_alert" src/App.tsx` 命中未授权分支调用。
+  3. 【可核对】通知授权上报——`grep -n "frontend_service_alert" src-tauri/src/notifications.rs` 命中命令 + `grep -n "frontend_service_alert" src/components/App/useAppStartup.ts` 命中未授权分支调用。
   4. 【可观测】三条告警都是 KIND_SERVICE_ALERT（通知中心「服务告警」分类可见）。
 - **证据**：三条告警截图 + 无权限截图的工具返回文本
 - **失败处置**：告警没弹先查通知中心 service_alert 过滤；录屏预检误拦先确认系统设置里勾的是否是本应用（开发态签名变化要重勾）

@@ -219,7 +219,7 @@
   2. 【可观测】开关关闭期间不产生新的模型回复，也不新写历史：该会话在库里的条数不增（刷新后仍是原样）。
   3. 【可观测】步骤 4 重新打开开关后回到聊天页：历史会话与发送能力立刻恢复，无需重启应用（靠 `bot-changed` 广播驱动）。
   4. 【可核对】`grep -n "if (!enabled) return" src/components/ChatPanel/useChatHistory.ts` 命中——会话加载与历史恢复被 `enabled` 闸跳过。
-  5. 【可核对】`grep -n "bot_get_enabled\|bot-changed" src/App.tsx` 命中——开关状态由 `bot_get_enabled` 读入、`bot-changed` 广播驱动。
+  5. 【可核对】`grep -n "bot_get_enabled\|bot-changed" src/components/App/useAppStartup.ts` 命中——开关状态由 `bot_get_enabled` 读入、`bot-changed` 广播驱动。
   6. 【可核对】`grep -rn "require_bot_enabled" src-tauri/src/bot_chat/` 命中——后端对机器人入口有独立的启用闸，前端漏掉也不会真跑起一轮。
   7. 【可核对】`grep -n "botDisabled" src/components/ChatPanel/InputArea.tsx` 命中——输入卡禁用面（textarea disabled + 发送/附件键禁用 + 说明文案）由该 prop 驱动。
 - **证据**：截图（开关关闭时的聊天页 + 打开后的聊天页）
