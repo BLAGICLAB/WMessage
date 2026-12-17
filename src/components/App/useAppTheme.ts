@@ -17,7 +17,9 @@ export function useAppTheme(
 ): { theme: ThemeSetting; setTheme: (theme: ThemeSetting) => void } {
   const [theme, setTheme] = useState<ThemeSetting>(getSetting);
   const onFontConfigRef = useRef(onFontConfig);
-  onFontConfigRef.current = onFontConfig;
+  useEffect(() => {
+    onFontConfigRef.current = onFontConfig;
+  });
 
   useEffect(() => {
     applySetting(theme);

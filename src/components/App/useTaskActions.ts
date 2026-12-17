@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -37,11 +37,9 @@ export function useTaskActions(args: {
       | null
       | ((prev: EditorState | null) => EditorState | null),
   ) => void;
-  openEditorRef: {
-    current: (id: string, autoFocus: boolean, isNew?: boolean) => void;
-  };
+  openEditor: (id: string, autoFocus: boolean, isNew?: boolean) => void;
 }) {
-  const { mutating, tasksRef, setTasks, setEditor, openEditorRef } = args;
+  const { mutating, tasksRef, setTasks, setEditor, openEditor } = args;
   const confirm = useConfirm();
   const info = useAppMessage();
 
@@ -49,7 +47,7 @@ export function useTaskActions(args: {
   // 修法：mutating 链已抬到模块作用域；此处只保留 mutate 闭包，
   //   闭包每 render 新建但读到的 mutating 引用恒为模块同一对象 → 链跨 render 衔接。
   // 验证限于：机制与顺序（并发场景无确定性回归测试）。
-  const mutate = (fn: (prev: Task[]) => Task[]) => {
+  const mutate = useCallback((fn: (prev: Task[]) => Task[]) => {
     const p = mutating.chain.then(async () => {
       const prev = tasksRef.current;
       const next = fn(prev);
@@ -86,14 +84,14 @@ export function useTaskActions(args: {
       () => undefined,
     );
     return p;
-  };
+  }, [mutating, setTasks, tasksRef]);
 
   // mutate 的 fire-and-forget 入口：失败时 mutate 抛错（见上），这里终止 promise 链——
   // 错误已经由 storage 层 alert 提示用户，call site 只留 console 痕迹，
   // 避免 unhandled rejection 噪音
-  const mutateFire = (fn: (prev: Task[]) => Task[]) => {
+  const mutateFire = useCallback((fn: (prev: Task[]) => Task[]) => {
     void mutate(fn).catch((e) => console.error("[mutate] persist failed", e));
-  };
+  }, [mutate]);
 
   // 后端（bot / api / migration）行级变更（tasks-updated：{upserts, deletes}），
   // 主窗口统一落盘后广播（单写者架构）
@@ -175,7 +173,7 @@ export function useTaskActions(args: {
     return () => {
       unlistenSafe(unlisten);
     };
-  }, []);
+  }, [mutating, setTasks, tasksRef]);
 
   // 每分钟重套今日规则 + 归档规则：覆盖跨零点归位、完成超时归档（diff 后行级落盘）
   useEffect(() => {
@@ -187,17 +185,17 @@ export function useTaskActions(args: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const addTask = () => {
+  const addTask = useCallback(() => {
     const id = crypto.randomUUID();
     // 落盘完成后才开浮窗：浮窗按 tasks 快照解析任务，先开窗会撞「任务未入列」空窗
     void mutate((prev) => {
       const max = prev.reduce((m, t) => Math.max(m, t.order ?? 0), 0);
       return [...prev, { id, title: "新任务", column: "todo", order: max + 1 }];
     }).then(
-      () => openEditorRef.current(id, true, true),
+      () => openEditor(id, true, true),
       (e) => console.error("[mutate] persist failed", e),
     );
-  };
+  }, [mutate, openEditor]);
 
   // 子任务行 ×：删行；若该行已生成子任务卡，两边解除关联（parentId 清空）但
   // 保留子卡（退化为普通卡）。同一 mutate 原子提交，删行/解关联不会半截落库

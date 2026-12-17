@@ -5,7 +5,7 @@
 // 这边是用户说了算的。保存即落盘，下一回合生效；超 16000 字后端拒收，
 // 前端把保存钮禁掉并显字数，别让用户点完保存才见错。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatCommandError } from "../../lib/errorHandler";
 
@@ -17,7 +17,7 @@ export function InstructionsCard() {
   const [maxChars, setMaxChars] = useState(16000);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const savedRef = useRef("");
+  const [saved, setSaved] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -26,7 +26,7 @@ export function InstructionsCard() {
         if (!alive) return;
         setContent(v.content);
         setMaxChars(v.maxChars);
-        savedRef.current = v.content;
+        setSaved(v.content);
       })
       .catch((e) => {
         if (alive) setMsg(`载入失败：${formatCommandError(e)}`);
@@ -39,14 +39,14 @@ export function InstructionsCard() {
   // 按码点计数，与后端 chars().count() 同口径（代理字符算 1）
   const chars = [...(content ?? "")].length;
   const overLimit = chars > maxChars;
-  const dirty = content !== null && content !== savedRef.current;
+  const dirty = content !== null && content !== saved;
 
   async function save() {
     if (content === null) return;
     setBusy(true);
     try {
       const v = await invoke<InstructionsView>("instructions_set", { content });
-      savedRef.current = v.content;
+      setSaved(v.content);
       setContent(v.content);
       setMsg("已保存，下一回合生效");
     } catch (e) {

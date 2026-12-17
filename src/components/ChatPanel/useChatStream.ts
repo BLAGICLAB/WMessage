@@ -629,5 +629,12 @@ if (!streamState.isInflight(sid)) {
       unlistenSafe(unRestart);
       streamHandlersRef.current = {};
     };
-  }, [loadFinalText]);
+  }, [
+    exitChat,
+    loadFinalText,
+    sessionIdRef,
+    setMessages,
+    setSessionUsage,
+    streamHandlersRef,
+  ]);
 }

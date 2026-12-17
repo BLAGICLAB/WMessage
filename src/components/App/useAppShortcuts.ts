@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { unlistenSafe } from "../../lib/useTauriListen";
 
@@ -6,30 +6,25 @@ import { unlistenSafe } from "../../lib/useTauriListen";
 export function useAppShortcuts(addTask: () => void) {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
+  // 快捷新建（⌘/Ctrl+N 与 quick-add 事件共用）：关面板 + 当前页上层滑出新建浮窗
+  const startNewTask = useCallback(() => {
+    setPaletteOpen(false);
+    addTask();
+  }, [addTask]);
+
   // 全局快捷键快速新建（Rust 侧 Cmd+Ctrl+N / Ctrl+Alt+N）：当前页上层滑出新建浮窗
   useEffect(() => {
     const unlisten = listen("quick-add", () => {
-      startNewTaskRef.current();
+      startNewTask();
     });
     return () => {
       unlistenSafe(unlisten);
     };
-  }, []);
-
-  // 快捷新建（⌘/Ctrl+N 与 quick-add 事件共用）：关面板 + 当前页上层滑出新建浮窗
-  const startNewTaskRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    startNewTaskRef.current = () => {
-      setPaletteOpen(false);
-      addTaskRef.current();
-    };
-  });
+  }, [startNewTask]);
 
   // 全局快捷键纯前端 keydown 实现，不碰 Rust 全局注册）：
   // ⌘/Ctrl+N 新建任务、⌘/Ctrl+K 命令面板开合。
   // isComposing 跳过：中文输入法组合期不得触发（防选词按到修饰键误新建）
-  const addTaskRef = useRef(addTask);
-  addTaskRef.current = addTask;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -37,7 +32,7 @@ export function useAppShortcuts(addTask: () => void) {
       const k = e.key.toLowerCase();
       if (k === "n") {
         e.preventDefault();
-        startNewTaskRef.current();
+        startNewTask();
       } else if (k === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -45,7 +40,7 @@ export function useAppShortcuts(addTask: () => void) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [startNewTask]);
 
   return { paletteOpen, setPaletteOpen };
 }

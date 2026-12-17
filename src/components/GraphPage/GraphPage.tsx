@@ -172,11 +172,13 @@ export default function GraphPage({
     }
     return map;
   }, [ownerChips, ownerOrder]);
-  // 钉子户（进行中且逾 STALL_DAYS 未动）只在状态着色下才看得见，图例据此出现
-  const stalledCount = useMemo(() => {
-    const now = Date.now();
-    return graph.nodes.filter((n) => isStalled(n, now)).length;
-  }, [graph.nodes]);
+  // 钉子户（进行中且逾 STALL_DAYS 未动）只在状态着色下才看得见，图例据此出现。
+  // 时间基准在挂载时取一次（日级阈值，不在渲染期读时钟）
+  const [stalledNow] = useState(() => Date.now());
+  const stalledCount = useMemo(
+    () => graph.nodes.filter((n) => isStalled(n, stalledNow)).length,
+    [graph.nodes, stalledNow],
+  );
   // 无标签任务走中性灰，图例补一条，否则那批灰点无从解释
   const untaggedCount = useMemo(
     () =>

@@ -118,9 +118,10 @@ export default function ConfirmMap() {
   // 焦点移进对话框：Tab 键从弹窗内的控件开始走（否则焦点留在被遮住的
   // 主树上，Tab 会先穿过看不见的控件），屏幕阅读器也会播报对话框标题。
   // 面板本身 tabIndex={-1}，不吃 Tab 停靠点。
+  const pendingId = pending?.id;
   useEffect(() => {
-    if (pending) panelRef.current?.focus();
-  }, [pending?.id]);
+    if (pendingId) panelRef.current?.focus();
+  }, [pendingId]);
 
   // always=null = 未指定（普通允许/拒绝）；true 只由「始终允许该目录」给出
   async function respond(approved: boolean, always: boolean | null = null) {

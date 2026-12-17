@@ -142,7 +142,7 @@ export function useAppStartup(args: {
         });
       }
     })();
-  }, []);
+  }, [setTasks, tasksRef]);
 
   return { botOn };
 }

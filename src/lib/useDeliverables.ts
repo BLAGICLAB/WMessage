@@ -36,10 +36,12 @@ export function useProbedDeliverables(
   const key = items.map((d) => d.path).join("\u0000");
   /** 清单与路径的最新值：探测回调里要用，但不该进依赖数组 */
   const itemsRef = useRef(items);
-  itemsRef.current = items;
   const [probed, setProbed] = useState<{ key: string; items: Deliverable[] }>({
     key: "",
     items: [],
+  });
+  useEffect(() => {
+    itemsRef.current = items;
   });
   useEffect(() => {
     if (!enabled || itemsRef.current.length === 0) return;

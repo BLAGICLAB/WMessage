@@ -4,7 +4,7 @@
  *
  *  搬移是逐字的：语句原样保留、顺序不变；对外接口只有 params 与返回值。
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { unlistenSafe } from "../../lib/useTauriListen";
@@ -256,14 +256,12 @@ export function useChatSend(params: ChatSendParams) {
     ];
     await runChat(history, text, { optimistic: true });
   };
-  const addFiles = (paths: string[]) => {
+  const addFiles = useCallback((paths: string[]) => {
     const clean = paths.filter(Boolean);
     if (clean.length) {
       setFiles((prev) => [...prev, ...clean.filter((p) => !prev.includes(p))]);
     }
-  };
-  const addFilesRef = useRef(addFiles);
-  addFilesRef.current = addFiles;
+  }, [setFiles]);
   const pickFiles = async () => {
     try {
       const picked = await invoke<string[]>("pick_files_dialog");
@@ -301,7 +299,7 @@ export function useChatSend(params: ChatSendParams) {
           }
           if (p.type === "drop") {
             setDragHover(false);
-            if (await insideChat(p.position)) addFilesRef.current(p.paths);
+            if (await insideChat(p.position)) addFiles(p.paths);
           }
         })
         .then((f) => {
@@ -318,7 +316,7 @@ export function useChatSend(params: ChatSendParams) {
       cancelled = true;
       if (unlisten) unlistenSafe(unlisten);
     };
-  }, []);
+  }, [addFiles, rootRef, setDragHover]);
   const copyMessage = useCallback(async (idx: number, content: string) => {
     try {
       await navigator.clipboard.writeText(content);
@@ -327,10 +325,10 @@ export function useChatSend(params: ChatSendParams) {
     } catch (e) {
       handleCommandError(e, "clipboard", { silent: true });
     }
-  }, []);
+  }, [setCopiedIdx]);
   useEffect(() => {
     messagesRef.current = messages;
-  }, [messages]);
+  }, [messages, messagesRef]);
   const removeMessage = useCallback((idx: number) => {
     const sid = sessionIdRef.current;
     if (!sid || streamState.isInflight(sid)) return;
@@ -345,14 +343,14 @@ export function useChatSend(params: ChatSendParams) {
     invoke("bot_history_drop", { sessionId: sid, msgId: target.id }).catch(
       (e) => handleCommandError(e, "bot_history_drop"),
     );
-  }, []);
+  }, [messagesRef, sessionIdRef, setMessages]);
   const openTaskInMain = useCallback(async (ref: TaskRef) => {
     emit("edit-task", { id: ref.id }).catch(() => {});
     invoke("focus_main_window").catch(() => {});
   }, []);
   const openTraceFor = useCallback((traceId: number) => {
     setOpenTrace({ traceId, sessionId: sessionIdRef.current });
-  }, []);
+  }, [sessionIdRef, setOpenTrace]);
   const effectiveEffort: ReasoningLevel =
     (sessionId != null ? effortBySession.get(sessionId) : undefined) ??
     effortBase;

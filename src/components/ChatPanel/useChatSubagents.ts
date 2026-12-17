@@ -50,7 +50,7 @@ export function useChatSubagents(params: ChatSubagentsParams) {
         }
       })
       .catch(() => setSubagents([]));
-  }, [enabled, sessionId]);
+  }, [enabled, sessionId, sessionIdRef]);
   useEffect(() => {
     refreshSubagentsRef.current = refreshSubagents;
     refreshSubagents();
@@ -114,7 +114,7 @@ export function useChatSubagents(params: ChatSubagentsParams) {
   }, []);
   const toggleSubagentStrip = useCallback(
     () => setSubagentStripOpen((v) => !v),
-    [],
+    [setSubagentStripOpen],
   );
   // 条带 = 在途指示器（对齐业界 running-indicator 语义）：有在途才挂最新
   // 回复，全部终态即整体退场——完成态不是活状态，挂在每条新回复底下等于

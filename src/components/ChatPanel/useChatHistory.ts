@@ -36,6 +36,51 @@ export type ChatHistoryParams = {
   streamHandlersRef: RefObject<Record<string, (p: unknown) => void>>;
 };
 
+const parseHistoryJson = <T>(
+  raw: string | null | undefined,
+  field: string,
+  rowIdx: number,
+  sid: string | null,
+): T[] | undefined => {
+  if (!raw) return undefined;
+  try {
+    const v = JSON.parse(raw) as T[];
+    return Array.isArray(v) ? v : undefined;
+  } catch (e) {
+    console.error(
+      `[chat] 历史行 ${field} 解析失败（会话 ${sid ?? "?"} 第 ${rowIdx + 1} 行），按缺失处理:`,
+      e,
+    );
+    return undefined;
+  }
+};
+const rowsToMsgs = (
+  rows: BotHistoryRow[],
+  sid?: string | null,
+): Msg[] =>
+  rows.map((r, i) => ({
+    // 读回保留身份：下次保存带上同一 id，upsert 命中旧行不换身份
+    id: r.msgId ?? undefined,
+    role: r.role === "user" ? "user" : "assistant",
+    content: r.content,
+    refs: parseHistoryJson<TaskRef>(r.refsJson, "refsJson", i, sid ?? null),
+    thinking: r.thinking ?? undefined,
+    tools: parseHistoryJson<ToolCall>(
+      r.toolsJson,
+      "toolsJson",
+      i,
+      sid ?? null,
+    ),
+    turnStatus: parseTurnStatus(r.turnStatus),
+    fileChanges: parseHistoryJson<FileChangeLite>(
+      r.fileChangesJson,
+      "fileChangesJson",
+      i,
+      sid ?? null,
+    ),
+    traceId: r.traceId ?? undefined,
+  }));
+
 export function useChatHistory(params: ChatHistoryParams) {
   const {
     enabled,
@@ -47,52 +92,8 @@ export function useChatHistory(params: ChatHistoryParams) {
     streamHandlersRef,
   } = params;
 
-  const parseHistoryJson = <T>(
-    raw: string | null | undefined,
-    field: string,
-    rowIdx: number,
-    sid: string | null,
-  ): T[] | undefined => {
-    if (!raw) return undefined;
-    try {
-      const v = JSON.parse(raw) as T[];
-      return Array.isArray(v) ? v : undefined;
-    } catch (e) {
-      console.error(
-        `[chat] 历史行 ${field} 解析失败（会话 ${sid ?? "?"} 第 ${rowIdx + 1} 行），按缺失处理:`,
-        e,
-      );
-      return undefined;
-    }
-  };
-  const rowsToMsgs = (
-    rows: BotHistoryRow[],
-    sid?: string | null,
-  ): Msg[] =>
-    rows.map((r, i) => ({
-      // 读回保留身份：下次保存带上同一 id，upsert 命中旧行不换身份
-      id: r.msgId ?? undefined,
-      role: r.role === "user" ? "user" : "assistant",
-      content: r.content,
-      refs: parseHistoryJson<TaskRef>(r.refsJson, "refsJson", i, sid ?? null),
-      thinking: r.thinking ?? undefined,
-      tools: parseHistoryJson<ToolCall>(
-        r.toolsJson,
-        "toolsJson",
-        i,
-        sid ?? null,
-      ),
-      turnStatus: parseTurnStatus(r.turnStatus),
-      fileChanges: parseHistoryJson<FileChangeLite>(
-        r.fileChangesJson,
-        "fileChangesJson",
-        i,
-        sid ?? null,
-      ),
-      traceId: r.traceId ?? undefined,
-    }));
   const loadFinalText = useCallback(
-    async (sid: string, attempt = 0, startedAt = Date.now()) => {
+    async function loadFinalTextImpl(sid: string, attempt = 0, startedAt = Date.now()) {
       try {
         const rows = await invoke<BotHistoryRow[]>("bot_history_load", {
           sessionId: sid,
@@ -108,7 +109,7 @@ export function useChatHistory(params: ChatHistoryParams) {
           // 退避：头几拍快（终稿通常马上就落库），之后放慢
           const delay = attempt < 3 ? 300 : 1000;
           window.setTimeout(
-            () => void loadFinalText(sid, attempt + 1, startedAt),
+            () => void loadFinalTextImpl(sid, attempt + 1, startedAt),
             delay,
           );
           return;
@@ -118,7 +119,7 @@ export function useChatHistory(params: ChatHistoryParams) {
         handleCommandError(e, "bot_history_load", { silent: true });
       }
     },
-    [],
+    [sessionIdRef, setMessages],
   );
   const resumeInflight = useCallback(
     async (sid: string) => {
@@ -289,7 +290,17 @@ export function useChatHistory(params: ChatHistoryParams) {
         handleCommandError(e, "chat init", { silent: true });
       }
     })();
-  }, [enabled, mergeInflight, resumeInflight, resumeAllInflight]);
+  }, [
+    enabled,
+    loadFinalText,
+    mergeInflight,
+    resumeAllInflight,
+    resumeInflight,
+    sessionIdRef,
+    setMessages,
+    setSessionId,
+    setSessions,
+  ]);
 
   // 「加载更早」：按 pager 游标向前翻一页，行前插（不触碰在途气泡——它在尾部）
   const loadOlder = useCallback(async () => {
@@ -322,7 +333,7 @@ export function useChatHistory(params: ChatHistoryParams) {
       handleCommandError(e, "bot_history_load_page", { silent: true });
       pager.setPagerState({ loading: false });
     }
-  }, [enabled, sessionIdRef, rowsToMsgs, setMessages]);
+  }, [enabled, sessionIdRef, setMessages]);
 
   return {
     loadFinalText,

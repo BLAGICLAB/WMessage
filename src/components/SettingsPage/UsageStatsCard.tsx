@@ -406,7 +406,7 @@ function TokenTrendChart({
               />
               {pts.map(([px, py], i) => (
                 <circle
-                  key={i}
+                  key={`${s.key}-${days[i].day}`}
                   cx={px}
                   cy={py}
                   r="3"

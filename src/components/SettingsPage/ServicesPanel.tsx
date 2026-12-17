@@ -5,7 +5,7 @@
 // 面板只做「看 + 停」：起服务是机器人的活，用户在这里看着它、随时叫停。
 // 资源告警（RSS / CPU）只出声不自动杀——杀正在构建的 dev server 比让它跑飞更糟。
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Server, Square } from "lucide-react";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
@@ -117,7 +117,7 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
    * force=false（轮询）：在飞时跳过——5s 一轮的服务列表接口不慢，堆积
    * 只会让每一拍都被下一拍作废（慢响应永远盖不掉）。
    */
-  const refresh = async (force = false) => {
+  const refresh = useCallback(async (force = false) => {
     if (!force && inFlightRef.current) return;
     const seq = race.next();
     inFlightRef.current = true;
@@ -137,7 +137,7 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
         setRefreshing(false);
       }
     }
-  };
+  }, [race]);
 
   useEffect(() => {
     if (!active) return;
@@ -147,7 +147,7 @@ export function ServicesPanel({ active = true }: { active?: boolean }) {
     // 服务在跑时状态一直在变（pid / 运行时长 / 资源占用）→ 定时刷新
     const timer = setInterval(() => void refresh(), 5000);
     return () => clearInterval(timer);
-  }, [active]);
+  }, [active, refresh]);
 
   const stop = async (id: string) => {
     if (busyId) return;

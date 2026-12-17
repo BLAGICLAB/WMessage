@@ -206,14 +206,14 @@ function App() {
   }, [view]);
 
   /** 打开浮窗统一入口：留快照（不保存关闭时按它回滚）+ 标记是否新建卡 */
-  const openEditor = (id: string, autoFocus: boolean, isNew = false) => {
-    const t = tasksRef.current.find((x) => x.id === id);
-    editorSnapRef.current = t ? { id, task: { ...t } } : null;
-    setEditor({ id, autoFocus, closing: false, isNew });
-  };
-  // 事件监听器只跑一次，闭包会拿到旧的 openEditor → ref 兜住最新一份
-  const openEditorRef = useRef(openEditor);
-  openEditorRef.current = openEditor;
+  const openEditor = useCallback(
+    (id: string, autoFocus: boolean, isNew = false) => {
+      const t = tasksRef.current.find((x) => x.id === id);
+      editorSnapRef.current = t ? { id, task: { ...t } } : null;
+      setEditor({ id, autoFocus, closing: false, isNew });
+    },
+    [setEditor],
+  );
 
   // main 滚动容器 ref：首页吸顶头部的滚动进度源（useScroll container）
   const mainRef = useRef<HTMLElement>(null);
@@ -241,7 +241,7 @@ function App() {
     updateTask,
     deleteTask,
     hardDeleteTask,
-  } = useTaskActions({ mutating, tasksRef, setTasks, setEditor, openEditorRef });
+  } = useTaskActions({ mutating, tasksRef, setTasks, setEditor, openEditor });
   const { paletteOpen, setPaletteOpen } = useAppShortcuts(addTask);
   const { theme, setTheme } = useAppTheme((archiveAfterDays) => {
     setArchiveAfterDays(archiveAfterDays);
@@ -265,12 +265,12 @@ function App() {
   useEffect(() => {
     const unlisten = listen<{ id?: string }>("edit-task", (e) => {
       const id = e.payload?.id;
-      if (id) openEditorRef.current(id, false);
+      if (id) openEditor(id, false);
     });
     return () => {
       unlistenSafe(unlisten);
     };
-  }, []);
+  }, [openEditor]);
 
   // ⌘K 跳转 / 图谱与首页点卡：当前页上层滑出该任务的编辑浮窗（不切视图）；
   // 找不到（已被彻底删除）静默不动

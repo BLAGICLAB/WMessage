@@ -130,14 +130,14 @@ export function DayGridMini({
                       style={{ background: "var(--plan-amber)" }}
                     />
                   )}
-                  {col.lanes.map((seg, si) => {
+                  {col.lanes.map((seg) => {
                     const top = ((seg.startMin - DAY_START_MIN) / DAY_SPAN_MIN) * 100;
                     const h = ((seg.endMin - seg.startMin) / DAY_SPAN_MIN) * 100;
                     const w = 100 / seg.lanes;
                     const blockActive = activeTaskId === seg.task.id;
                     return (
                       <button
-                        key={`${seg.task.id}-${si}`}
+                        key={`${seg.task.id}-${seg.startMin}-${seg.endMin}-${seg.lane}`}
                         type="button"
                         data-testid={`daygrid-block-${seg.task.id}`}
                         data-active={blockActive || undefined}

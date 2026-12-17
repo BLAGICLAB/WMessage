@@ -115,7 +115,16 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
         handleCommandError(e, "bot_history_load_page", { silent: true });
       }
     },
-    [sessionId, mergeInflight, resumeInflight],
+    [
+      mergeInflight,
+      resumeInflight,
+      rowsToMsgs,
+      sessionId,
+      sessionIdRef,
+      setMessages,
+      setSessionId,
+      setStopNotice,
+    ],
   );
   const newSession = async () => {
     // SWITCH-1：busy 期允许新建对话（进行中的回复继续落在原会话）
@@ -369,7 +378,7 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
         handleCommandError(e, "bot_stop", { silent: true });
         return 0;
       });
-  }, []);
+  }, [sessionIdRef, setStopNotice]);
 
   return {
     currentTitle,

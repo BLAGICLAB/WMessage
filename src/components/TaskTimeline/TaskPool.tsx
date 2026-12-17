@@ -5,6 +5,8 @@ import { DoneCircle } from "../DoneCircle";
 import { useHoverTitleTip } from "./HoverTitle";
 
 const OPEN_KEY = "wm-task-pool-open";
+/** 默认值哨兵：避免默认参数每次渲染新建数组导致引用不稳定 */
+const EMPTY_TASKS: Task[] = [];
 
 /** 任务池开合状态（localStorage 记忆）——页面持有，页头开关与池内 ⇥ 共用 */
 export function loadPoolOpen(): boolean {
@@ -23,7 +25,7 @@ export function savePoolOpen(open: boolean) {
  *  doneTasks 折叠在池底「已完成 N」（打勾形式，圆圈可恢复待办）。 */
 export function TaskPool({
   tasks,
-  doneTasks = [],
+  doneTasks = EMPTY_TASKS,
   open,
   onToggle,
   onItemPointerDown,

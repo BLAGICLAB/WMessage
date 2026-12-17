@@ -195,7 +195,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     // 落点是交付物页：点进来的是交付物，清单就在这一页
     setFileSubTab("deliverables");
     setPreviewReq({ path, mode: "content" });
-  }, []);
+  }, [setCtxOpen, setCtxTab, setFileSubTab]);
   /** 去右侧栏看本轮改动过的文件（交付物区空态提示的跳转） */
   const openFileChanges = useCallback(() => {
     setCtxOpen(true);
@@ -203,7 +203,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setCtxTab("files");
     // 落点是改动页：那里才是改动文件的完整清单
     setFileSubTab("changes");
-  }, []);
+  }, [setCtxOpen, setCtxTab, setFileSubTab]);
   useAutoGrow(taRef, input);
   useEffect(() => {
     // 挂载式 mount-refresh：复位瞬时 UI 态（可改写为派生但会换执行时机，拆分批保行为）
@@ -215,7 +215,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     // 上一世的条目，点「返回」才看得出列表已经换人了
     // oxlint-disable-next-line react/set-state-in-effect
     setSubagentDetailId(null);
-  }, [sessionId]);
+  }, [sessionId, setSubagentDetailId]);
   const mergeInflight = useCallback((rows: Msg[], sid: string): Msg[] => {
     if (!streamState.isInflight(sid)) return rows;
     const meta = streamState.metaOf(sid);
@@ -241,23 +241,35 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   }, []);
   const pendingExecRef = useRef<{ sid: string; title: string } | null>(null);
   const execSessionByTaskRef = useRef<Map<string, string>>(new Map());
-  const enterChat = (sid: string) => {
+  const addHint = useCallback(
+    (content: string, actionSessionId?: string) => {
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content, actionSessionId, hint: true },
+      ]);
+    },
+    [setMessages],
+  );
+  const enterChat = useCallback((sid: string) => {
     streamState.markInflight(sid);
-  };
-  const exitChat = (sid: string) => {
-    streamState.markFinished(sid);
-    // 全部会话回复结束 → 兑现排队中的执行会话跳转提示（不打断刚结束的对话）
-    if (streamState.inflightSessions().size === 0) {
-      const pending = pendingExecRef.current;
-      if (pending) {
-        pendingExecRef.current = null;
-        addHint(
-          `${pending.title || "任务"}已在新会话执行，点击查看执行对话`,
-          pending.sid,
-        );
+  }, []);
+  const exitChat = useCallback(
+    (sid: string) => {
+      streamState.markFinished(sid);
+      // 全部会话回复结束 → 兑现排队中的执行会话跳转提示（不打断刚结束的对话）
+      if (streamState.inflightSessions().size === 0) {
+        const pending = pendingExecRef.current;
+        if (pending) {
+          pendingExecRef.current = null;
+          addHint(
+            `${pending.title || "任务"}已在新会话执行，点击查看执行对话`,
+            pending.sid,
+          );
+        }
       }
-    }
-  };
+    },
+    [addHint],
+  );
   const viewedBusy = sessionId !== null && inflightSids.has(sessionId);
   const {
     cancelSubagent,
@@ -272,15 +284,9 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setSubagentStripOpen,
     subagentStripOpen,
   });
-  const addHint = (content: string, actionSessionId?: string) => {
-    setMessages((prev) => [
-      ...prev,
-      { role: "assistant", content, actionSessionId, hint: true },
-    ]);
-  };
   useEffect(() => {
     sessionIdRef.current = sessionId;
-  }, [sessionId]);
+  }, [sessionId, sessionIdRef]);
   useTauriListen<{
     subagentId: string;
     parentSessionId: string | null;
@@ -593,7 +599,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     return () => {
       unlistenSafe(unExec);
     };
-  }, []);
+  }, [addHint, rowsToMsgs, sessionIdRef, setMessages, setSessions]);
   useEffect(() => {
     const un = listen<{
       sessionId?: string;
@@ -627,7 +633,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     return () => {
       unlistenSafe(un);
     };
-  }, []);
+  }, [sessionIdRef, setSessions]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     // 可选链只挡 ref 为空，挡不住方法缺失——缺 scrollTo 的环境里这行会抛，
@@ -749,11 +755,6 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     null,
   );
   const [turnRollbackBusy, setTurnRollbackBusy] = useState(false);
-  // addHint 是普通函数（每 render 新引用），进 useCallback 依赖会让 handler
-  // 跟着抖 → MsgBubble 的 memo 浅比较全体失效（MessageList 头注释的硬约束）。
-  // 用 ref 间接：handler 引用只随真实依赖变。
-  const addHintRef = useRef(addHint);
-  addHintRef.current = addHint;
   // retryTurn 同款 ref 间接：引用稳定是 MsgBubble memo 浅比较的前提
   //（失败气泡的「重试」按钮经 MessageList 下发）
   const retryTurnRef = useRef(retryTurn);
@@ -774,12 +775,12 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
         }
       }
       if (!anchor) {
-        addHintRef.current("找不到这条回复所属的用户消息（旧数据），先刷新对话再撤");
+        addHint("找不到这条回复所属的用户消息（旧数据），先刷新对话再撤");
         return;
       }
       setTurnRollbackAnchor(anchor);
     },
-    [messagesRef, sessionIdRef],
+    [addHint, messagesRef, sessionIdRef],
   );
   const runTurnRollback = useCallback(
     async (files: boolean, chat: boolean, includeAnchorMsg: boolean) => {
@@ -806,7 +807,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
             : null,
           r.droppedMessages > 0 ? `删除 ${r.droppedMessages} 条消息` : null,
         ].filter(Boolean);
-        addHintRef.current(
+        addHint(
           `已撤回${parts.length ? `：${parts.join("、")}` : "（无变更）"}${
             r.failed.length
               ? `；失败 ${r.failed.length} 项，详见执行痕迹`
@@ -815,14 +816,14 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
         );
         setTurnRollbackAnchor(null);
       } catch (e) {
-        addHintRef.current(
+        addHint(
           `撤回失败：${handleCommandError(e, "bot_turn_rollback")}`,
         );
       } finally {
         setTurnRollbackBusy(false);
       }
     },
-    [sessionIdRef, turnRollbackAnchor, turnRollbackBusy],
+    [addHint, sessionIdRef, turnRollbackAnchor, turnRollbackBusy],
   );
   return (
     <div

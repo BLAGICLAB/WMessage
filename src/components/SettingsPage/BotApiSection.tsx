@@ -101,8 +101,8 @@ export function BotApiSection({
           ) : (
             <div className="space-y-1">
               {config.toolRules.map((r, i) => (
+                // oxlint-disable-next-line react/no-array-index-key
                 <div key={i} className="flex items-center gap-1.5">
-                  {/* oxlint-disable-next-line react/no-array-index-key */}
                   <input
                     value={r.tool}
                     placeholder="工具名，如 run_python"

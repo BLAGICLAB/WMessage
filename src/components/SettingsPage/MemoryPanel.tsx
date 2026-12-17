@@ -115,11 +115,11 @@ export function MemoryPanel() {
   const busyRef = useRef(false);
   const pendingBusyRef = useRef(false);
   /** 设置提示并重置自动清除计时器（重设前清旧，卸载时清尾） */
-  const showIoMsg = (msg: string) => {
+  const showIoMsg = useCallback((msg: string) => {
     if (ioMsgTimer.current) clearTimeout(ioMsgTimer.current);
     ioMsgTimer.current = setTimeout(() => setIoMsg(""), 4000);
     setIoMsg(msg);
-  };
+  }, []);
   useEffect(
     () => () => {
       if (ioMsgTimer.current) clearTimeout(ioMsgTimer.current);
