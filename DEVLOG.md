@@ -6,6 +6,25 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-17（周四）v0.6.5 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `00cc0d10`）：
+- `wmessage_0.6.5_x64-setup.exe` 91,889,640 B，SHA256
+  `508632dfa40b53008b8861c2e118ecf5e0cebc3681b475030184db79e8a4480a`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.6.5 → 固定资产 URL）；Release v0.6.5
+  已建并标 Latest（v0.6.0 用户应用内检查更新可达）
+
+**覆盖范围**：v0.6.0 之后的程序页「程序库 → 工作台」改造六笔（草稿上架 / 批 0
+三栏工作台 / 运行方式 v2 批 1 / 声明式 UI 批 2 / apps_invoke 与程序型定时批 3 /
+PiP 画中画）、F-1（运行失败/超时后右栏运行记录不自动刷新）修复、小账收口
+（产物目录直达 runId / 定时更新审计 / 文档漂移）及 M292 补跑与 32 条变异补跑。
+
+**校验**：`stage-windows-bundle.sh` 一次过（staging 191 文件 + Windows 目标类型
+检查通过）；7z 清单核对 `wmessage.exe` / bge / pp-ocr-v6 / dotnet 侧车 / onnx
+双 dll 均在，无 `_up_`、无 `.DS_Store`；签名变量按 12-01 纠正口径直传密钥内容 +
+空串口令，一次过。B5（Windows 实机装机冒烟）继续挂账。
+
 ## 2026-12-14（周一）v0.6.0 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `898eb771`）：
