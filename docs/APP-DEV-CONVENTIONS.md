@@ -48,13 +48,13 @@ exe 根（便携模式）。app 目录与 `data/ input/ output/` 三个契约子
 | `scriptPath` | string | M1 恒 `app.py` | 相对 app 目录的脚本路径 |
 | `manual` | string | ≤ 8000 字符 | 程序页的「管理/说明」用 |
 | `status` | enum | `draft` / `enabled` / `archived` | 上架时建议直接 `enabled` |
-| `timeoutSecs` | 整数秒 | 可选；≤ 1800（超出钳到上限） | 声明这个程序单次运行需要多久；不声明 = 运行时用内置默认 60s |
+| `timeoutSecs` | 整数秒 | 可选；≤ 1800（超出钳到上限） | 声明这个程序单次运行需要多久；不声明 = 运行时用内置默认 120s |
 | `runtime` | enum | 可选；`batch`（缺省）/ `session`，其他值拒收 | 运行方式：`batch` 一次性脚本（默认，老程序与老包无需带）；`session` 常驻多轮交互（NDJSON 协议，见 §4.5） |
 
 `enabled_at` / `created_at` / `updated_at` 由命令自动写，不要在 manifest 里给。
 
 **`timeoutSecs` 什么时候必须声明**：耗时随输入规模增长的活（转写长录音、装依赖、
-批处理）——登记时就知道它要跑多久，不声明就会被内置默认的 60s 从中间掐掉。
+批处理）——登记时就知道它要跑多久，不声明就会被内置默认的 120s 从中间掐掉。
 
 `runtime` 是**内容契约**：随版本快照保存与回滚恢复；老数据/老包缺该字段一律按 `batch`。
 声明式 UI 渲染与宿主 `action` 回传已在批 2 落地（见 §4.5）；老程序/老包无 `runtime`
@@ -98,7 +98,8 @@ exe 根（便携模式）。app 目录与 `data/ input/ output/` 三个契约子
 **`sys.argv[1]` = app 目录绝对路径、`sys.argv[2]` = 本次运行的产物目录
 `output/<run_id>/`（运行器已建好，产物直接写这里）**（runner 传入——子进程 cwd
 在临时 run 目录，脚本解析 `data/ input/` 一律基于 argv[1]，产物写 argv[2]，
-不要依赖 cwd 找它们）、`PATH` 继承、有 60s 超时（可调）。以下约定保证运行器能
+不要依赖 cwd 找它们）、`PATH` 继承、默认 120s 超时（可在 manifest 用
+`timeoutSecs` 声明，上限 30 分钟）。以下约定保证运行器能
 稳定采集结果：
 
 ### 4.1 开头校验段（强制）
@@ -149,7 +150,7 @@ print("##RESULT## " + json.dumps(result, ensure_ascii=False))
 
 - ❌ 联网（默认信任单用户本机；联网要走专门授权）
 - ❌ `input/ output/` 之外写文件（破坏目录契约）
-- ❌ 长时间死循环或阻塞（按声明的时长强杀，未声明则按内置默认 60s，上限 30 分钟）
+- ❌ 长时间死循环或阻塞（按声明的时长强杀，未声明则按内置默认 120s，上限 30 分钟）
 - ❌ 在 `app.py` 里硬编码敏感数据（身份证号、工资数等）——放在 `data/` 配文件里
 - ❌ `print` 大量调试信息到 stdout（>64KB 会被截断；调试写 stderr）
 
@@ -160,7 +161,7 @@ print("##RESULT## " + json.dumps(result, ensure_ascii=False))
 | `0` | 成功，stdout 找哨兵 | status=ok |
 | `2` | 输入校验失败（缺文件/列名） | status=failed，stderr 写 summary |
 | 其他非 0 | 运行时错误 | status=failed，stderr 写 summary |
-| 超时（声明值；未声明则 60s） | 强杀 | status=timeout，summary 写明超时时长 |
+| 超时（声明值；未声明则 120s） | 强杀 | status=timeout，summary 写明超时时长 |
 
 ### 4.5 session 运行方式（NDJSON 协议 v1）
 
@@ -250,21 +251,26 @@ for line in sys.stdin:
 
 **M1（当前）**：
 - 上架**手工**完成——你（或我）写 `app.py`、写 manifest 草稿、在程序页填表单上架
-- Tauri 命令已就位：`apps_list_active` / `apps_list_archived` / `apps_get` /
-  `apps_run` / `apps_create` / `apps_update` / `apps_archive` / `apps_unarchive` /
-  `apps_runs_list` / `apps_versions_list` / `apps_version_restore` /
-  `apps_preflight` / `apps_open_output`
+- Tauri 命令已就位：`apps_list_active` / `apps_list_archived` / `apps_create` /
+  `apps_run` / `apps_session_action` / `apps_session_cancel` /
+  `apps_session_open_file` / `apps_archive` / `apps_unarchive` / `apps_publish` /
+  `apps_delete` / `apps_runs_list` / `apps_versions_list` /
+  `apps_version_restore` / `apps_clear_input` / `apps_import_inputs` /
+  `apps_open_output`（可选 `runId`：该次运行产物目录存在则直达
+  `output/<run_id>/`，缺省开 `output/` 根）/ `apps_export_package` /
+  `apps_inspect_package` / `apps_import_package`（选文件走
+  `pick_files_dialog`）
 - 程序页「删除」= 归档（可逆）：`apps_archive` 只改生命周期状态，脚本与数据不动；
   「已归档」视图走 `apps_list_archived`，恢复走 `apps_unarchive` → 草稿态。
-  已归档程序既不能运行（`apps_run` 拒）也不开放修改（`apps_update` 与 bot 工具
-  同口径拒绝），要改先恢复
+  已归档程序既不能运行（`apps_run` 拒）也不开放修改（`apps_update_files`
+  拒绝），要改先恢复
 - 约束验证：脚本可读+非空（且必须是 app 目录下的单个文件名）、id 路径分隔符检查、
   status 枚举
 
 **M2（2026-10-15 已落地）**：
 - 四个 bot 工具进 TOOLS_TABLE：`apps_list`（列非归档程序防重名）/ `apps_create`
   （落库**草稿** + 文件集落盘）/ `apps_update_files`（整文件集修改，定名取「整文件
-  集提交」语义；本节草案曾用名 `apps_update` 作废）/ `apps_invoke`（聊天里运行一次性
+  集提交」语义）/ `apps_invoke`（聊天里运行一次性
   batch 程序，与 `apps_run` 共用无网沙箱与 Python 执行闸；归档与 `session` 常驻会话
   程序拒；结果附 `app-result` 卡片给聊天内嵌渲染；params 为表单字段对象，文件夹模式不传）
 - 运行程序的三条渠道：程序页工作台 + 画中画小窗（唯一能交互 `session` 程序的容器）、
@@ -284,7 +290,7 @@ for line in sys.stdin:
   知识库级多文件语料将来走「独立数据目录 + 按需 git」，与本表正交
 - 摘要截断：summary > 300 字符截断 + 标记截断，提示用户去 `output/<run_id>/` 看完整产物
 - **单次运行时长是程序的属性**（2026-10-20 加）：manifest 增 `timeoutSecs`，登记时声明
-  「这个程序正常要跑多久」；运行取值 = 调用方显式值 > 程序声明 > 内置默认 60s，
+  「这个程序正常要跑多久」；运行取值 = 调用方显式值 > 程序声明 > 内置默认 120s，
   一律钳到全局天花板 30 分钟。理由：耗时随输入规模增长的活（转写长录音、装依赖）
   在固定墙钟下是被硬杀的，不是被「保护」住的。程序页卡片显示声明值；
   版本回滚只回内容、不动这个运行预算

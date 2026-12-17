@@ -79,7 +79,15 @@ describe("聊天内嵌程序结果卡", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("目录不存在"),
     );
-    expect(openAppOutput).toHaveBeenCalledWith("daily-report");
+    expect(openAppOutput).toHaveBeenCalledWith("daily-report", 7);
     expect(screen.getByRole("button", { name: /打开产物目录/ })).not.toBeDisabled();
+  });
+
+  it("无 runId 的卡片打开产物目录：传 null（后端回落 output/ 根）", async () => {
+    render(<AppResultCard card={card({ runId: null })} />);
+    fireEvent.click(screen.getByRole("button", { name: /打开产物目录/ }));
+    await waitFor(() =>
+      expect(openAppOutput).toHaveBeenCalledWith("daily-report", null),
+    );
   });
 });

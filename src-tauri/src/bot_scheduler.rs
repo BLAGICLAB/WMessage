@@ -1142,8 +1142,9 @@ fn scheduled_plan_window(now: chrono::DateTime<chrono::Local>) -> Option<(String
     ))
 }
 
-/// 立即执行一个内容型定时作业（定时任务模块「立即执行」入口）：不等到点，
-/// 走与到点触发完全相同的建卡 + 执行链路；at: 一次性同样消费（已触发即删）
+/// 立即执行一个定时作业（定时任务模块「立即执行」入口，内容型/程序型通用）：
+/// 不等到点，走与到点触发完全相同的 `run_scheduled_job` 分发链路（内容型建卡 +
+/// 执行，程序型直接运行程序）；at: 一次性同样消费（已触发即删）
 #[tauri::command]
 pub async fn scheduled_job_fire(app: AppHandle, id: String) -> CommandResult<()> {
     let (app_read, id_read) = (app.clone(), id.clone());

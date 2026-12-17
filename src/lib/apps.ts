@@ -25,7 +25,7 @@ export interface App {
   createdAt: number;
   updatedAt: number;
   /**
-   * 声明的单次运行时长上限（秒）；null = 未声明（运行时用内置默认 60s）。
+   * 声明的单次运行时长上限（秒）；null = 未声明（运行时用内置默认 120s）。
    * 耗时随输入规模增长的程序（转写长录音、装依赖、批处理）必须声明，
    * 否则会在默认时长被中途掐掉。写侧已钳到后端天花板（落盘值 = 生效值）。
    */
@@ -111,7 +111,7 @@ export function deleteApp(id: string): Promise<void> {
 /** 跑一个 app。
  * - 文件夹模式：`params` = null
  * - 表单模式：`params` = 字段 JSON 串（与 `inputSchema` 的 `fields` 顺序一致）
- * - 超时：不传 = 用程序声明的时长（未声明则 60s）；传值 = 本次运行覆盖声明。
+ * - 超时：不传 = 用程序声明的时长（未声明则 120s）；传值 = 本次运行覆盖声明。
  *   最终值由后端钳到全局天花板 */
 export function runApp(
   id: string,
@@ -157,7 +157,7 @@ export interface CreateAppArgs {
   scriptPath: string;
   manual: string;
   status: "draft" | "enabled" | "archived";
-  /** 声明的单次运行时长（秒）；不传/0 = 未声明（运行时用内置默认 60s） */
+  /** 声明的单次运行时长（秒）；不传/0 = 未声明（运行时用内置默认 120s） */
   timeoutSecs?: number | null;
   /** 运行方式；不传 = batch */
   runtime?: "batch" | "session";
@@ -245,10 +245,18 @@ export function restoreAppVersion(appId: string, version: number): Promise<App> 
   return invoke<App>("apps_version_restore", { appId, version });
 }
 
-/** 在系统文件管理器中打开程序的 output/ 目录（不存在则先建）。
+/** 在系统文件管理器中打开程序的产物目录（output/ 根不存在则先建）。
+ *  传 runId 且该次运行目录 output/<runId>/ 存在 → 直达本次产物；
+ *  缺省 / null / 该目录不在 → 回落 output/ 根。
  *  返回打开的目录绝对路径 */
-export function openAppOutput(appId: string): Promise<string> {
-  return invoke<string>("apps_open_output", { id: appId });
+export function openAppOutput(
+  appId: string,
+  runId?: number | null,
+): Promise<string> {
+  return invoke<string>("apps_open_output", {
+    id: appId,
+    runId: runId ?? null,
+  });
 }
 
 // ── 程序包（导出 / 导入）──────────────────────────────────────────────────

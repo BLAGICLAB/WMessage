@@ -1,9 +1,10 @@
 # 实机冒烟测试方案：v0.6.0 冻结基线后全部改动（草稿上架 / 程序库→三栏工作台 / 运行方式 v2 / 声明式 UI 会话 / 聊天 apps_invoke 与程序型定时 / PiP 画中画）
 
-> **执行状态**：**已跑（2026-12-17，macOS arm64）**——21 张主卡 20 PASS + 1 部分
-> （M292 空态/手工上架弹窗未实机构造）；必须 KILLED 变异 10/10 判红；首跑发现
-> 并修复 F-1（超时/失败后右栏运行记录不自动刷新，工作树未提交，含回归测试）；
-> W37–W40 未跑（Windows 专章，随 Windows 总缺口挂账）。逐条判定以 §十 为准。
+> **执行状态**：**已跑（2026-12-17，macOS arm64；含 M292 补跑）**——21 张主卡
+> 21 PASS（M292 空程序库空态与手工「上架程序」弹窗已补跑实机点验）；必须 KILLED
+> 变异 10/10 判红；首跑发现并修复 F-1（超时/失败后右栏运行记录不自动刷新，提交
+> `4994e51b`，含回归测试）；W37–W40 未跑（Windows 专章，随 Windows 总缺口挂账）。
+> 逐条判定以 §十 为准。
 >
 > **覆盖范围**：v0.6.0（`3c10b337` 冻结基线，2026-12-14 09:50）→ 本方案落盘点
 > HEAD（`df27c864`，2026-12-16 08:49）的全部 **6 笔提交**，分六组：
@@ -920,10 +921,10 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
 ### S0 环境搭建记录
 
 - **实际基线**：`df27c864`（2026-12-16 08:49:14 +0800，`feat(apps): 程序工作台改造
-  PiP 画中画`）；**无新增提交**。工作树在基线之上带未提交修复：F-1 右栏刷新修复
-  （`AppsPage.tsx`/`AppWorkspace.tsx`/`HistoryRail.tsx` + `AppsPage.test.tsx` 回归
-  用例）与 V329 补锚点回归用例；临时 env 钥匙串补丁已还原。逐卡结论对应实际验证
-  代码 = `df27c864` + 上述工作树修复。
+  PiP 画中画`）；执行期无新增提交，跑完后 F-1 修复（`AppsPage.tsx`/`AppWorkspace.tsx`/
+  `HistoryRail.tsx` + `AppsPage.test.tsx` 回归用例）与 V329 补锚点回归用例提交为
+  `4994e51b`，本方案回填与门禁登记提交为 `23c9ea9b`；临时 env 钥匙串补丁已还原。
+  逐卡结论对应实际验证代码 = `df27c864` + `4994e51b`。
 - **构建形态**：`npm run build`（vite build，约 2.8s）→ `cd src-tauri && cargo
   build --features tauri/custom-protocol`（增量约 13–14s，产物
   `src-tauri/target/debug/wmessage`）；启动时加载仓外 `~/smokedata-1216/env.sh`
@@ -961,17 +962,21 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
   **均已还原**：`smoke-session-echo` timeout 2s→120；归档的 `smoke-check-1024-2` 与
   `smoke-session-echo` 恢复 enabled；`smoke-batch-fail/app.py` 移走已还原；
   `py-enabled.flag` 移走已还原；`bot-enabled.flag` 移走已还原；`bot-config.json`
-  `permMode=ask`→`yolo`。`services-enabled.flag` 未动。
+  `permMode=ask`→`yolo`。`services-enabled.flag` 未动。M292 补跑另：备份库
+  （`~/smokedata-1216/backup/wmessage-pre-m292.db` 与 `bot-config-pre-m292.json`）
+  →全部 17 条归档看空态→预置 `apps/m292-manual-1/app.py` 手工上架→还原库
+  （draft 4 / enabled 13）并删该目录；补跑再次临时套用 env 回退补丁启动，测完
+  已再次 `git checkout --` 还原两文件、删 `env.sh` 并重编干净二进制。
 
 ### 主卡
 
 | 卡 | 结果 | 证据（事件行 / 库证输出） | 备注 |
 |---|---|---|---|
 | M291 | PASS | 确认框双文案（无成功记录提示先试跑 / 有成功记录后文案简化）；取消不发 `apps_publish`；确认后落库 `status=enabled`、`enabled_at`/`updated_at` 更新且 `app_versions` 计数不变；已启用卡/工作台无「上架」按钮；`smoke-check-1024-2` 归档→恢复→上架通；重复上架幂等与归档拒文由 L1 `publish_is_idempotent_for_enabled_and_rejects_archived` 背书 | 判据 4 归档直调由 L1 背书；无审计事件属诚实清单 |
-| M292 | 部分 | 卡片主按钮「打开」/图标键 aria-label、草稿徽章/「最长…」元数据、上次运行状态线；工作台 xl 三栏→lg 两栏→更窄单栏切换；右栏运行记录/版本页签常驻与空态；已归档视图；归档/彻底删除确认框文案；恢复最后一条归档后开关不消失 | 空程序库空态与手工「上架程序」弹窗未实机构造（由 vitest 空态引导 / 上架弹窗提交 / 非整数时长拒三条用例背书）→ 判据 4/6 未实机点验 |
+| M292 | PASS（补跑） | 卡片主按钮「打开」/图标键 aria-label、草稿徽章/「最长…」元数据、上次运行状态线；工作台 xl 三栏→lg 两栏→更窄单栏切换；右栏运行记录/版本页签常驻与空态；已归档视图；归档/彻底删除确认框文案；恢复最后一条归档后开关不消失。**补跑（判据 4/6）**：全部 17 条归档后空态——标题「程序」、无「N 个」徽章、「运行不连大模型，零成本」、已归档开关「已归档 17」、头部「导入程序」「上架程序」、空态「还没有程序」+描述「把 app.py 放进 data/apps/<id>/ 目录，点「上架程序」登记即可」+行动钮「上架程序」；点空态行动钮开手工弹窗——标题「上架程序」、提示「脚本须已放在 data/apps/<id>/ 下；上架只登记元数据并检查脚本可读」、字段 ID/名称/图标（默认 📦）/输入模式（文件夹、表单）/说明/单次运行时长（秒）、按钮「取消」「确认上架」；时长填 1.5 提交 → 弹窗内 alert「单次运行时长填非负整数秒，或留空用内置默认」不关窗且库内该 id count=0；改 45 提交 → 弹窗关闭新卡片「M292 手工上架」（尚未运行 / 最长 45 秒 / 文件夹）+头部「1 个」，已归档 17 仍在；库证 apps 行 status=enabled、timeout_secs=45、input_schema={"kind":"folder"}、runtime=batch、enabled_at 非空，app_versions 1 条 source=create，目录补齐 data/input/output | 补跑：预置 `apps/m292-manual-1/app.py`（输出 `##RESULT##` 摘要）→备份库→归档 17 条→点验→还原库（draft 4 / enabled 13）并删测试目录与 env.sh；瞬态按钮「上架中…」未捕获（初始「确认上架」已观察）；`apps_create` 代码无 audit_event，无创建审计行（判据用 UI+库证） |
 | M293 | PASS | 必填为空 `role=alert`「请填写「…」」且不发 `apps_run`；number 非数字提示「「…」必须是数字」；合法提交 number 转数字、空可选不写、params 为 JSON 串、运行中「运行中…」disabled；文件夹模式清空 input→选文件导入→运行；取消选择显示「已清空「…」的 input/，没有选择文件，本次未运行。」横幅；无字段提示与使用说明展开收起 | 表单/文件夹/无字段三态均实机 |
-| M294 | PASS（修复后） | 空态两引导句与上次运行线；成功结果卡（标题/耗时/#runId/summary/resultJson 键值表/stdout·stderr 折叠/打开产物目录）；exit 2 显示「运行失败」不谎报完成；失败/超时显示被砍；版本页签快照/来源/回滚确认框/回滚新快照来源=回滚/最新版无回滚钮；读取失败错误态（vitest）。**首跑发现 F-1**：超时/失败后右栏运行记录不自动刷新 → 修复 `AppsPage` `runEpoch` + `AppWorkspace`/`HistoryRail` `refreshKey` + 回归用例「运行失败（apps_run 报错）后右栏运行记录也自动刷新出新记录」；重建后实机复验：超时 run 90162 结束后右栏自动出现 `12-17 01:06` 新行（旧行仍在下），无需手动刷新 | F-1 修复在工作树（未提交）；验证 = `df27c864` + 工作树修复 |
-| M295 | PASS | (a) 三列迁移与老行默认 batch 核对（列缺失形态由 L1 `legacy_rows_default_to_batch_after_schema_migration` 背书）；(b) `apps_create`/`apps_update_files` 缺省 batch、`runtime:"session"` 通、非法 `rt` 拒；只改 timeout 保持 runtime；(c) 版本快照带 runtime 且回滚恢复 runtime、timeoutSecs 保持当前值；(d) 导出 zip manifest `formatVersion=1`、`runtime="session"`；改名导入 `smoke-session-echo-2` draft runtime=session（`apps.package_imported`）；删 runtime 老包导入 `smoke-session-echo-3` runtime=batch；非法 `runtime:"rt"` 包 inspect 拒「参数校验失败：runtime=rt（runtime 只接受 batch 或 session）」（`apps.package_rejected` stage=inspect，库 count=0、apps 目录不存在）；(e) 运行行 kind 与 `apps.run_started` kind/timeout_secs 核对 | (d) 往返在本轮补跑完成；验证提交 = `df27c864` + 工作树 |
+| M294 | PASS（修复后） | 空态两引导句与上次运行线；成功结果卡（标题/耗时/#runId/summary/resultJson 键值表/stdout·stderr 折叠/打开产物目录）；exit 2 显示「运行失败」不谎报完成；失败/超时显示被砍；版本页签快照/来源/回滚确认框/回滚新快照来源=回滚/最新版无回滚钮；读取失败错误态（vitest）。**首跑发现 F-1**：超时/失败后右栏运行记录不自动刷新 → 修复 `AppsPage` `runEpoch` + `AppWorkspace`/`HistoryRail` `refreshKey` + 回归用例「运行失败（apps_run 报错）后右栏运行记录也自动刷新出新记录」；重建后实机复验：超时 run 90162 结束后右栏自动出现 `12-17 01:06` 新行（旧行仍在下），无需手动刷新 | F-1 修复已提交 `4994e51b`；验证 = `df27c864` + `4994e51b` |
+| M295 | PASS | (a) 三列迁移与老行默认 batch 核对（列缺失形态由 L1 `legacy_rows_default_to_batch_after_schema_migration` 背书）；(b) `apps_create`/`apps_update_files` 缺省 batch、`runtime:"session"` 通、非法 `rt` 拒；只改 timeout 保持 runtime；(c) 版本快照带 runtime 且回滚恢复 runtime、timeoutSecs 保持当前值；(d) 导出 zip manifest `formatVersion=1`、`runtime="session"`；改名导入 `smoke-session-echo-2` draft runtime=session（`apps.package_imported`）；删 runtime 老包导入 `smoke-session-echo-3` runtime=batch；非法 `runtime:"rt"` 包 inspect 拒「参数校验失败：runtime=rt（runtime 只接受 batch 或 session）」（`apps.package_rejected` stage=inspect，库 count=0、apps 目录不存在）；(e) 运行行 kind 与 `apps.run_started` kind/timeout_secs 核对 | (d) 往返在本轮补跑完成；验证提交 = `df27c864` + `4994e51b` |
 | M296 | PASS | `smoke-session-echo` 工作台 90111：启动中「会话启动中…」→ 首个 ui 换会话卡「「冒烟会话回显」会话」+#90111+「进行中」+「画中画」+「停止会话」；8 节点按数据渲染；input/按钮/回车/select 送 action payload（number 转数字）；ui 全量替换 seq 递增；done → `app_runs` ok + 真实耗时、`apps.run_finished` 带 app/run_id/status=ok/duration_ms、closed → 「会话已结束（完成）」、输入/按钮禁用 file 仍可点；结果卡「运行完成」；日志 kind=session timeout_secs、运行期间无 openai 调用、无残留 python、无 running 行 | — |
 | M297 | PASS | 10 变体全跑：90112 protocol=2 failed「会话协议版本不支持：2（本机支持 1）」；90113 bad2-good2-bad2 ok；90114 连续 3 行非 JSON failed「连续 3 行协议消息不是合法 JSON，会话已终止」；90115 单行>64KB failed「协议单行超过 65536 字节上限，会话已终止」且会话卡已结束（失败）；90116 ui>256KB failed「会话 UI 消息总量超过 262144 字节上限，已终止」；90117 error boom failed summary=boom；90118 error 无 message failed「程序报告了错误」；90119 exit 3 failed「会话进程提前退出（exit code=3），未收到 done/error：stderr 诊断行 early exit」；90121 exit 4 无 stderr failed「…exit code=4），未收到 done/error」无冒号段；90120 未知 type ping 忽略后点击继续 done ok。脚本失败支 `apps.run_finished` 带 app 键；无 python 残留 | — |
 | M298 | PASS | 90122 timeout 2046ms「会话超时（2s）已强制终止」status=timeout（无 app 键）；90123 停止 stopped 2194ms、会话卡「会话已结束（已停止）」且不弹错误；90124 返回程序库 stopped 2195ms；v_env_probe 90125：has_WM_SESSION_HOST_SECRET=false、has_WM_SMOKE_LLM_KEY=false、has_PATH=true、net=blocked:PermissionError；并发：90158 会话画中画常驻时 batch 90159 ok 67ms，关闭小窗 90158 stopped 后 90160 ok | >2 并发排队/报忙未构造（L1 gate 测试背书）；重复取消/无会话返回 0 由 L1 背书；超时右栏刷新见 M294 修复复验 |
@@ -979,10 +984,10 @@ KILLED 10 条**（V299/V307/V310/V316/V318/V325/V326/V328/V329/V331）是本批
 | M300 | PASS | v_actions 90128/90129：按钮点击 payload 为全部 input 键值（number 合法转数字 5、空串保留、递归 card child、select 新值入 payload）；`action` 优先 `id`（both=v2x）；缺 action 用 id（empty）回车触发；输入框改值回车；v_overlong_action 90130 65 字符动作名界面 alert「参数校验失败：action=…（动作名需 1–64 个字符）」；会话结束后输入/按钮 disabled（file 仍 enabled=1）；每次 ui 刷新动作集 | 判据 3 未声明动作/空动作名/超大 payload 直调面由 L1 `prepare_action_only_forwards_declared_actions_within_size` + `action_name_rejects_empty_and_overlong` 背书 |
 | M301 | PASS | v_file_escape 90131 触发 WARN `apps.session_ui_rejected` rejected=9（合法 ui 无该日志）；合法 result.txt 与 card 内 sub/inner.txt 渲染按钮并打开 TextEdit；越界 9 项（../secret.txt、/etc/passwd、sub/../../x、空白、缺 path、NUL、symlink esc.txt、嵌套 ../nested.txt、./sub/../result.txt）全部替换为「⛔ 已拒绝越界的文件路径」且不回显路径；点不存在 missing.txt 界面 alert「文件 IO 错误：产物文件不存在：missing.txt」 | 步骤标注 `./sub/../result.txt` 为规范化对照，但实现按判据 1「含 `..` 一律替换」拒绝（不解析中间 `..`），记口径差异不阻断；`open_file` 二次校验由 L1 背书 |
 | M302 | PASS | 会话卡进行中/启动中/终态文案与两按钮隐藏（90149/90150/90127 等可见）；停止 90123 终态；离开工作台 90124 stopped；运行中切聊天页卸载 → 90132 stopped 2224ms 无 python；结束后 SessionUiView 全部 disabled（file 仍可点）；强制退出无 done 90127 → failed 终态兜底（见 M299） | 判据 4 迟到 ui 忽略 / closed 匹配由 L2 vitest 背书；判据 5 由 M299+90127 佐证 |
-| M303 | PASS | `apps_list` + `apps_invoke smoke-batch-form` params {"name":"张三","count":3} → 90133 ok 68ms：日志 `apps.invoke` app=… paramsBytes=27、`apps.run_started` kind=batch timeout_secs=30、`apps.run_finished` ok；tool.return 文本逐字（程序「冒烟表单程序」运行完成（runId #90133，耗时 0.1s）+摘要+结果+产物目录）；聊天内嵌卡（冒烟表单程序/完成/90133/摘要/键值/打开产物目录）；模型复述；消息表 tools 列中 apps_invoke 带 `card`（11 键无绝对路径），普通工具无 card 键；90134 传对象 JSON 字符串被解析为对象；90135 smoke-batch-folder 缺省 params paramsBytes=0、摘要「文件夹程序完成 1 个文件」；点「打开产物目录」调 `apps_open_output` 打开并 reveal `apps/smoke-batch-form/output` | `apps_open_output` 实现打开该程序 `output/` 根并用 Finder reveal（非直达 `output/<runId>/`）——既有口径记录；70 工具/schema 文案由代码+L1 佐证 |
+| M303 | PASS | `apps_list` + `apps_invoke smoke-batch-form` params {"name":"张三","count":3} → 90133 ok 68ms：日志 `apps.invoke` app=… paramsBytes=27、`apps.run_started` kind=batch timeout_secs=30、`apps.run_finished` ok；tool.return 文本逐字（程序「冒烟表单程序」运行完成（runId #90133，耗时 0.1s）+摘要+结果+产物目录）；聊天内嵌卡（冒烟表单程序/完成/90133/摘要/键值/打开产物目录）；模型复述；消息表 tools 列中 apps_invoke 带 `card`（11 键无绝对路径），普通工具无 card 键；90134 传对象 JSON 字符串被解析为对象；90135 smoke-batch-folder 缺省 params paramsBytes=0、摘要「文件夹程序完成 1 个文件」；点「打开产物目录」调 `apps_open_output` 打开并 reveal `apps/smoke-batch-form/output` | 实跑当时 `apps_open_output` 只开 `output/` 根并 reveal（未传 runId）——2026-12-17 小账收口：增可选 `runId`，聊天卡/工作台结果卡传 runId 直达 `output/<runId>/`（目录不在/越界 symlink 回落根，仍用 reveal 定位目标目录），程序库/工作台根入口缺省开 `output/` 根；70 工具/schema 文案由代码+L1 佐证 |
 | M304 | PASS | (a) 临时归档 smoke-check-1024-2 后 `apps_invoke` denied「apps_invoke：程序「冒烟检查」已归档，不可运行」，`apps.invoke` 审计仍写，无新 run 行/output；(b) session smoke-session-echo denied「apps_invoke：程序「冒烟会话回显」是常驻会话程序，聊天内暂只支持一次性程序；请到程序页工作台打开交互」，无 run 行；(c) permMode=ask + 移走 py-enabled.flag：工作台运行弹「参数校验失败：pythonEnabled=false（Python 编程未开启：请到设置页「机器人设置」打开「允许机器人执行 Python」（或将授权模式切为 yolo））」；聊天 `apps_invoke` denied「无法运行程序：Python 编程未开启：…」，无确认弹窗，无 run 行；(d) no-such-app 拒「未找到程序「no-such-app」（先用 apps_list 查可用程序）」；params 传 "not json"/"[1]"/"123" 均拒「params 必须是 JSON 对象（表单字段键值）」；(e) smoke-batch-fail 90136 failed 68ms、WARN `apps.invoke_failed` app/run_id=90136/exit=2、tool.return「程序「冒烟失败程序」运行失败（退出码 2，runId #90136，耗时 0.1s）：❌ 校验失败：input/缺失.xlsx」、失败内嵌卡、tools 持久化失败卡 runId=90136 status=failed；(f) 移走 app.py → WARN `apps.invoke_failed` reason=脚本文件不存在…、tool.return「运行未完成：…」、失败卡 runId=null 不显 `#`、无新 run 行/output；已还原 | 非 JSON 解析错分支与「或对象 JSON 字符串」文案由 L1 背书（模型把字符串多包一层成为合法 JSON，实机走对象校验分支）；归档/py flag/app.py 均已还原 |
 | M305 | PASS | 历史还原口径：card 随 bot_messages.tools 持久化（M303 90133 行核对），重启后气泡内嵌卡渲染由 MessageList/AppResultCard 单测背书（实机重启后未复看）；extras 90137：result 对象 summary+a..g → 卡 result 非 null、resultTruncated=false、truncated=false，UI「另有 1 项结果字段未展示」、单值 250 字符截断带 `…`，模型文本 result 356 字符未截；huge 90139：result=null、resultTruncated=true、truncated=true、summary=「huge 完成」，UI 同时显「结果较长，本卡未完整展示」+「输出超过 64KB 上限，仅保留开头部分」，模型文本结果 JSON 截到 1200 字符；tools 持久化仅带卡工具写 card，无 `"card":null`；失败卡无 runId 不显编号（M304(f)）；claims_patterns 含「已运行程序/程序已运行/已调用程序/程序已调用」由代码核对 | 首次 huge 变体把 `##RESULT##` 打在 70KB stdout 之后被 64KB 截断而丢结果（脚本构造顺序问题，非缺陷），改先打 RESULT 再冲输出后 90139 通过 |
-| M306 | PASS | 作业类型切换逐字核对：「定时作业类型」（机器人任务/运行程序）、「选择程序」（首项「选择要运行的程序…」，下拉 10 个一次性程序、已过滤 2 个 session、含草稿）、「程序参数（JSON，可选）」placeholder 逐字；坏 JSON `{bad` →「程序参数不是合法 JSON」；`[]`/`"abc"` →「程序参数必须是 JSON 对象（键值）」；role=alert 且「确认保存」disabled；预览行「12-17 09:00 一次，到点自动运行程序「冒烟表单程序」（不调用大模型）」逐字；提交落库 kind=app app_id=smoke-batch-form app_params={"count":2,"name":"张三"} content=运行程序「冒烟表单程序」，审计 `scheduled_job_create` jobId/schedule/kind；行展示标签「程序」、详情「程序：冒烟表单程序」、无「自动」预演切换按钮；编辑回填类型/程序/参数，改参保存 app_params 更新；切回机器人任务保存 kind=content、app_id 空、app_params NULL | 实机 `scheduled_job_update` 审计行仅 jobId（无 schedule/kind），与判据文案轻微出入记备注；无可用提示与后端拒文由 L1 `normalize_app_params_rules`/`normalize_job_kind_rules` 等背书 |
+| M306 | PASS | 作业类型切换逐字核对：「定时作业类型」（机器人任务/运行程序）、「选择程序」（首项「选择要运行的程序…」，下拉 10 个一次性程序、已过滤 2 个 session、含草稿）、「程序参数（JSON，可选）」placeholder 逐字；坏 JSON `{bad` →「程序参数不是合法 JSON」；`[]`/`"abc"` →「程序参数必须是 JSON 对象（键值）」；role=alert 且「确认保存」disabled；预览行「12-17 09:00 一次，到点自动运行程序「冒烟表单程序」（不调用大模型）」逐字；提交落库 kind=app app_id=smoke-batch-form app_params={"count":2,"name":"张三"} content=运行程序「冒烟表单程序」，审计 `scheduled_job_create` jobId/schedule/kind；行展示标签「程序」、详情「程序：冒烟表单程序」、无「自动」预演切换按钮；编辑回填类型/程序/参数，改参保存 app_params 更新；切回机器人任务保存 kind=content、app_id 空、app_params NULL | 实机当时 `scheduled_job_update` 审计行仅 jobId（无 schedule/kind），与判据文案轻微出入记备注——2026-12-17 小账收口：已补 `schedule`/`kind` 字段对齐 `scheduled_job_create`；无可用提示与后端拒文由 L1 `normalize_app_params_rules`/`normalize_job_kind_rules` 等背书 |
 | M307 | PASS | 立即执行 smoke-batch-form 90140 ok 66ms：`sched_job_run`→`apps.run_started` batch→`apps.run_finished` ok→`sched_job_done` id/app/run_id=90140，无 LLM 调用、无任务卡；一次性 at 成功父行消费并出现「已结束的一次性作业（执行记录留档 30 天）」；`scheduled_job_runs` 行 card_id NULL、status ok、duration_ms 66、summary「定时张三 的表单程序完成」、job_content/job_schedule 留档；通知捕获：job-params 90143 title「⏰ 定时程序完成：运行程序「冒烟表单程序」-带摘要」body「定时参数 的表单程序完成」key `sched_done`；job-fail 90142 failed：WARN `sched_job_err` app/reason=❌ 校验失败…、通知「⏰ 定时程序失败：运行程序「冒烟失败程序」」body 同原因、历史 fail summary=reason；job-runnererr 缺 app.py → `sched_job_err` reason=脚本文件不存在…、无 run 行、通知 body 120 字截断带 `…`；job-arch → reason=程序「冒烟检查」已归档，不可运行；job-session → reason=…常驻会话程序，定时作业只支持一次性程序；…；job-missing → 未找到程序；job-noid → 缺少程序 id；job-pygate → 无法运行程序：Python 编程未开启…；以上均无 `apps.run_started`；总开关关闭：内容型立即执行 → `sched_job_skip`「机器人开关未开启」tasks 保持 35，程序型 90144 ok 并通知照发；慢作业 job-slow 90147 ok 3056ms，连点 3 次仅 1 次运行 1 条历史；job-retry-001（retry_max=1 pause_on_failure=1）90145 failed → `sched_job_retry`「第 1/1 次重试已排（5 分钟后）」DB retry_count=1 retry_at=now+300000；时间推进后重试 90146 failed → `sched_job_autopaused`、通知「⏸ 定时任务已自动暂停：运行程序「冒烟失败程序」-重试暂停」body「执行重试用尽仍失败；已暂停该定时任务，检查后在模块中恢复」、DB enabled=0、历史 2 条 fail；运行中行显「执行中…」、完成后「上次 刚刚 成功」 | 到点 Held / 过期不删、30s 扫描撞车跳过、`sched-status` started/done/failed 形态、finalize 先于广播、`schedule_overview` 字段由 L1（`classify_job_due_held_when_bot_off`/`classify_job_expired_at_is_deleted_only_when_enabled`/`app_job_done_broadcast_comes_after_finalize`）与代码背书；夹具直接写库与 retry_at/started_at 时间推进属测试构造（见 S0） |
 | M308 | PASS | 90149 工作台会话卡点「画中画」→ 回程序库右下小窗「冒烟会话回显/会话 #90149/返回工作台/停止会话并关闭」+ 完整 SessionUiView；小窗内输入「pip里发送」点发送 → echo 更新「收到动作 submit：{"choice":"","msg":"pip里发送","num":7}」；v_slowstart 90150：工作台先「会话启动中…」+两按钮，0.35s 内点画中画 → 小窗「会话启动中…」+两按钮，2.5s 后首个 ui 渲染「慢启动会话就绪/退出」；小窗挂着切到聊天页仍能交互更新；未画中画卸载取消由 M302 90132 与 M309 90149 stopped 佐证；单窗替换见 M310(e) | 定时/任务/设置页未逐屏点验（共享 Provider 与设置壳 z-60/inert 为结构口径，由代码与 vitest 背书） |
 | M309 | PASS | (a) 聊天页小窗点「返回工作台」→ 小窗消失、直达 smoke-session-echo 工作台同一 #90149 进行中可交互；(b) 小窗 #90154（echo2）挂着时从程序库点 echo2「打开」→ 小窗收起、工作台接管 #90154（DB 仍 running），发「接管后发送」echo 更新，点退出 → 90154 ok 17753ms；(c) 返回工作台后不点画中画切到定时页 → 90149 stopped 39467ms；(d) 90154 closed 终态正常到达：会话已结束（完成）/运行完成/会话正常结束 | 重挂载时未提交输入值按最新 ui 重建重置（设计口径，记观感） |
@@ -1204,12 +1209,12 @@ Rust 结构字段名为 tools_json。）
 15. **结果画布只展示本次窗口内真实结果**：`Results` 由 Provider 缓存跨页存活、
     重启清空；历史运行不回放 stdout/resultJson（库内未存全文）——重启后右栏
     有记录但画布空属设计，别报「历史丢结果」。
-16. **文档漂移（以源码字面量为准）**：`src/lib/apps.ts:28` 注释与
-    `docs/APP-DEV-CONVENTIONS.md` 多处仍写内置默认 60s，实际
-    `PYTHON_TIMEOUT_SECS=120`（`resolve_run_timeout` 统一钳 1800）；该 conventions
-    §5 命令清单仍列已不存在的 `apps_get`/`apps_update`/`apps_preflight`；
-    `bot_scheduler.rs` 的 `scheduled_job_fire` 注释仍写「内容型定时作业」（实现
-    已按 `run_scheduled_job` 分发程序型）。判据不要引这些旧句。
+16. **文档漂移（2026-12-17 已收口；判据仍以源码为准）**：`src/lib/apps.ts` 注释与
+    `docs/APP-DEV-CONVENTIONS.md` 的默认超时已改回源码实际 120s
+    （`PYTHON_TIMEOUT_SECS`，`resolve_run_timeout` 统一钳 1800/30 分钟）；该
+    conventions §5 命令清单已按 Tauri 注册表重列（删 `apps_get`/`apps_update`/
+    `apps_preflight`）；`bot_scheduler.rs` 的 `scheduled_job_fire` 注释已改
+    内容型/程序型通用口径。
 17. **前端变异红绿口径**：`AppsPage.test.tsx` 小窗/取消相关断言依赖 mock 的
     `apps_session_cancel` 参数形态（`{ appId, runId }`）与
     `findByRole("complementary", { name: "画中画：…" })` 的 aria-label 结构；
@@ -1255,8 +1260,9 @@ Rust 结构字段名为 tools_json。）
   ③ **L1/L2 背书面（实机构造贵或构造不出）**：
      - M291 判据 4：`apps_publish` 无前端入口对归档 id 调用（归档卡无上架钮），
        拒文由 L1 背书，实机以归档→恢复→上架替代。
-     - M292 判据 6：手工「上架程序」弹窗无 runtime 字段是现状（session 构造见
-       §〇）；登记为 UI 缺口候补，非本轮缺陷。
+     - M292 判据 6：补跑已实机确认手工「上架程序」弹窗无 runtime 字段、落库
+       `runtime=batch`（新建即 batch 程序；session 构造见 §〇）；登记为 UI 缺口
+       候补，非本轮缺陷。
      - M295 判据 1：老库迁移可由旧库快照实机看，列缺失形态由 L1
        `legacy_rows_default_to_batch_after_schema_migration` 背书。
      - M300 判据 3：空动作名 / 65 字符动作名 / payload 超 64KB 无 UI 入口，由
@@ -1273,14 +1279,19 @@ Rust 结构字段名为 tools_json。）
        `app_job_done_broadcast_comes_after_finalize` 背书（实机只验最终刷新）。
      - M311 判据 3：就绪与停止竞态由 L1
        `promote_running_refuses_while_a_stop_is_in_flight` 背书。
-  ④ **版本漂移（随手账）**：
-     - `src/lib/apps.ts:28` 注释与 `docs/APP-DEV-CONVENTIONS.md` 多处仍写内置
-       默认 60s，实际 `PYTHON_TIMEOUT_SECS = 120`、`resolve_run_timeout` 统一钳
-       1800——判据以源码常量为准，文档修订随手账。
-     - `docs/APP-DEV-CONVENTIONS.md` §5 命令清单仍列已不存在的 `apps_get` /
-       `apps_update` / `apps_preflight`。
-     - `bot_scheduler.rs` 的 `scheduled_job_fire` 注释仍写「内容型定时作业」。
-     - `apps_publish` 无审计事件（判据用 UI + 库证）。
+  ④ **版本漂移与小账收口**：
+     - （2026-12-17 已修）`src/lib/apps.ts` 注释与 `docs/APP-DEV-CONVENTIONS.md`
+       多处 60s 默认已改回源码实际：内置默认 120s（`PYTHON_TIMEOUT_SECS = 120`）、
+       `resolve_run_timeout` 统一钳 1800（30 分钟）；该 conventions §5 命令清单
+       已按 Tauri 注册表重列（删 `apps_get` / `apps_update` / `apps_preflight`）；
+       `bot_scheduler.rs` 的 `scheduled_job_fire` 注释已改内容型/程序型通用口径。
+     - （2026-12-17 已修）`scheduled_job_update` 审计补 `schedule` / `kind`，
+       对齐 `scheduled_job_create` 与 M306 判据 5。
+     - （2026-12-17 已修）`apps_open_output` 增可选 `runId`：聊天结果卡与工作台
+       结果卡传本次 runId 直达 `output/<runId>/`（目录不在/越界 symlink 回落
+       `output/` 根），程序库/工作台顶栏入口缺省开 `output/` 根；打开方式保持
+       Finder reveal 目标目录。
+     - `apps_publish` 无审计事件（判据用 UI + 库证）——维持现状。
   ⑤ **无新增 ACC 卡**：SPEC.md 第 163 行「程序」条目已扩写覆盖批 0–3 与 PiP；
      `docs/acceptance/matrix.csv` 的 ACC-O-12 行仍引用旧卡号与旧缺口描述、
      `docs/acceptance/realmachine-queue.md` 无本轮条目——本份跑完不触发 D-7 三处
@@ -1289,11 +1300,12 @@ Rust 结构字段名为 tools_json。）
      §十 已回填（实测首轮 + 变异轮 + 补跑）——历史快照不改，以该文 §十 为准。
   ⑦ **Windows 专章四张（W37–W40）** 本机 macOS 跑不了，随 Windows 总缺口
      （C-2 挂账）一起排期。
-  ⑧ **实机执行结果（2026-12-17，macOS arm64）**：M291–M311 共 21 张主卡实跑
-     （20 PASS + M292 部分：空态/手工上架弹窗未实机构造，由 vitest 背书）；必须
-     KILLED 变异 10/10 判红（V318 实机、V329 补回归用例后红）；W37–W40 未跑
-     （Windows 挂账）；首跑发现 F-1 已修复并实机复验（工作树未提交，详见 §十
-     M294/M298 与 S0）。
+  ⑧ **实机执行结果（2026-12-17，macOS arm64；含 M292 补跑）**：M291–M311 共
+     21 张主卡实跑（21 PASS；M292 空程序库空态与手工「上架程序」弹窗由补跑实机
+     点验——归档 17 条看空态、预置脚本提交 m292-manual-1 落库 enabled/runtime=batch
+     并还原库；瞬态「上架中…」未捕获）；必须 KILLED 变异 10/10 判红（V318 实机、
+     V329 补回归用例后红）；W37–W40 未跑（Windows 挂账）；首跑发现 F-1 已修复并
+     实机复验（提交 `4994e51b`，详见 §十 M294/M298 与 S0）。
   ⑨ 设计稿/SPEC 中批 1 历史文案「批 1 的 `apps_run` 对 session 程序不回发
      `action`（宿主传 no-op 回调）」已被批 2 覆盖（现码已接活动会话动作通道）——
      以现码为准，设计稿历史段保留不改。

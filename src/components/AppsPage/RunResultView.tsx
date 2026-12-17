@@ -257,7 +257,7 @@ function ResultCard({ app, result }: { app: App; result: AppRunResult }) {
           type="button"
           className="nm-btn flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] px-2.5 text-[11px] text-[var(--t3)]"
           onClick={() => {
-            openAppOutput(app.id).catch((e) =>
+            openAppOutput(app.id, result.runId).catch((e) =>
               handleCommandError(e, "打开产物目录"),
             );
           }}

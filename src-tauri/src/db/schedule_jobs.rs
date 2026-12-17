@@ -848,7 +848,11 @@ pub async fn scheduled_job_update(
         &app_emit,
         crate::audit::AuditLevel::Info,
         "scheduled_job_update",
-        &[("jobId", row.id.clone())],
+        &[
+            ("jobId", row.id.clone()),
+            ("schedule", row.schedule.clone()),
+            ("kind", row.kind.clone().unwrap_or_default()),
+        ],
     );
     Ok(row)
 }

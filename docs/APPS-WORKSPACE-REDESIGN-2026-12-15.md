@@ -352,7 +352,8 @@ App Store」或任意 Web 容器，而是拆成 **能力/逻辑、UI、宿主** 
   数据渲染不解析 HTML：图标/名称/状态（完成/失败）/耗时/`#runId`（null 不显示）/
   摘要/`result` 除 `summary` 外的键值（最多 6 项，单值截 200 字，超出提示「另有 N 项」）
   /`resultTruncated` 与 `truncated` 提示；主操作仅「打开产物目录」（`openAppOutput` →
-  `apps_open_output`，失败在卡内 `role="alert"` 提示）。历史会话从 `tools_json` 读回
+  `apps_open_output`，传 `card.runId` 直达 `output/<runId>/`、runId 为空则开
+  `output/` 根；失败在卡内 `role="alert"` 提示）。历史会话从 `tools_json` 读回
   时 `rowsToMsgs` 原样透传 `card`。
 - **程序型定时作业（后端）**：
   - `db/schedule_jobs.rs`：`scheduled_jobs` 增 `kind TEXT NOT NULL DEFAULT 'content'` /

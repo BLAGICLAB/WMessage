@@ -1,7 +1,8 @@
 // ChatPanel 子模块：聊天内嵌的程序运行结果卡（apps_invoke 的结构化回执）。
 //
 // 只按数据渲染，不解析 HTML，不落绝对路径：主操作「打开产物目录」走
-// apps_open_output 命令，失败就地提示。
+// apps_open_output 命令（带 runId 直达本次运行目录，runId 为空开 output/ 根），
+// 失败就地提示。
 
 import { useState } from "react";
 import { Check, CircleX, FolderOpen } from "lucide-react";
@@ -45,7 +46,7 @@ export function AppResultCard({ card }: { card: AppResultCardData }) {
     setOpenError(null);
     setOpening(true);
     try {
-      await openAppOutput(card.appId);
+      await openAppOutput(card.appId, card.runId);
     } catch (e) {
       setOpenError(formatCommandError(e));
     } finally {

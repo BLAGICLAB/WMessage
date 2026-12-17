@@ -428,7 +428,7 @@ src-tauri/src/
 ├── bot_anthropic.rs     Anthropic 协议适配（纯函数）：OpenAI ↔ /v1/messages 双向转换、auth 头、prompt caching
 ├── bot_anthropic/tests.rs  协议转换单测（body 构造 / 工具槽位映射 / 思考块 / SSE 事件解析）
 ├── bot_plan.rs          PREVR 动态规划：复杂任务先生成计划注入 prompt，失败 Replan（≤2 次）
-├── bot_scheduler.rs (1466)  定时任务卡调度：30s 扫描 schedule（每日/每周/at:），到点走 run_task_in_chat 自动执行；
+├── bot_scheduler.rs (1467)  定时任务卡调度：30s 扫描 schedule（每日/每周/at:），到点走 run_task_in_chat 自动执行；
 │                        SchedGuard 防重入；完成发系统通知；
 │                        机器人总开关关着时到点的作业判 Held（不派发、水位不推进，
 │                        恢复后仍在补跑窗口内）——否则每 30s 空转一轮、每天几千条跳过审计；
@@ -640,8 +640,10 @@ src-tauri/src/
 │                        产物落 `output/<run_id>/`、摘要 300 字截断；app_runs 运行史回写
 │                        （失败路径都回写终态；进程崩在写回之前留下的 running 僵尸行
 │                        由清扫标成失败）
-├── apps/commands.rs     程序页 tauri 命令：list_active/get/run/create/update/archive/
-│                        runs_list/versions_list/version_restore/preflight/open_output
+├── apps/commands.rs     程序页 tauri 命令：list_active/list_archived/create/run/archive/
+│                        unarchive/publish/delete/runs_list/versions_list/version_restore/
+│                        clear_input/import_inputs/open_output（可选 runId 直达本次产物）/
+│                        session_action/session_cancel/session_open_file
 ├── apps/manage.rs       领域核 + 三个 bot 工具（apps_list / apps_create / apps_update_files，
 │                        整文件集提交）+ manifest 校验 + 版本快照/回滚/滚动 100 版
 ├── apps/manage/tests.rs apps 领域单测（manifest 校验 / 版本快照 / 回滚 / 文件集提交）

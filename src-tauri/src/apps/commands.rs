@@ -389,11 +389,19 @@ pub async fn apps_create(app: AppHandle, args: CreateArgs) -> CommandResult<App>
     .map_err(|e| CommandError::from(format!("程序上架线程 join 失败：{e}")))?
 }
 
-/// 在系统文件管理器中打开程序的 output/ 目录（不存在则先创建）。
-/// 返回打开的目录路径。路径由 id 派生（id 已是路径分量校验过的），
+/// 在系统文件管理器中定位/打开程序的产物目录：
+/// - 传 `run_id`（>0）且 `output/<run_id>/` 已存在（且解析后未越出 output 根）
+///   → 目标为该次运行目录（结果卡直达本次产物）；
+/// - 未传 / 非法值 / 目录不在 → 回落 `output/` 根（根不存在则先创建）。
+/// 返回目标目录路径。路径由 id 与整数 run_id 派生（id 先经路径分量校验），
 /// 用户主动点击触发，无 LLM 参与——不走 bot 工具的白名单闸。
 #[tauri::command]
-pub async fn apps_open_output(app: AppHandle, id: String) -> CommandResult<String> {
+pub async fn apps_open_output(
+    app: AppHandle,
+    id: String,
+    run_id: Option<i64>,
+) -> CommandResult<String> {
+    crate::apps::manage::validate_app_id(&id)?;
     {
         let app2 = app.clone();
         let id2 = id.clone();
@@ -406,13 +414,40 @@ pub async fn apps_open_output(app: AppHandle, id: String) -> CommandResult<Strin
         .map_err(|e| CommandError::from(format!("程序读取线程 join 失败：{e}")))?;
         let _ = found?;
     }
-    let dir = apps_runner::app_dir(&app, &id).join("output");
-    std::fs::create_dir_all(&dir).map_err(|e| CommandError::DbError(e.to_string()))?;
+    let root = apps_runner::app_dir(&app, &id).join("output");
+    std::fs::create_dir_all(&root).map_err(|e| CommandError::DbError(e.to_string()))?;
+    let dir = resolve_output_dir(&root, run_id);
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .reveal_item_in_dir(&dir)
         .map_err(|e| CommandError::DbError(e.to_string()))?;
     Ok(dir.to_string_lossy().to_string())
+}
+
+/// 解析 `apps_open_output` 的目标目录（纯函数，单测直打）：
+/// 带正 `run_id` 且 `output/<run_id>/` 是目录、canonicalize 后仍在 output 根内
+/// → 该次运行目录；否则（未传 / 非正数 / 目录不在 / 越界 symlink）→ `output/` 根。
+/// 不预先创建不存在的历史 run 目录。
+fn resolve_output_dir(output_root: &std::path::Path, run_id: Option<i64>) -> std::path::PathBuf {
+    let Some(rid) = run_id.filter(|r| *r > 0) else {
+        return output_root.to_path_buf();
+    };
+    let run_dir = output_root.join(rid.to_string());
+    if !run_dir.is_dir() {
+        return output_root.to_path_buf();
+    }
+    // 防程序自己在 output/ 里造 symlink 指向别处：canonicalize 后必须仍在 output 根内
+    let (Ok(root_canon), Ok(run_canon)) = (
+        std::fs::canonicalize(output_root),
+        std::fs::canonicalize(&run_dir),
+    ) else {
+        return output_root.to_path_buf();
+    };
+    if run_canon.starts_with(&root_canon) {
+        run_dir
+    } else {
+        output_root.to_path_buf()
+    }
 }
 
 /// 已归档程序列表（程序页「已归档」视图 + 恢复入口）
@@ -671,6 +706,31 @@ mod tests {
             APPS_MAX_TIMEOUT_SECS,
             "超上限的声明值钳到天花板"
         );
+    }
+
+    /// 打开产物目录的目标解析：有该次运行目录 → 直达 output/<runId>/；
+    /// 未传 / 非正数 / 目录不在 / 越界 symlink → 回落 output/ 根
+    #[test]
+    fn open_output_target_prefers_existing_run_dir_and_falls_back_to_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("output");
+        std::fs::create_dir_all(&output).unwrap();
+        let root = output.clone();
+        assert_eq!(resolve_output_dir(&output, None), root);
+        assert_eq!(resolve_output_dir(&output, Some(7)), root, "目录不在回落根");
+        let run_dir = output.join("7");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        assert_eq!(resolve_output_dir(&output, Some(7)), run_dir);
+        assert_eq!(resolve_output_dir(&output, Some(0)), root);
+        assert_eq!(resolve_output_dir(&output, Some(-3)), root);
+        // 越界 symlink：指向 output 根外 → 回落根（不跟随泄漏）
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, output.join("8")).unwrap();
+            assert_eq!(resolve_output_dir(&output, Some(8)), root);
+        }
     }
 
     /// 老客户端不带 timeoutSecs 也要能反序列化（缺字段 = 未声明，不能是报错）
