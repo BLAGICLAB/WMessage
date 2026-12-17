@@ -177,6 +177,27 @@ pub fn delete_app_rows(conn: &rusqlite::Connection, id: &str) -> Result<usize, S
     Ok(versions + runs)
 }
 
+/// 读整行 App 的列清单（与 `row_to_app` 的 r.get 索引顺序绑定，加列只改一处）
+const APP_SELECT_COLS: &str = "id, name, description, icon, input_schema, script_path, manual, status, enabled_at, created_at, updated_at, timeout_secs, runtime";
+
+fn row_to_app(r: &rusqlite::Row<'_>) -> rusqlite::Result<App> {
+    Ok(App {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        description: r.get(2)?,
+        icon: r.get(3)?,
+        input_schema: r.get(4)?,
+        script_path: r.get(5)?,
+        manual: r.get(6)?,
+        status: r.get(7)?,
+        enabled_at: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+        timeout_secs: r.get(11)?,
+        runtime: r.get(12)?,
+    })
+}
+
 /// 已归档程序：程序页「已归档」视图 + 恢复入口的数据源。程序页只列非归档，
 /// 没有这份列表的话归档就是有去无回的单向门
 pub fn list_archived_apps(conn: &rusqlite::Connection) -> Result<Vec<App>, String> {
@@ -184,61 +205,19 @@ pub fn list_archived_apps(conn: &rusqlite::Connection) -> Result<Vec<App>, Strin
 }
 
 fn list_by_status(conn: &rusqlite::Connection, where_clause: &str) -> Result<Vec<App>, String> {
-    let sql = format!(
-        "SELECT id, name, description, icon, input_schema, script_path, manual, status,
-                enabled_at, created_at, updated_at, timeout_secs, runtime
-         FROM apps WHERE {where_clause} ORDER BY updated_at DESC"
-    );
+    let sql =
+        format!("SELECT {APP_SELECT_COLS} FROM apps WHERE {where_clause} ORDER BY updated_at DESC");
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(App {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                icon: r.get(3)?,
-                input_schema: r.get(4)?,
-                script_path: r.get(5)?,
-                manual: r.get(6)?,
-                status: r.get(7)?,
-                enabled_at: r.get(8)?,
-                created_at: r.get(9)?,
-                updated_at: r.get(10)?,
-                timeout_secs: r.get(11)?,
-                runtime: r.get(12)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], row_to_app).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
 
 pub fn get_app(conn: &rusqlite::Connection, id: &str) -> Result<Option<App>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, name, description, icon, input_schema, script_path, manual, status,
-                    enabled_at, created_at, updated_at, timeout_secs, runtime
-             FROM apps WHERE id = ?1",
-        )
-        .map_err(|e| e.to_string())?;
+    let sql = format!("SELECT {APP_SELECT_COLS} FROM apps WHERE id = ?1");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let mut rows = stmt
-        .query_map([id], |r| {
-            Ok(App {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                icon: r.get(3)?,
-                input_schema: r.get(4)?,
-                script_path: r.get(5)?,
-                manual: r.get(6)?,
-                status: r.get(7)?,
-                enabled_at: r.get(8)?,
-                created_at: r.get(9)?,
-                updated_at: r.get(10)?,
-                timeout_secs: r.get(11)?,
-                runtime: r.get(12)?,
-            })
-        })
+        .query_map([id], row_to_app)
         .map_err(|e| e.to_string())?;
     rows.next().transpose().map_err(|e| e.to_string())
 }

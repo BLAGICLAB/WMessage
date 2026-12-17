@@ -68,6 +68,32 @@ pub(crate) fn json_err(status: StatusCode, msg: &str) -> Response<Cursor<Vec<u8>
     json_ok(status, &serde_json::json!({ "error": msg }))
 }
 
+/// 读请求体；读取失败按原口径直接回 413/408/400 并返回 Err(())，调用方 `return`。
+/// `Request::respond` 消费 `self`，因此成功路径把 `Request` 原样归还调用方。
+fn read_body_or_respond(mut req: Request) -> Result<(Request, String), ()> {
+    match read_body_limited(&mut req) {
+        BodyRead::Ok(b) => Ok((req, b)),
+        BodyRead::TooLarge => {
+            let _ = req.respond(json_err(StatusCode(413), "body too large"));
+            Err(())
+        }
+        // 读 IO 错误/超时不是「body 过大」，回 408
+        BodyRead::IoFailed => {
+            let _ = req.respond(json_err(StatusCode(408), "body read failed or timed out"));
+            Err(())
+        }
+        // 多 Content-Length / parse 失败 → 400 拒绝
+        BodyRead::Malformed => {
+            let _ = req.respond(json_err(StatusCode(400), "malformed Content-Length header"));
+            Err(())
+        }
+        BodyRead::InvalidUtf8 => {
+            let _ = req.respond(json_err(StatusCode(400), "request body is not valid UTF-8"));
+            Err(())
+        }
+    }
+}
+
 /// 健康检查：免鉴权，仅返回服务状态
 fn health(req: Request) {
     let _ = req.respond(json_ok(
@@ -202,31 +228,14 @@ fn get_task(req: Request, store: &Arc<dyn TaskStore>, id: &str, log: &Option<Pat
 }
 
 fn create_task(
-    mut req: Request,
+    req: Request,
     store: &Arc<dyn TaskStore>,
     emit_fn: &Option<Arc<dyn Fn(&db::Task) + Send + Sync>>,
     log: &Option<PathBuf>,
 ) {
-    let body = match read_body_limited(&mut req) {
-        BodyRead::Ok(b) => b,
-        BodyRead::TooLarge => {
-            let _ = req.respond(json_err(StatusCode(413), "body too large"));
-            return;
-        }
-        // 读 IO 错误/超时不是「body 过大」，回 408
-        BodyRead::IoFailed => {
-            let _ = req.respond(json_err(StatusCode(408), "body read failed or timed out"));
-            return;
-        }
-        // 多 Content-Length / parse 失败 → 400 拒绝
-        BodyRead::Malformed => {
-            let _ = req.respond(json_err(StatusCode(400), "malformed Content-Length header"));
-            return;
-        }
-        BodyRead::InvalidUtf8 => {
-            let _ = req.respond(json_err(StatusCode(400), "request body is not valid UTF-8"));
-            return;
-        }
+    let (req, body) = match read_body_or_respond(req) {
+        Ok(v) => v,
+        Err(()) => return,
     };
     let input: CreateReq = match serde_json::from_str(&body) {
         Ok(v) => v,
@@ -377,32 +386,15 @@ fn create_task(
 }
 
 fn update_task(
-    mut req: Request,
+    req: Request,
     store: &Arc<dyn TaskStore>,
     id: &str,
     emit_fn: &Option<Arc<dyn Fn(&db::Task) + Send + Sync>>,
     log: &Option<PathBuf>,
 ) {
-    let body = match read_body_limited(&mut req) {
-        BodyRead::Ok(b) => b,
-        BodyRead::TooLarge => {
-            let _ = req.respond(json_err(StatusCode(413), "body too large"));
-            return;
-        }
-        // 读 IO 错误/超时不是「body 过大」，回 408
-        BodyRead::IoFailed => {
-            let _ = req.respond(json_err(StatusCode(408), "body read failed or timed out"));
-            return;
-        }
-        // 多 Content-Length / parse 失败 → 400 拒绝
-        BodyRead::Malformed => {
-            let _ = req.respond(json_err(StatusCode(400), "malformed Content-Length header"));
-            return;
-        }
-        BodyRead::InvalidUtf8 => {
-            let _ = req.respond(json_err(StatusCode(400), "request body is not valid UTF-8"));
-            return;
-        }
+    let (req, body) = match read_body_or_respond(req) {
+        Ok(v) => v,
+        Err(()) => return,
     };
     let input: UpdateReq = match serde_json::from_str(&body) {
         Ok(v) => v,
