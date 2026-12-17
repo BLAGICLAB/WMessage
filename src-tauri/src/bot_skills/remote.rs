@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::bot::log_sanitize::truncate_chars;
 use crate::bot::registry::ToolResult;
 
 // ── 上限阀 ────────────────────────────────────────────────────────────────
@@ -16,6 +17,8 @@ use crate::bot::registry::ToolResult;
 // 下载体积上限：技能包本身是几十 KB 的文档 + 少量脚本；给到 64MB 是给「带
 // 模型或数据集的仓库型技能包」留的余量，再大就不是技能包而是整个仓库。
 
+/// 搜索结果里技能描述的展示上限（字符，含省略号）。
+const DESC_MAX_CHARS: usize = 90;
 /// 单次下载体积上限。
 const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 /// 装进技能目录的单文件上限。
@@ -1054,7 +1057,7 @@ pub async fn tool_search_skills(app: &tauri::AppHandle, args: &str) -> ToolResul
             .filter(|d| !d.trim().is_empty())
             .or_else(|| s.get("description").and_then(|x| x.as_str()))
             .unwrap_or("");
-        let desc = truncate_chars(desc.trim(), 90);
+        let desc = truncate_chars(desc.trim(), DESC_MAX_CHARS.saturating_sub(1), true);
         let category = s.get("category").and_then(|x| x.as_str()).unwrap_or("");
         let downloads = s.get("downloads").and_then(|x| x.as_u64()).unwrap_or(0);
         let installs = s.get("installs").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1074,16 +1077,6 @@ pub async fn tool_search_skills(app: &tauri::AppHandle, args: &str) -> ToolResul
         ),
     );
     ToolResult::ok(out, Vec::new())
-}
-
-/// 截断到指定字符数（中文按字符算，尾部补省略号）。
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 // ── 临时目录 ──────────────────────────────────────────────────────────────

@@ -25,6 +25,15 @@ PiP 画中画）、F-1（运行失败/超时后右栏运行记录不自动刷新
 双 dll 均在，无 `_up_`、无 `.DS_Store`；签名变量按 12-01 纠正口径直传密钥内容 +
 空串口令，一次过。B5（Windows 实机装机冒烟）继续挂账。
 
+## 2026-12-17（周四）错误链与字符截断单源化
+
+统一诊断错误链与字符截断口径：错误链收敛到 `error::err_chain`（` ← ` 连接、
+深度 ≤8、总长 ≤400 字符），同时消除流式断流路径按字节 `String::truncate(400)`
+切碎多字节字符的 panic 风险；三处本地 `truncate_chars` 收敛到
+`bot::log_sanitize::truncate_chars`，截断口径统一为「结果总长（含省略号）≤ 上限」。
+`bot_web` / `meta` 失败链分隔符随之统一（` ← `，非契约诊断细节）；方案偏离登记见
+`docs/CODE-REFINEMENT-PLAN-2026-12-17.md` §九。
+
 ## 2026-12-14（周一）v0.6.0 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `898eb771`）：

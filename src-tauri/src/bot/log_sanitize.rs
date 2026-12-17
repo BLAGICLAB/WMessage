@@ -62,6 +62,7 @@ pub fn escape_for_log(s: &str, max_chars: usize) -> String {
 ///
 /// - `s.chars().count() <= n` → 原样返回（不复制：直接 `s.to_string()`）
 /// - 否则：取前 `n` 个字符 + 可选追加 `…`（仅当 `ellipsis == true`）
+/// - 需要「结果总长 ≤ max（含省略号）」的调用方传 `max.saturating_sub(1)`
 ///
 /// 与历史两版 `truncate_chars` 的关系：
 /// - `memory::truncate_chars(s, n)`（无省略号）→ 现在 `truncate_chars(s, n, false)`

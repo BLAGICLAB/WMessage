@@ -11,6 +11,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
+use crate::bot::log_sanitize::truncate_chars;
 use crate::bot::registry::ToolResult;
 use crate::bot::StopToken;
 use crate::db;
@@ -28,21 +29,14 @@ pub const CARD_KIND_APP_RESULT: &str = "app-result";
 /// 不把大对象塞进 tools_json 持久化面
 const CARD_RESULT_MAX_BYTES: usize = 4000;
 
-/// 回给模型的 result JSON 文本上限（字符）
+/// 回给模型的 result JSON 文本上限（字符，含省略号）
 const MODEL_RESULT_MAX_CHARS: usize = 1200;
 
-/// 卡片摘要上限（字符）
+/// 卡片摘要上限（字符，含省略号）
 const CARD_SUMMARY_MAX_CHARS: usize = 300;
 
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max).collect();
-        out.push('…');
-        out
-    }
-}
+/// 失败原因 / 错误文案上限（字符，含省略号）
+const FAILURE_REASON_MAX_CHARS: usize = 600;
 
 /// 必填 `id`：空/缺/非字符串一律拒绝
 pub(crate) fn invoke_app_id(v: &Value) -> Result<String, String> {
@@ -118,7 +112,7 @@ pub(crate) fn build_result_card(
     let summary = summary
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_chars(s, CARD_SUMMARY_MAX_CHARS));
+        .map(|s| truncate_chars(s, CARD_SUMMARY_MAX_CHARS.saturating_sub(1), true));
     json!({
         "kind": CARD_KIND_APP_RESULT,
         "appId": app.id,
@@ -136,7 +130,7 @@ pub(crate) fn build_result_card(
 
 fn result_json_text(v: &Value) -> String {
     let s = serde_json::to_string(v).unwrap_or_else(|_| v.to_string());
-    truncate_chars(&s, MODEL_RESULT_MAX_CHARS)
+    truncate_chars(&s, MODEL_RESULT_MAX_CHARS.saturating_sub(1), true)
 }
 
 fn failure_reason(r: &AppRunResult) -> String {
@@ -172,7 +166,7 @@ fn success_model_text(app: &App, r: &AppRunResult) -> String {
     {
         text.push_str(&format!(
             "\n摘要：{}",
-            truncate_chars(s, CARD_SUMMARY_MAX_CHARS)
+            truncate_chars(s, CARD_SUMMARY_MAX_CHARS.saturating_sub(1), true)
         ));
     }
     if let Some(v) = r.result_json.as_ref() {
@@ -282,7 +276,7 @@ pub async fn tool_apps_invoke(app: &AppHandle, args: &str, stop: Option<StopToke
                         code,
                         r.run_id,
                         r.duration_ms as f64 / 1000.0,
-                        truncate_chars(&reason, 600)
+                        truncate_chars(&reason, FAILURE_REASON_MAX_CHARS.saturating_sub(1), true)
                     ),
                     Vec::new(),
                 )
@@ -291,7 +285,7 @@ pub async fn tool_apps_invoke(app: &AppHandle, args: &str, stop: Option<StopToke
         }
         Ok(Err(e)) => {
             let duration_ms = started.elapsed().as_millis();
-            let reason = truncate_chars(&e, CARD_SUMMARY_MAX_CHARS);
+            let reason = truncate_chars(&e, CARD_SUMMARY_MAX_CHARS.saturating_sub(1), true);
             let card = build_result_card(
                 &app_row,
                 false,
@@ -312,7 +306,7 @@ pub async fn tool_apps_invoke(app: &AppHandle, args: &str, stop: Option<StopToke
                 format!(
                     "程序「{}」运行未完成：{}",
                     app_row.name,
-                    truncate_chars(&e, 600)
+                    truncate_chars(&e, FAILURE_REASON_MAX_CHARS.saturating_sub(1), true)
                 ),
                 Vec::new(),
             )
@@ -474,5 +468,27 @@ mod tests {
         let card2 = build_result_card(&app, true, Some(2), None, Some(&arr), 10, false);
         assert!(card2["result"].is_null(), "非对象 result 不收");
         assert_eq!(card2["resultTruncated"], true);
+    }
+
+    #[test]
+    fn truncation_respects_total_char_budget() {
+        let app = app_fixture("daily", "batch", "enabled");
+        let exact = "资".repeat(CARD_SUMMARY_MAX_CHARS);
+        let card = build_result_card(&app, true, Some(1), Some(&exact), None, 0, false);
+        let summary = card["summary"].as_str().unwrap();
+        assert_eq!(summary.chars().count(), CARD_SUMMARY_MAX_CHARS);
+        assert!(
+            summary.ends_with('…'),
+            "恰好到上限时末位换省略号：{summary}"
+        );
+
+        let big = json!({ "text": "字".repeat(MODEL_RESULT_MAX_CHARS) });
+        let text = result_json_text(&big);
+        assert!(
+            text.chars().count() <= MODEL_RESULT_MAX_CHARS,
+            "结果文本总长须 ≤ 上限：{}",
+            text.chars().count()
+        );
+        assert!(text.ends_with('…'));
     }
 }

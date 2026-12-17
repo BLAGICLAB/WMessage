@@ -7,7 +7,7 @@ use super::{
     unparsable_sse_payload, LlmHttp, ModelLoopDeps, StreamError, TokenUsage, MAX_TOOL_CALL_INDEX,
 };
 use crate::bot_slash::StopGuard;
-use crate::error::CommandError;
+use crate::error::{err_chain, CommandError};
 use futures_util::StreamExt;
 
 /// 流式逐 chunk idle 超时：对端持续吐 delta，两 chunk 间隔超过此值即判定死连接
@@ -125,27 +125,6 @@ fn stream_error_to_cmd_error(err: &StreamError) -> CommandError {
         err.message.clone()
     };
     CommandError::LlmApiError { status, detail }
-}
-
-/// reqwest 错误的 source 链逐层展开（` ← ` 连接，400 字符截断）。
-///
-/// reqwest 的 Display 恒为自家包装串（如 "error decoding response body"），
-/// 真因——hyper 的 connection closed before message completed / h2 RST_STREAM /
-/// TLS 中断——只在 `source()` 链里。审计只记 `to_string()` 的话，断流成因永远查不出。
-fn err_chain(e: &reqwest::Error) -> String {
-    use std::error::Error;
-    let mut out = e.to_string();
-    let mut cur = e.source();
-    while let Some(err) = cur {
-        out.push_str(" ← ");
-        out.push_str(&err.to_string());
-        if out.len() >= 400 {
-            out.truncate(400);
-            break;
-        }
-        cur = err.source();
-    }
-    out
 }
 
 /// reqwest 断流错误 → 用户可读的成因短语（进文案与审计的 cause 键）。

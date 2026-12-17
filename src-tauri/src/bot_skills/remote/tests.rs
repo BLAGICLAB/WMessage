@@ -321,8 +321,10 @@ fn install_skill_dir_rolls_back_on_failure() {
 
 #[test]
 fn truncate_chars_counts_cjk_by_char() {
-    assert_eq!(truncate_chars("abc", 5), "abc");
-    assert_eq!(truncate_chars("中文中文", 3), "中文…");
+    assert_eq!(truncate_chars("abc", 4, true), "abc");
+    let out = truncate_chars("中文中文", 2, true);
+    assert_eq!(out, "中文…");
+    assert_eq!(out.chars().count(), 3, "2 字 + 省略号，总长不超原上限 3");
 }
 
 // ── 端到端（真实网络） ──

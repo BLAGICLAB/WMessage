@@ -10,6 +10,7 @@
 //! 快照刷新走 `regen_snapshot_from_live`（#[ignore] 手动测试，需网络）。
 
 use super::{first_char_upper, MetaModel, MetaProvider};
+use crate::error::err_chain;
 
 /// models.dev 全量元数据 API
 pub const MODELS_DEV_API: &str = "https://models.dev/api.json";
@@ -124,22 +125,6 @@ pub fn apply_sync(
         providers: providers.len(),
         models: models.len(),
     })
-}
-
-/// reqwest 错误的顶层文案只有 "error sending request"，DNS 失败/TLS 拒绝/
-/// 连接被重置全藏在 source 链里；审计与前端错误文案都要全链才可诊断。
-/// 深度上限 8：防御个别 Error 实现的环状 source。
-fn err_chain(e: &impl std::error::Error) -> String {
-    let mut s = e.to_string();
-    let mut src = e.source();
-    let mut depth = 0;
-    while let (Some(cause), true) = (src, depth < 8) {
-        s.push('：');
-        s.push_str(&cause.to_string());
-        src = cause.source();
-        depth += 1;
-    }
-    s
 }
 
 /// 拉取 api.json 原文（解析与网络分离，解析可纯单测）。

@@ -8,7 +8,7 @@
 //! 本文件是门面：实现按面拆到 `bot_web/` 子模块（search 搜索 / html 页面解析 /
 //! fetch 抓取与公网闸），这里只留类型、常量、共享工具与逐项转出，
 //! `crate::bot_web::X` 旧路径与旧可见性保持不变。
-use crate::error::CommandError;
+use crate::error::{err_chain, CommandError};
 use futures_util::StreamExt;
 use std::time::Duration;
 
@@ -31,18 +31,6 @@ const FETCH_MAX_BYTES: usize = 10 * 1024 * 1024;
 const SEARCH_BODY_CAP_BYTES: usize = 2 * 1024 * 1024;
 /// 搜索结果合并渲染后的字节上限：参数表只读行展示同一个数
 pub(crate) const SEARCH_OUTPUT_CAP_BYTES: usize = 6000;
-/// reqwest 0.12+ 的错误 Display 只剩顶层一句（如「error sending request for url」），
-/// 真正原因（DNS/连接拒绝/TLS InvalidContentType）在 source 链里——逐层展开供
-/// 日志与工具结果诊断（fetch_url 全挂事故就是靠它定位的）
-pub(crate) fn err_chain(e: &(dyn std::error::Error + 'static)) -> String {
-    let mut msg = e.to_string();
-    let mut src = e.source();
-    while let Some(s) = src {
-        msg.push_str(&format!("（原因: {s}）"));
-        src = s.source();
-    }
-    msg
-}
 /// N3-5：web_search 过滤参数（工具层解析，三后端各自映射）
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SearchOpts {

@@ -558,6 +558,31 @@ impl From<CommandError> for String {
 /// 常用 Result 别名
 pub type CommandResult<T> = std::result::Result<T, CommandError>;
 
+/// 错误链展开：`顶层消息 ← cause1 ← cause2 …`（诊断日志与错误文案共用）。
+///
+/// 深度上限 8：防御个别 `Error` 实现的环状 `source()`；总长上限 400 **字符**，
+/// 按字符边界截断（不按字节，避免多字节字符被切碎 panic）。
+pub fn err_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    const MAX_DEPTH: usize = 8;
+    const MAX_CHARS: usize = 400;
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    let mut depth = 0;
+    while let Some(cause) = cur {
+        if depth >= MAX_DEPTH {
+            break;
+        }
+        out.push_str(" ← ");
+        out.push_str(&cause.to_string());
+        depth += 1;
+        cur = cause.source();
+    }
+    if out.chars().count() > MAX_CHARS {
+        out = out.chars().take(MAX_CHARS).collect();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,5 +1034,87 @@ mod tests {
         assert!(j1.contains("\"code\":\"DOMAIN_RULE\""));
         assert!(j2.contains("\"code\":\"DOMAIN_RULE\""));
         assert_ne!(j1, j2, "不同 reason 序列化应不同(message 字段不同)");
+    }
+
+    /// 错误链用 ` ← ` 逐层展开 source（顶层在前）
+    #[test]
+    fn err_chain_joins_sources_with_arrow() {
+        #[derive(Debug)]
+        struct Leaf;
+        impl std::fmt::Display for Leaf {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "leaf-cause")
+            }
+        }
+        impl std::error::Error for Leaf {}
+
+        #[derive(Debug)]
+        struct Wrap(Leaf);
+        impl std::fmt::Display for Wrap {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "top-level")
+            }
+        }
+        impl std::error::Error for Wrap {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let s = err_chain(&Wrap(Leaf));
+        assert_eq!(s, "top-level ← leaf-cause");
+    }
+
+    /// 多字节字符超长：按字符截到 ≤400，不 panic（字节截断落在字符中间会 panic）
+    #[test]
+    fn err_chain_truncates_multibyte_by_chars() {
+        #[derive(Debug)]
+        struct Long(String);
+        impl std::fmt::Display for Long {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+        impl std::error::Error for Long {}
+
+        let s = err_chain(&Long("汉".repeat(600)));
+        assert_eq!(s.chars().count(), 400);
+        assert!(s.chars().all(|c| c == '汉'));
+    }
+
+    /// 深链（>8 层）在第 8 层后截断，防环状 source 无界展开
+    #[test]
+    fn err_chain_stops_at_depth_eight() {
+        #[derive(Debug)]
+        struct Node {
+            label: String,
+            child: Option<Box<Node>>,
+        }
+        impl std::fmt::Display for Node {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.label)
+            }
+        }
+        impl std::error::Error for Node {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.child
+                    .as_deref()
+                    .map(|c| c as &(dyn std::error::Error + 'static))
+            }
+        }
+
+        let mut root = Node {
+            label: "n11".into(),
+            child: None,
+        };
+        for i in (0..=10).rev() {
+            root = Node {
+                label: format!("n{i}"),
+                child: Some(Box::new(root)),
+            };
+        }
+        let s = err_chain(&root);
+        assert!(s.contains("n8"), "第 8 层应保留：{s}");
+        assert!(!s.contains("n9"), "第 8 层之后应截断：{s}");
     }
 }

@@ -17,8 +17,8 @@ fn receipt_detail_budget_matches_archive_byte_cap() {
 #[test]
 fn truncate_chars_keeps_char_boundary_and_marks_cut() {
     let long = "字".repeat(10);
-    let out = truncate_chars(&long, 4);
-    assert_eq!(out.chars().count(), 5, "截 4 字 + 省略号标记");
+    let out = truncate_chars(&long, 3, true);
+    assert_eq!(out.chars().count(), 4, "截 3 字 + 省略号标记");
     assert!(out.ends_with('…'), "截断要留标记（模型知道这是截断的）");
-    assert_eq!(truncate_chars("短", 4), "短", "未超限原样返回");
+    assert_eq!(truncate_chars("短", 3, true), "短", "未超限原样返回");
 }

@@ -12,6 +12,7 @@
 //!   答——别的会话的 trace id 传进来一律按「查不到」处理，不泄露；
 //! - **查不到就说查不到**：返回明确提示，绝不脑补一份结果。
 
+use crate::bot::log_sanitize::truncate_chars;
 use crate::bot::registry::ToolResult;
 use crate::db::trace::SpanRow;
 
@@ -207,7 +208,11 @@ fn render_detail(s: &SpanRow) -> String {
     if result.trim().is_empty() {
         out.push_str("（无返回内容）\n");
     } else {
-        out.push_str(&truncate_chars(result, DETAIL_CHARS));
+        out.push_str(&truncate_chars(
+            result,
+            DETAIL_CHARS.saturating_sub(1),
+            true,
+        ));
         out.push('\n');
     }
     out.push_str(&format!(
@@ -234,16 +239,6 @@ fn snippet(text: &str) -> String {
     } else {
         s
     }
-}
-
-/// 按字符截断（中文按字算，不切碎多字节）。
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max).collect();
-    out.push('…');
-    out
 }
 
 #[cfg(test)]
