@@ -43,14 +43,10 @@
   @supports (color: color-mix(in srgb, red, blue)) {
     --focus-ring: 0 0 0 3px color-mix(in srgb, var(--brand) 28%, transparent);
   }
-  /* 圆角梯度与字号阶梯（新组件取 var；存量 Tailwind 圆角与字号类不动） */
+  /* 圆角梯度（新组件取 var；存量 Tailwind 圆角类不动） */
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
-  --fs-xs: 13px;
-  --fs-sm: 14px;
-  --fs-md: 15px;
-  --fs-lg: 16px;
   /* 动效 token（曲线 + 时长）——全仓唯一动效词汇表。
      时长阶梯对齐组件层纪律（卡片 150ms，按钮/ Chips 100ms，无弹跳）；
      曲线用强 ease-out，不用 CSS 关键字 ease（cubic-bezier(0.25,0.1,0.25,1)），
