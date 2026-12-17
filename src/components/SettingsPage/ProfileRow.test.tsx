@@ -182,4 +182,27 @@ describe("ProfileRow 预设头像选择器", () => {
       expect(screen.getByText(/disk full/)).toBeInTheDocument();
     });
   });
+
+  it("键盘：ArrowDown 展开高亮首项，网格方向键移动，Enter 选择并归还焦点", async () => {
+    const user = userEvent.setup();
+    render(<ProfileRow kind="user" label="用户" defaultName="我" />);
+    await screen.findByDisplayValue("我");
+    const trigger = screen.getByRole("button", { name: "更换用户头像" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(
+      screen.getByRole("listbox", { name: "用户头像" }),
+    ).toBeInTheDocument();
+    const options = screen.getAllByRole("option");
+    expect(trigger.getAttribute("aria-activedescendant")).toBe(options[0].id);
+    // 网格 4 列：→ 行内一格、↓ 跨一行（+4）→ 第 6 格
+    await user.keyboard("{ArrowRight}{ArrowDown}");
+    expect(trigger.getAttribute("aria-activedescendant")).toBe(options[5].id);
+    await user.keyboard("{Enter}");
+    expect(mocks.setProfileAvatarMock).toHaveBeenCalledWith("user", "avatar-06");
+    await waitFor(() => {
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
 });

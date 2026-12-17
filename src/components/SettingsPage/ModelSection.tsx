@@ -15,7 +15,7 @@ import { hostOf } from "./types";
 import { emit } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Eye, EyeOff, Info, MoreHorizontal, Plus } from "lucide-react";
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import type { MetaModel, MetaProvider } from "../../lib/modelMeta";
 import type { ConfirmOptions } from "../../lib/useConfirm";
 import type { CustomVendorDraft, ModelEntry, SettingsConfig } from "./types";
@@ -283,26 +283,16 @@ export function ModelSection({
                     {metaProviders === null ||
                     metaProviders.length === 0 ? (
                       <>
-                        <div className="flex items-center gap-2">
+                        <MetaSyncAction
+                          busy={metaSyncBusy}
+                          msg={metaSyncMsg}
+                          onSync={syncMetaLibrary}
+                        >
                           <p className="min-w-0 flex-1 text-xs text-[var(--t5)]">
                             模型库为空或同步中——启动时自动同步
                             models.dev，也可手动同步
                           </p>
-                          <button
-                            type="button"
-                            className="nm-btn shrink-0 px-2.5 py-1.5 text-xs text-[var(--t3)]"
-                            title="从 models.dev 回源同步最新厂商与模型数据"
-                            onClick={syncMetaLibrary}
-                            disabled={metaSyncBusy}
-                          >
-                            {metaSyncBusy ? "更新中…" : "更新模型库"}
-                          </button>
-                        </div>
-                        {metaSyncMsg && (
-                          <p className="text-xs text-[var(--t5)]">
-                            {metaSyncMsg}
-                          </p>
-                        )}
+                        </MetaSyncAction>
                         <div className="grid grid-cols-2 gap-2">
                           {PROVIDER_PRESETS.map((p) => (
                             <button
@@ -329,7 +319,11 @@ export function ModelSection({
                       </>
                     ) : (
                       <>
-                        <div className="flex items-center gap-2">
+                        <MetaSyncAction
+                          busy={metaSyncBusy}
+                          msg={metaSyncMsg}
+                          onSync={syncMetaLibrary}
+                        >
                           <input
                             value={metaSearch}
                             onChange={(e) =>
@@ -339,21 +333,7 @@ export function ModelSection({
                             aria-label="搜索厂商"
                             className="nm-inset min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs text-[var(--t3)] outline-none"
                           />
-                          <button
-                            type="button"
-                            className="nm-btn shrink-0 px-2.5 py-1.5 text-xs text-[var(--t3)]"
-                            title="从 models.dev 回源同步最新厂商与模型数据"
-                            onClick={syncMetaLibrary}
-                            disabled={metaSyncBusy}
-                          >
-                            {metaSyncBusy ? "更新中…" : "更新模型库"}
-                          </button>
-                        </div>
-                        {metaSyncMsg && (
-                          <p className="text-xs text-[var(--t5)]">
-                            {metaSyncMsg}
-                          </p>
-                        )}
+                        </MetaSyncAction>
                         {/* 列数随宽度自适应；flex-1 填满右栏剩余高度，内部滚动保持搜索栏可见 */}
                         <div className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] content-start gap-2 overflow-y-auto">
                           {metaProviders
@@ -812,6 +792,37 @@ export function ModelSection({
           </div>
         )}
       </div>
+    </>
+  );
+}
+
+/** 「更新模型库」按钮 + 同步结果行：左侧内容（说明/搜索框）由调用方传入以复用同一行排版 */
+function MetaSyncAction({
+  busy,
+  msg,
+  onSync,
+  children,
+}: {
+  busy: boolean;
+  msg: string;
+  onSync: () => Promise<void>;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        {children}
+        <button
+          type="button"
+          className="nm-btn shrink-0 px-2.5 py-1.5 text-xs text-[var(--t3)]"
+          title="从 models.dev 回源同步最新厂商与模型数据"
+          onClick={onSync}
+          disabled={busy}
+        >
+          {busy ? "更新中…" : "更新模型库"}
+        </button>
+      </div>
+      {msg && <p className="text-xs text-[var(--t5)]">{msg}</p>}
     </>
   );
 }

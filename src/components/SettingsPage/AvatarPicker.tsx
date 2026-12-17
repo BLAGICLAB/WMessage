@@ -4,10 +4,9 @@
 // 键盘 ←→↑↓/Home/End/Enter/Esc 走 ApiProviderSelect 同款 activedescendant
 // 模式：焦点保持在触发钮，高亮位置由 aria-activedescendant 播报。
 
-import { useId, useRef, useState } from "react";
 import { Camera, Check } from "lucide-react";
 import type { ReactNode } from "react";
-import { useDismissable } from "../../lib/useDismissable";
+import { usePopoverListbox } from "../../lib/usePopoverListbox";
 import { AVATAR_IDS, avatarSrc, type AvatarId } from "../../avatars";
 
 /** 网格列数：←→ 行内移动、↑↓ 跨行移动，到边缘截停（网格语义，不环形绕接） */
@@ -30,22 +29,17 @@ export function AvatarPicker({
   onPick: (id: AvatarId) => void;
   onClear: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  /** 键盘导航高亮项；open 时对齐当前值（未设头像则落第一格） */
-  const [activeIdx, setActiveIdx] = useState(0);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const listboxId = useId();
-  useDismissable(
+  const {
     open,
-    () => setOpen(false),
-    [rootRef],
-    () => {
-      setOpen(false);
-      // 焦点归还触发钮（浮层卸载后焦点会掉到 body）；点外部收起不归还
-      triggerRef.current?.focus();
-    },
-  );
+    setOpen,
+    activeIdx,
+    setActiveIdx,
+    rootRef,
+    triggerRef,
+    listboxId,
+    closeAndRefocus,
+    handleListKeyDown,
+  } = usePopoverListbox();
 
   const currentSrc = avatarSrc(avatarId);
   const openList = () => {
@@ -53,30 +47,13 @@ export function AvatarPicker({
     setActiveIdx(cur >= 0 ? cur : 0);
     setOpen(true);
   };
-  const closeAndRefocus = () => {
-    setOpen(false);
-    // 选项按钮即将卸载：焦点收回触发钮，不掉 body
-    triggerRef.current?.focus();
-  };
   const commit = (id: AvatarId) => {
     onPick(id);
     closeAndRefocus();
   };
 
   const onListKeyDown = (e: React.KeyboardEvent) => {
-    if (!open) {
-      // 关闭态触发钮：方向键直接展开（高亮当前值）
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        openList();
-      }
-      return;
-    }
-    if (e.key === "Tab") {
-      // 离开组件时收起浮层（不拦默认移动焦点）
-      setOpen(false);
-      return;
-    }
+    if (handleListKeyDown(e, openList)) return;
     const n = AVATAR_IDS.length;
     if (e.key === "ArrowRight") {
       e.preventDefault();

@@ -3,9 +3,8 @@
 // 自绘下拉：触发钮 + 浮层全部走主题变量（nm-inset/nm-outset/var(--t*)），
 // 深浅色自动生效。交互：点触发钮开合；点外部 / Esc 收起；点选项即选即收。
 
-import { useId, useRef, useState } from "react";
 import { API_PROVIDER_OPTIONS, type ApiProvider } from "./constants";
-import { useDismissable } from "../../lib/useDismissable";
+import { usePopoverListbox } from "../../lib/usePopoverListbox";
 
 export function ApiProviderSelect({
   value,
@@ -17,22 +16,17 @@ export function ApiProviderSelect({
   /** 选项覆盖（厂商详情页 API 格式用「OpenAI Chat Completions」等全名）；缺省协议短名 */
   options?: readonly { value: ApiProvider; label: string }[];
 }) {
-  const [open, setOpen] = useState(false);
-  /** 键盘导航高亮项；open 时对齐当前值 */
-  const [activeIdx, setActiveIdx] = useState(0);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const listboxId = useId();
-  useDismissable(
+  const {
     open,
-    () => setOpen(false),
-    [rootRef],
-    () => {
-      setOpen(false);
-      // 焦点归还触发钮（选项卸载后焦点会掉到 body）；点外部收起不归还
-      triggerRef.current?.focus();
-    },
-  );
+    setOpen,
+    activeIdx,
+    setActiveIdx,
+    rootRef,
+    triggerRef,
+    listboxId,
+    closeAndRefocus,
+    handleListKeyDown,
+  } = usePopoverListbox();
   const current = options.find((o) => o.value === value) ?? options[0];
   const openList = () => {
     setActiveIdx(
@@ -45,24 +39,10 @@ export function ApiProviderSelect({
   };
   const commit = (idx: number) => {
     onChange(options[idx].value);
-    setOpen(false);
-    // 选项按钮即将卸载：焦点收回触发钮，不掉 body
-    triggerRef.current?.focus();
+    closeAndRefocus();
   };
   const onListKeyDown = (e: React.KeyboardEvent) => {
-    if (!open) {
-      // 关闭态触发钮：方向键直接展开（高亮当前值）
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        openList();
-      }
-      return;
-    }
-    if (e.key === "Tab") {
-      // 离开组件时收起浮层（不拦默认移动焦点）
-      setOpen(false);
-      return;
-    }
+    if (handleListKeyDown(e, openList)) return;
     const n = options.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();

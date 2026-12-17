@@ -44,18 +44,7 @@ export function AppInputPanel({
             onRun(null);
           }}
         >
-          <button
-            type="submit"
-            disabled={running}
-            className="nm-btn-brand flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--r-sm)] px-3 text-xs font-medium disabled:opacity-60"
-          >
-            {running ? (
-              <Loader2 size={13} aria-hidden className="wmsg-activity" />
-            ) : (
-              <Play size={13} aria-hidden />
-            )}
-            {running ? "运行中…" : "运行"}
-          </button>
+          <RunButton running={running} />
         </form>
         <ManualDetails manual={app.manual} />
       </section>
@@ -127,21 +116,28 @@ export function AppInputPanel({
             {err}
           </p>
         )}
-        <button
-          type="submit"
-          disabled={running}
-          className="nm-btn-brand flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--r-sm)] px-3 text-xs font-medium disabled:opacity-60"
-        >
-          {running ? (
-            <Loader2 size={13} aria-hidden className="wmsg-activity" />
-          ) : (
-            <Play size={13} aria-hidden />
-          )}
-          {running ? "运行中…" : "运行"}
-        </button>
+        <RunButton running={running} />
       </form>
       <ManualDetails manual={app.manual} />
     </section>
+  );
+}
+
+/** 文件夹模式与表单模式共用的运行按钮 */
+function RunButton({ running }: { running: boolean }) {
+  return (
+    <button
+      type="submit"
+      disabled={running}
+      className="nm-btn-brand flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--r-sm)] px-3 text-xs font-medium disabled:opacity-60"
+    >
+      {running ? (
+        <Loader2 size={13} aria-hidden className="wmsg-activity" />
+      ) : (
+        <Play size={13} aria-hidden />
+      )}
+      {running ? "运行中…" : "运行"}
+    </button>
   );
 }
 

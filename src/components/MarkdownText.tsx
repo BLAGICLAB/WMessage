@@ -1,6 +1,7 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import type { ReactNode } from "react";
 import { isAbsPath, isHttpUrl, openTarget } from "../lib/openTarget";
 
 /**
@@ -23,6 +24,47 @@ export function MarkdownText({
     else openTarget(p);
   };
   const pathTitle = onPathClick ? "在右侧栏预览" : "打开文件/文件夹";
+  // 行内代码与 <a> 共用的链接外壳：渲染 <a> 而非带 onClick 的 <code>（键盘可
+  // 聚焦 + 屏幕阅读器播报为链接）。路径链接不设 href（会被中键/复制链接当 URL
+  // 解析出 bogus 地址）；无 href 的 <a> 不可聚焦，补 role="link" + tabIndex + Enter
+  const LinkAnchor = ({
+    isUrl,
+    target,
+    title,
+    children,
+  }: {
+    isUrl: boolean;
+    target: string;
+    title: string;
+    children: ReactNode;
+  }) => {
+    const activate = () => (isUrl ? openTarget(target) : clickPath(target));
+    return (
+      <a
+        href={isUrl ? target : undefined}
+        role={isUrl ? undefined : "link"}
+        tabIndex={isUrl ? undefined : 0}
+        title={title}
+        className="text-[var(--brand)] underline decoration-dotted underline-offset-2 cursor-pointer break-all"
+        onClick={(e) => {
+          e.preventDefault();
+          activate();
+        }}
+        onKeyDown={
+          isUrl
+            ? undefined
+            : (e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  activate();
+                }
+              }
+        }
+      >
+        {children}
+      </a>
+    );
+  };
   return (
     <div className="md-body">
       <Markdown
@@ -54,34 +96,14 @@ export function MarkdownText({
             if (!isInline || (!isUrl && !isPath)) {
               return <code className={className}>{children}</code>;
             }
-            // 渲染 <a> 而非带 onClick 的 <code>：键盘可聚焦 + 屏幕阅读器播报为链接。
-            // 路径链接不设 href（会被中键/复制链接当 URL 解析出 bogus 地址）；
-            // 无 href 的 <a> 不可聚焦，补 role="link" + tabIndex + Enter 触发
-            const activate = () => (isUrl ? openTarget(linkText) : clickPath(linkText));
             return (
-              <a
-                href={isUrl ? linkText : undefined}
-                role={isUrl ? undefined : "link"}
-                tabIndex={isUrl ? undefined : 0}
+              <LinkAnchor
+                isUrl={isUrl}
+                target={linkText}
                 title={isUrl ? "在浏览器打开" : pathTitle}
-                className="text-[var(--brand)] underline decoration-dotted underline-offset-2 cursor-pointer break-all"
-                onClick={(e) => {
-                  e.preventDefault();
-                  activate();
-                }}
-                onKeyDown={
-                  isUrl
-                    ? undefined
-                    : (e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          activate();
-                        }
-                      }
-                }
               >
                 {children}
-              </a>
+              </LinkAnchor>
             );
           },
           a: ({ href, children }) => {
@@ -89,34 +111,14 @@ export function MarkdownText({
             const isUrl = isHttpUrl(url);
             const isPath = isAbsPath(url);
             if (!isUrl && !isPath) return <span>{children}</span>;
-            // 与行内 code 渲染同款 href 策略：路径链接不设 href
-            //（中键/复制链接会把 /Users/x 之类当 URL 解析出 bogus 地址）；
-            // 无 href 的 <a> 不可聚焦，补 role="link" + tabIndex + Enter 触发
-            const activate = () => (isUrl ? openTarget(url) : clickPath(url));
             return (
-              <a
-                href={isUrl ? url : undefined}
-                role={isUrl ? undefined : "link"}
-                tabIndex={isUrl ? undefined : 0}
+              <LinkAnchor
+                isUrl={isUrl}
+                target={url}
                 title={isUrl ? "在浏览器打开" : pathTitle}
-                className="text-[var(--brand)] underline decoration-dotted underline-offset-2 cursor-pointer break-all"
-                onClick={(e) => {
-                  e.preventDefault();
-                  activate();
-                }}
-                onKeyDown={
-                  isUrl
-                    ? undefined
-                    : (e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          activate();
-                        }
-                      }
-                }
               >
                 {children}
-              </a>
+              </LinkAnchor>
             );
           },
         }}

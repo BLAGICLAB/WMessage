@@ -13,8 +13,9 @@
 // 的——所以这一态给的是主行动按钮，不是红字报错加一个藏在角落的 ↗。
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ExternalLink, FileDiff, FileText, FolderOpen, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ExternalLink, FileDiff, FolderOpen, Loader2, TriangleAlert } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { FileHeader } from "./FileHeader";
 import { MarkdownText } from "../MarkdownText";
 import { openTarget } from "../../lib/openTarget";
 import { formatCommandError, handleCommandError } from "../../lib/errorHandler";
@@ -111,26 +112,7 @@ export function FilePreview({
           </button>
         )}
       </div>
-      <div className="mb-1.5 flex items-start gap-1.5 px-0.5">
-        <FileText
-          size={12}
-          aria-hidden
-          className="mt-0.5 shrink-0 text-[var(--t5)]"
-        />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[11px] font-medium text-[var(--t2)]" title={path}>
-            {name}
-          </p>
-          <p className="truncate text-[10px] text-[var(--t5)]" title={path}>
-            {path}
-          </p>
-          {added !== undefined && deleted !== undefined && (
-            <p className="font-mono text-[10px] text-[var(--t5)]">
-              <span className="text-[var(--success)]">+{added}</span>{" "}
-              <span className="text-[var(--danger)]">−{deleted}</span>
-            </p>
-          )}
-        </div>
+      <FileHeader name={name} path={path} added={added} deleted={deleted}>
         {/* 系统默认程序是留在的，只是不再是默认动作：栏内预览已经接住了「看一眼」，
             想拿外部编辑器实时改时仍得有路可走 */}
         <button
@@ -142,7 +124,7 @@ export function FilePreview({
         >
           <ExternalLink size={11} aria-hidden />
         </button>
-      </div>
+      </FileHeader>
 
       {err && (
         <p className="flex items-start gap-1 px-0.5 text-[11px] text-[var(--danger)]">

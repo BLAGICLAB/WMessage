@@ -7,7 +7,8 @@
 // 口径由后端定（累计 / 逐次 / 无行级 diff 三档），这里只负责如实呈现：降级原因
 // 与漂移提示必须显示——口径变了却不说，用户无从察觉，只会当成「就改了这些」。
 
-import { ArrowLeft, FileText, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Loader2, TriangleAlert } from "lucide-react";
+import { FileHeader } from "./FileHeader";
 import { DiffView } from "../TracePanel/DiffView";
 import type { SessionFileDiff } from "../../lib/sessionFileChanges";
 import { basename } from "../../format";
@@ -39,32 +40,13 @@ export function FileDiffView({
       >
         <ArrowLeft size={11} aria-hidden /> 返回文件列表
       </button>
-      <div className="mb-1.5 flex items-start gap-1.5 px-0.5">
-        <FileText
-          size={12}
-          aria-hidden
-          className="mt-0.5 shrink-0 text-[var(--t5)]"
-        />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[11px] font-medium text-[var(--t2)]" title={path}>
-            {name}
-          </p>
-          <p className="truncate text-[10px] text-[var(--t5)]" title={path}>
-            {path}
-          </p>
-          {detail && (
-            <p className="font-mono text-[10px] text-[var(--t5)]">
-              <span className="text-[var(--success)]">+{detail.added}</span>{" "}
-              <span className="text-[var(--danger)]">−{detail.deleted}</span>
-              {detail.changes > 1 && (
-                <span className="font-sans">
-                  {" "}
-                  · 本会话改了 {detail.changes} 次
-                </span>
-              )}
-            </p>
-          )}
-        </div>
+      <FileHeader
+        name={name}
+        path={path}
+        added={detail?.added}
+        deleted={detail?.deleted}
+        changes={detail?.changes}
+      >
         <button
           type="button"
           onClick={onShowFull}
@@ -73,7 +55,7 @@ export function FileDiffView({
         >
           看全文
         </button>
-      </div>
+      </FileHeader>
 
       {error && (
         <p className="flex items-start gap-1 px-0.5 text-[11px] text-[var(--danger)]">
