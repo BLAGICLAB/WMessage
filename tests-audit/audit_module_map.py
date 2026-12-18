@@ -10,6 +10,7 @@
 - 每个源码 `.rs` 必须**在文档里被提到**（相对路径或文件名；新增模块漏写文档 → FAIL）
 - `lib.rs` 声明的每个顶层模块必须在文档里有对应条目
 - 同一条目在同一层不得出现两次（拼接/复制粘贴残留 → FAIL）
+- §6.4 源文件清单条目不得重复（set 对拍会吞掉重复，须按列表查）
 - 带 `(NNN)` 行数标注的条目，行数必须与文件实际一致（标注过期 → FAIL）
 
 执行：python3 -m pytest tests-audit/audit_module_map.py -v
@@ -170,6 +171,21 @@ def test_every_source_file_is_mentioned():
         "以下源码文件没在 §6.4 源文件清单里列出"
         "（新增模块请登记进 §6.4）：\n  " + "\n  ".join(unlisted)
     )
+
+
+def test_section_6_4_entries_are_not_duplicated():
+    """§6.4 源文件清单条目不得重复。
+
+    `test_every_source_file_is_mentioned` 用 set 对拍，重复条目会被静默吞掉：
+    同一文件登记两次、清单条目总数超出源码文件数也照样全绿。
+    """
+    seen = set()
+    dups = []
+    for e in section_6_4_entries():
+        if e in seen:
+            dups.append(e)
+        seen.add(e)
+    assert not dups, "§6.4 源文件清单里有重复条目：\n  " + "\n  ".join(dups)
 
 
 def test_section_6_4_entries_point_to_existing_files():

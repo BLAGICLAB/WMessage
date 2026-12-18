@@ -71,7 +71,7 @@ src-tauri/
 ### 数据存储与同步（SQLite，单写者）
 
 - **数据源**：`wmessage.db`（数据目录 app_data_dir；AI 产物目录 `AI_Gen_Files` 同目录，启动即预建）
-- `tasks`（tags/subtasks JSON 列 + schedule/bot_assigned/ord/updated_at）、`workspace_items`、`bot_messages`/`bot_sessions`、`subagents`、`apps`/`app_runs`/`app_versions`、`schedule_jobs` 等；**行级增量读写**（无全库覆盖写）
+- `tasks`（tags/subtasks JSON 列 + schedule/bot_assigned/ord/updated_at）、`workspace_items`、`bot_messages`/`bot_sessions`、`subagents`、`apps`/`app_runs`/`app_versions`、`scheduled_jobs` 等；**行级增量读写**（无全库覆盖写）
 - 主窗口 `mutate()`：diff 出 upserts/deletes → 行级落盘 → 广播 `tasks-changed`；后端改动走 diff 上报同通道
 - **迁移链**：空库自动导入旧版 data.json（更早的 localStorage 迁移已随其占位键删除）
 - 运行期全局状态：`app_state.rs` 单一入口
@@ -89,8 +89,8 @@ npm run tauri build                   # macOS 打包
 
 ### 测试与门禁
 
-- **提交时自动跑** pre-commit（`scripts/install-hooks.sh` 装一次）→ `scripts/test-fast.sh`：按改动文件智能跳过——工单号防线（工单号/拍板记录只进 DEVLOG，不进源码）、`cargo fmt --check` / `cargo check` / cargo machete / `tsc` / knip / oxlint / `vitest --changed`（详见 `docs/testing.md`）
-- **手动快速验证**：`cargo test --lib`（Rust lib 2672 个测试属性）、`npm test`（前端 136 文件 / 1366 例）
+- **提交时自动跑** pre-commit（`scripts/install-hooks.sh` 装一次）→ `scripts/test-fast.sh`：无论改什么都先跑工单号防线（工单号/拍板记录只进 DEVLOG，不进源码）与 CommandError 降级防线，再按改动文件智能跳过——`cargo fmt --check` / `cargo check` / `cargo clippy --all-targets -- -D warnings` / `cargo machete` / `tsc` / `knip` / `oxlint` / `vitest --changed`（详见 `docs/testing.md`）
+- **手动快速验证**：`cargo test --lib`（Rust lib 2672 个测试属性）、`npm test`（前端 136 文件 / 1372 例）
 - **全量验证**（push 前）：`bash scripts/test-all.sh`（cargo nextest 全量 + vitest）；bge 模型真实推理冒烟 `cargo test --lib memory::embed -- --ignored`
 - 维护手册：`docs/testing.md`；开发基线约定见 `SPEC.md`「开发基线」
 

@@ -43,8 +43,12 @@ python3 -m pytest \
   tests-audit/audit_tauri_bridge.py tests-audit/audit_doc_claims.py \
   tests-audit/audit_bot_namespace.py tests-audit/audit_file_size.py \
   tests-audit/audit_constants_single_source.py tests-audit/audit_acceptance_matrix.py \
-  tests-audit/audit_sop_baseline.py -q
+  tests-audit/audit_sop_baseline.py tests-audit/audit_config_write_migration.py \
+  tests-audit/audit_blanket_downgrade.py tests-audit/audit_csp_config.py -q
 python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用例形态之外）
+python3 scripts/audit-card-greps.py            # 验收卡判据与现码对拍
+python3 scripts/gen-acceptance-queue.py --check # 实机队列与矩阵一致性
+python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 ```
 
 **审计阶段只读**——这一轮产出报告，修复是下一轮的事。
@@ -281,7 +285,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
 
 真值：`src-tauri/src/bot/constants.rs`（§2.1 那张表就是它）。
 
-- [ ] 上面 64 个常量在 `constants.rs` 里**逐字**存在、值一致？（这是基线自检，不是发现项）
+- [ ] 上面 65 个常量在 `constants.rs` 里**逐字**存在、值一致？（这是基线自检，不是发现项）
 - [ ] **有没有第二份字面量**：`MAX_ROUNDS` / `MAX_FUNCTION_CALLS` / `TOOL_OUTPUT_BYTES` /
       `READ_MAX_BYTES` / `GREP_MAX_HITS` 这些数，在**其他生产文件**里有没有被重新写一遍？
       （`tests-audit/audit_constants_single_source.py` 已守这条——**审计它有没有漏网**，
@@ -526,7 +530,7 @@ python3 tests-audit/audit_no_eval.py           # 独立守卫脚本（pytest 用
       这两种「看起来一样」的形态在代码里分得开吗？
 - [ ] 内置 onion 档新增内置工具时不同步核对 `allowed`，
       工具会被**交集悄悄收掉**——这是「配置看着生效、实际落空」最常见的一种。
-      查当前 66 个工具 vs 三份 yaml 的 `allowed` 是否有已知的静默收窄。
+      查当前 70 个工具 vs 三份 yaml 的 `allowed` 是否有已知的静默收窄。
 
 ---
 

@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 385 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 385 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -16,7 +16,7 @@ src-tauri/src/
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
 ├── error.rs             CommandError 结构化错误（code=CommandErrorCode 枚举/message/recoverable），全命令统一
-├── paths.rs             数据目录解析 + 便携模式判定
+├── paths.rs             数据目录解析（app_data_dir，测试进程隔离 temp）
 ├── audit.rs             审计事件写 bot.log（audit_event! 宏、write_event、error_kv 带 code）
 │   ├── audit/tests.rs   审计单测（日志写入 / 级别映射 / 错误分类 / panic 钩子）
 │   ├── audit/error_class_tests.rs  错误文本→错误码分类单测
@@ -220,10 +220,10 @@ src-tauri/src/
 ├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1335)  65 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
+│   ├── bot/registry/schemas.rs (1335)  70 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属工具见 SUBAGENT_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
-│   ├── bot/registry/handlers.rs (595)   65 个 call_* 一行转发（ToolCtx + args → 工具实现）
+│   ├── bot/registry/handlers.rs (595)   70 个 call_* 一行转发（ToolCtx + args → 工具实现）
 │   ├── bot/registry/claims.rs (816)     声明判据面：模型「声称做了」的提取与判定
 │   │                        （变更声称 / 执行声称 / 数值 / 文档路径 / 工具点名）
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
@@ -242,7 +242,7 @@ src-tauri/src/
 │   ├── bot/dispatch/invalid_args_tests.rs (123)        入参 JSON 闸单测：空参/非对象 JSON 放行、
 │   │                        坏 JSON 拒绝并回可解释文案 + 闸位接线守卫（源码文本）
 │   ├── bot/dispatch/pre_tool_hook_tests.rs (542)      pre_tool 钩子接线守卫（语句存在 + 三点相对位置）+
-│                        panic 隔离守卫 + 收尾窗放行清单漂移 + 门禁早退 Denied 口径（10 处）
+│                        panic 隔离守卫 + 收尾窗放行清单漂移 + 门禁早退 Denied 口径（9 处）
 │   └── bot/dispatch/allowed_tools_tests.rs (109)      allowed-tools 交互路径闸：集合内外/未声明/跨会话
 │                        判定单测（mock handle + 真注册表）+ 接线守卫（闸在规则表之前）
 ├── bot/hooks.rs           L4 pre_tool 钩子扩展点（design ONION-HOOKS-DESIGN-2026-10-16 §四）：
@@ -252,7 +252,7 @@ src-tauri/src/
 │                        （builtin_observer，计数 + bot.log 留痕）。接线点唯一：
 │                        dispatch.rs::run_pre_tool_layer（三道闸之前）
 ├── bot/eval.rs           提示词评估层（cfg(test) 手动评估器，不进门禁）：真模型 × 生产
-│                        SYSTEM_PROMPT+MAIN_AGENT_ADDENDUM × 记录型 stub 工具，12 条纪律
+│                        SYSTEM_PROMPT+MAIN_AGENT_ADDENDUM × 记录型 stub 工具，13 条纪律
 │                        用例（参数被拒不降级/拒绝不重试/失败不谎报/产物带路径/来源引用/
 │                        记忆纪律/小任务不派子 agent/溢出指针读回/格式重试/熔断如实收尾）；
 │                        配置快照 src-tauri/eval-bot-config.json（gitignore）+ key 走 keyring
@@ -407,7 +407,7 @@ src-tauri/src/
 │   │                     按模型族/协议的 ReasoningWire（OpenAI effort/GLM thinking/
 │   │                     Anthropic budget），resolve 装配 + describe 审计展示
 │   └── audit.rs         audit_log
-├── bot/tools.rs (101)      工具实现门面：23 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
+├── bot/tools.rs (101)      工具实现门面：26 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
 │   ├── bot/tools/task.rs (1228)   任务面：查询族（view/过滤/渲染/query）+ 管理族（增删改/子任务/绑文件）
 │   ├── bot/tools/doc.rs (892)     文档面：提取文档 / Word·Excel·PPT·PDF 生成 / 联网搜索 / 抓页 / 自由 Python
 │   ├── bot/tools/service.rs (270) 受管服务面：start/stop/list 长驻进程 + 集成测试钩子
@@ -727,7 +727,7 @@ src-tauri/src/
 | `CommandError` / `CommandErrorCode` / `CommandResult` | error.rs:151 / :36 |
 | `ChatMsg` / `TaskRef` / `BotChatResult` / `TaskExecOrigin` | bot_chat.rs:39 / :111 / :119 / bot_chat/exec.rs:138 |
 | `BotConfig` / `ApiProvider` / `PermMode` / `KeySlot` | bot/config/types.rs:78 / :357 / :381 / :42 |
-| `LlmHttp` / `ModelLoopDeps` / `ParsedChunk` | bot_model_loop.rs:906 / :1014 / :156 |
+| `LlmHttp` / `ModelLoopDeps` / `ParsedChunk` | bot_model_loop/types.rs:82 / :110 / :40 |
 | `SkillRun` / `SkillState` | bot_skills/state.rs |
 | `SkillMeta` | bot_skills/parse.rs |
 | `DslOutcome` | bot_skills/scheduler.rs |
@@ -735,7 +735,7 @@ src-tauri/src/
 | `MetaProvider` / `MetaModel` / `MetaModelJoined` / `MetaSyncResult` | meta/mod.rs |
 | `StopGuard` | bot_slash.rs（注册表 `StopMap` 见 app_state.rs） |
 | 确认弹窗 `ConfirmMap` | app_state.rs（`confirms(app)` 访问器） |
-| `AppState` / `TOOLS_TABLE` / `ToolDef` | app_state.rs:113 / bot/registry/schemas.rs:333 / bot/registry.rs:159 |
+| `AppState` / `TOOLS_TABLE` / `ToolDef` | app_state.rs:114 / bot/registry/schemas.rs:383 / bot/registry.rs:184 |
 
 ### 2.1 运行期全局状态（阶段 3 收口，2026-09-13）
 
@@ -824,7 +824,7 @@ db / audit / paths / error   全员共享底座
 
 ## 5. 配置 / prompt / 资源文件
 
-- **运行时数据目录**（`paths::probe_log_dir` 判定，便携模式随 exe 走）：
+- **运行时数据目录**（`paths::probe_log_dir` 判定，数据目录恒为 `app_data_dir()`，测试进程隔离到 temp）：
   `wmessage.db`（SQLite）、`bot-config.json`（bot 配置，API key 已迁系统 keyring，自带 `schemaVersion`）、`bot.log`（审计）、`runtime/flags/`（`api-token.txt` / `api-enabled.flag` / `py-enabled.flag` / `bot-enabled.flag` 等运行期文件，根目录不再散落）、`profile.json` + `profile/`、`cleanup-rules.json`、`skills/<name>/SKILL.md`（用户技能）、`AI_Gen_Files/`（AI 产物唯一入口 `db::gen_dir`）
 - **Prompt 集中在 `src-tauri/src/prompts/`**（`&'static str` 编译期常量，无 IO 无状态）：
   `system.rs`（`SYSTEM_PROMPT`）、`summary.rs`（`SUMMARY_SYSTEM_PROMPT` / `COMPACT_SYSTEM_PROMPT`）、
@@ -833,7 +833,7 @@ db / audit / paths / error   全员共享底座
   `extract.rs` / `selfcheck.rs` / `subagent.rs`；统一从
   `crate::prompts::NAME` 取。**不是** `.md` 资源文件（`.md` + `include_str!` 会引入真实换行 =
   改提示词字节内容，属需单独评估的改动；若将来要换实现，调用方路径不变）。
-  工具 schema 单一来源 `TOOLS_TABLE`（bot/registry/schemas.rs:333）→ `tools_json()`（:962，编译期常量原文拼接）
+  工具 schema 单一来源 `TOOLS_TABLE`（bot/registry/schemas.rs:383）→ `tools_json()`（:1106，编译期常量原文拼接）
 - **打包资源**（tauri.conf.json resources）：
   `bge-small-zh-v1.5/`（嵌入模型 tokenizer+ONNX，项目根）、`pp-ocr-v6/`（Windows OCR 模型，scripts/fetch_ocr_models.sh 下载）、`src-tauri/icons/`、权限文件 `src-tauri/capabilities/default.json`（opener scope 收窄，有回归测试锁死）
 - **设计文档**：`docs/`（BOT-MEMORY-V2-DESIGN.md、SKILL-RUNTIME.md、SKILL-DSL.md、TASK-CHAT-EXECUTION-DESIGN.md、ARCH-REFACTOR-PLAN.md 及多份审计报告）
@@ -931,7 +931,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 368 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 385 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1136,7 +1136,6 @@ flowchart TD
 - `bot/procs.rs`
 - `bot/procs/tests.rs`
 - `bot/test_files.rs`
-- `bot/procs/tests.rs`
 - `bot/reasoning.rs`
 - `bot/subagent_digest.rs`
 - `bot/subagent_repair.rs`
@@ -1346,5 +1345,4 @@ flowchart TD
 - `bot/tools/trace.rs`
 - `bot/tools/trace_detail_tests.rs`
 - `bot/tools/trace_tests.rs`
-- `bot_model_loop/tests/tool_window.rs`
 - `bot_model_loop/tests/intent.rs`

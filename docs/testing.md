@@ -12,7 +12,8 @@ scripts/install-hooks.sh   # 首次 clone 后跑一次（幂等）：git 指向�
 
 之后每次 `git commit` 自动跑 pre-commit → `scripts/test-fast.sh`：
 
-- 按 staged/unstaged 改动文件**智能跳过**：只改了 docs/ 就什么都不跑（"nothing to test"）；
+- 按 staged/unstaged 改动文件**智能跳过**：只改了 docs/ 就跳过编译与单测（"nothing to test"），
+  但 `[0/N]` 工单号防线与 `[0.5/N]` CommandError 降级防线**无条件先跑**；
   碰 `src-tauri/` 才跑 Rust 链路，碰 `src/` 才跑 TS 链路。
 - 预期耗时：无相关改动 0s；单链路几秒；全链路（含 vitest）< 30s。
 - 手动跑一份同样的检查：`bash scripts/test-fast.sh`（不用 stage，看 unstaged+staged）。
@@ -24,6 +25,7 @@ scripts/install-hooks.sh   # 首次 clone 后跑一次（幂等）：git 指向�
 | 步骤 | 防什么 | 失败了怎么修 |
 |---|---|---|
 | `[0/N]` 工单号防线 | 注释里混入工单号/拍板记录（`批次N审计` / `P0-12` / `W8-ATTACH` / `OCR C5` / `B0-1` / `AUDIT-*` / `SUBA-2` /「拍板」），烂成考古化石 | 把工单号从新增注释里删掉，只留"为什么"；确需引用历史口径 → 行内加 `audit-ok` |
+| `[0.5/N]` CommandError 降级防线 | `CommandError` 被静默降级/吞掉（错误分类与用户可见面被破坏） | 按脚本提示恢复错误上抛或结构化处理 |
 | `[1/N]` cargo fmt --check | 格式漂移 | `cargo fmt --manifest-path src-tauri/Cargo.toml` |
 | `[2/N]` cargo check | 编译错误 | 按报错修 |
 | `[2.4/N]` cargo clippy（`--all-targets -- -D warnings`） | Rust lint 报错的**全部**，含最阴的那类：**缺 `#[test]` / `#[tokio::test]` 的测试从未被收集运行**——`cargo nextest` 跑起来是全绿的（那个函数压根不在测试集合里），只有 clippy 的 `dead_code` 知道它 | 按 clippy 提示改；确认是误报就 `#[allow(clippy::<lint>)]` 并写清理由。**clippy 没装 = 这道门禁直接失败**（`rustup component add clippy`），不静默 skip——静默 skip 等于门禁只剩一个名字 |
