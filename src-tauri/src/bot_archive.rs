@@ -279,6 +279,109 @@ fn unpack_tar_gz(
     unpack_tar(dec, dest, limits, compressed, progress)
 }
 
+/// 条目数闸：达到上限时记一条跳过并告知调用方中断循环。
+fn entry_cap_exceeded(out: &mut UnpackOutcome, limits: &Limits) -> bool {
+    if out.written.len() + out.skipped.len() >= limits.max_entries {
+        out.skipped.push((
+            "…".into(),
+            format!("条目数超过 {} 上限，其余条目未处理", limits.max_entries),
+        ));
+        true
+    } else {
+        false
+    }
+}
+
+/// 目录条目：安全路径解析后在目标目录内建目录（不安全的目录名静默忽略）。
+fn ensure_entry_dir(raw_name: &str, dest: &Path) {
+    if let Some(rel) = safe_rel_path(raw_name.trim_end_matches('/')) {
+        if let Some(dir) = joined_under(dest, &rel) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
+}
+
+/// 处理单个非目录条目：路径安全 → 声明大小 → 落点存在 → 写入 → 总量/放大比闸。
+///
+/// `write` 由调用方给出（zip / tar 条目 reader 类型互斥）：成功返回写入字节数，
+/// `InvalidData` 记入跳过，其余错误直接上抛。跳过原因文案与两格式原实现逐字一致，
+/// 改动须同步 zip / tar 分派分支。
+fn process_entry<W>(
+    raw_name: String,
+    size: u64,
+    dest: &Path,
+    limits: &Limits,
+    out: &mut UnpackOutcome,
+    compressed_total: u64,
+    write: W,
+) -> std::io::Result<()>
+where
+    W: FnOnce(&Path) -> std::io::Result<u64>,
+{
+    let Some(rel) = safe_rel_path(&raw_name) else {
+        out.skipped.push((
+            raw_name,
+            "条目路径不安全（含 .. / 绝对路径 / 盘符 / 控制字符），已跳过".into(),
+        ));
+        return Ok(());
+    };
+    if size > limits.max_entry_bytes {
+        out.skipped.push((
+            raw_name,
+            format!(
+                "声明大小 {} 超过单文件 {}MB 上限，已跳过",
+                size,
+                limits.max_entry_bytes / 1024 / 1024
+            ),
+        ));
+        return Ok(());
+    }
+    let Some(final_path) = joined_under(dest, &rel) else {
+        out.skipped
+            .push((raw_name, "条目路径越出目标目录，已跳过".into()));
+        return Ok(());
+    };
+    if final_path.exists() {
+        out.skipped.push((
+            raw_name,
+            "目标已存在，未覆盖（要覆盖请先删除同名文件）".into(),
+        ));
+        return Ok(());
+    }
+    match write(&final_path) {
+        Ok(written) => {
+            out.total_bytes = out.total_bytes.saturating_add(written);
+            out.written.push((final_path, written));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            out.skipped.push((raw_name, format!("解压失败：{e}")));
+        }
+        Err(e) => return Err(e),
+    }
+    if out.total_bytes > limits.max_total_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "解压总量超过 {}MB 上限，已中止（疑似压缩炸弹）",
+                limits.max_total_bytes / 1024 / 1024
+            ),
+        ));
+    }
+    if out.total_bytes > RATIO_FLOOR_BYTES
+        && compressed_total > 0
+        && out.total_bytes / compressed_total > MAX_EXPANSION_RATIO
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "解压放大比超过 {}:1，已中止（疑似压缩炸弹）",
+                MAX_EXPANSION_RATIO
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn unpack_zip(
     src: &Path,
     dest: &Path,
@@ -296,11 +399,7 @@ fn unpack_zip(
     let mut compressed_total: u64 = 0;
     for i in 0..archive.len() {
         crate::tool_guard::touch_subagent_progress(progress);
-        if out.written.len() + out.skipped.len() >= limits.max_entries {
-            out.skipped.push((
-                "…".into(),
-                format!("条目数超过 {} 上限，其余条目未处理", limits.max_entries),
-            ));
+        if entry_cap_exceeded(&mut out, limits) {
             break;
         }
         let mut entry = match archive.by_index(i) {
@@ -322,74 +421,19 @@ fn unpack_zip(
             continue;
         }
         if entry.is_dir() {
-            if let Some(rel) = safe_rel_path(raw_name.trim_end_matches('/')) {
-                if let Some(dir) = joined_under(dest, &rel) {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-            }
+            ensure_entry_dir(&raw_name, dest);
             continue;
         }
-        let Some(rel) = safe_rel_path(&raw_name) else {
-            out.skipped.push((
-                raw_name,
-                "条目路径不安全（含 .. / 绝对路径 / 盘符 / 控制字符），已跳过".into(),
-            ));
-            continue;
-        };
-        if entry.size() > limits.max_entry_bytes {
-            out.skipped.push((
-                raw_name,
-                format!(
-                    "声明大小 {} 超过单文件 {}MB 上限，已跳过",
-                    entry.size(),
-                    limits.max_entry_bytes / 1024 / 1024
-                ),
-            ));
-            continue;
-        }
-        let Some(final_path) = joined_under(dest, &rel) else {
-            out.skipped
-                .push((raw_name, "条目路径越出目标目录，已跳过".into()));
-            continue;
-        };
-        if final_path.exists() {
-            out.skipped.push((
-                raw_name,
-                "目标已存在，未覆盖（要覆盖请先删除同名文件）".into(),
-            ));
-            continue;
-        }
-        match write_entry(&mut entry, &final_path, limits) {
-            Ok(written) => {
-                out.total_bytes = out.total_bytes.saturating_add(written);
-                out.written.push((final_path, written));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                out.skipped.push((raw_name, format!("解压失败：{e}")));
-            }
-            Err(e) => return Err(e),
-        }
-        if out.total_bytes > limits.max_total_bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "解压总量超过 {}MB 上限，已中止（疑似压缩炸弹）",
-                    limits.max_total_bytes / 1024 / 1024
-                ),
-            ));
-        }
-        if out.total_bytes > RATIO_FLOOR_BYTES
-            && compressed_total > 0
-            && out.total_bytes / compressed_total > MAX_EXPANSION_RATIO
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "解压放大比超过 {}:1，已中止（疑似压缩炸弹）",
-                    MAX_EXPANSION_RATIO
-                ),
-            ));
-        }
+        let size = entry.size();
+        process_entry(
+            raw_name,
+            size,
+            dest,
+            limits,
+            &mut out,
+            compressed_total,
+            |final_path| write_entry(&mut entry, final_path, limits),
+        )?;
     }
     Ok(out)
 }
@@ -411,11 +455,7 @@ fn unpack_tar<R: Read>(
     let mut out = UnpackOutcome::default();
     for entry in entries {
         crate::tool_guard::touch_subagent_progress(progress);
-        if out.written.len() + out.skipped.len() >= limits.max_entries {
-            out.skipped.push((
-                "…".into(),
-                format!("条目数超过 {} 上限，其余条目未处理", limits.max_entries),
-            ));
+        if entry_cap_exceeded(&mut out, limits) {
             break;
         }
         let mut entry = match entry {
@@ -446,74 +486,19 @@ fn unpack_tar<R: Read>(
             }
         };
         if etype.is_dir() {
-            if let Some(rel) = safe_rel_path(raw_name.trim_end_matches('/')) {
-                if let Some(dir) = joined_under(dest, &rel) {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-            }
+            ensure_entry_dir(&raw_name, dest);
             continue;
         }
-        let Some(rel) = safe_rel_path(&raw_name) else {
-            out.skipped.push((
-                raw_name,
-                "条目路径不安全（含 .. / 绝对路径 / 盘符 / 控制字符），已跳过".into(),
-            ));
-            continue;
-        };
-        if entry.size() > limits.max_entry_bytes {
-            out.skipped.push((
-                raw_name,
-                format!(
-                    "声明大小 {} 超过单文件 {}MB 上限，已跳过",
-                    entry.size(),
-                    limits.max_entry_bytes / 1024 / 1024
-                ),
-            ));
-            continue;
-        }
-        let Some(final_path) = joined_under(dest, &rel) else {
-            out.skipped
-                .push((raw_name, "条目路径越出目标目录，已跳过".into()));
-            continue;
-        };
-        if final_path.exists() {
-            out.skipped.push((
-                raw_name,
-                "目标已存在，未覆盖（要覆盖请先删除同名文件）".into(),
-            ));
-            continue;
-        }
-        match write_entry(&mut entry, &final_path, limits) {
-            Ok(written) => {
-                out.total_bytes = out.total_bytes.saturating_add(written);
-                out.written.push((final_path, written));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                out.skipped.push((raw_name, format!("解压失败：{e}")));
-            }
-            Err(e) => return Err(e),
-        }
-        if out.total_bytes > limits.max_total_bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "解压总量超过 {}MB 上限，已中止（疑似压缩炸弹）",
-                    limits.max_total_bytes / 1024 / 1024
-                ),
-            ));
-        }
-        if out.total_bytes > RATIO_FLOOR_BYTES
-            && compressed_total > 0
-            && out.total_bytes / compressed_total > MAX_EXPANSION_RATIO
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "解压放大比超过 {}:1，已中止（疑似压缩炸弹）",
-                    MAX_EXPANSION_RATIO
-                ),
-            ));
-        }
+        let size = entry.size();
+        process_entry(
+            raw_name,
+            size,
+            dest,
+            limits,
+            &mut out,
+            compressed_total,
+            |final_path| write_entry(&mut entry, final_path, limits),
+        )?;
     }
     Ok(out)
 }
@@ -708,6 +693,40 @@ fn pack_zip(
     })
 }
 
+/// 把待打包文件写入 tar builder，边写边判总量上限（与 pack_zip 同口径）。
+///
+/// 返回累计字节数与条目数；`GzEncoder` / 纯 tar 的收尾差异留在调用方。
+fn write_tar_entries<W: Write>(
+    builder: &mut tar::Builder<W>,
+    files: &[(PathBuf, PathBuf)],
+    limits: &Limits,
+    progress: Option<&str>,
+) -> std::io::Result<(u64, usize)> {
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for (path, rel) in files {
+        crate::tool_guard::touch_subagent_progress(progress);
+        let n = file_size(path);
+        builder
+            .append_path_with_name(path, entry_name_of(rel))
+            .map_err(|e| std::io::Error::other(format!("tar 写入失败：{e}")))?;
+        total = total.saturating_add(n);
+        count += 1;
+        // 边写边判（与 pack_zip 同口径）：整包写完才判会先写出
+        // 2GB+ 的包再报错，白付一次全量盘写
+        if total > limits.max_total_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "打包总量超过 {}GB 上限，已中止",
+                    limits.max_total_bytes / 1024 / 1024 / 1024
+                ),
+            ));
+        }
+    }
+    Ok((total, count))
+}
+
 fn pack_tar(
     src: &Path,
     out: &Path,
@@ -719,64 +738,27 @@ fn pack_tar(
     use flate2::Compression;
     let (files, skipped) = collect_files(src, limits, progress)?;
     let file = File::create(out)?;
-    let mut total = 0u64;
-    let mut count = 0usize;
-    match format {
+    let (total, count) = match format {
         ArchiveFormat::TarGz => {
             let enc = GzEncoder::new(file, Compression::default());
             let mut builder = tar::Builder::new(enc);
-            for (path, rel) in &files {
-                crate::tool_guard::touch_subagent_progress(progress);
-                let n = file_size(path);
-                builder
-                    .append_path_with_name(path, entry_name_of(rel))
-                    .map_err(|e| std::io::Error::other(format!("tar 写入失败：{e}")))?;
-                total = total.saturating_add(n);
-                count += 1;
-                // 边写边判（与 pack_zip 同口径）：整包写完才判会先写出
-                // 2GB+ 的包再报错，白付一次全量盘写
-                if total > limits.max_total_bytes {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!(
-                            "打包总量超过 {}GB 上限，已中止",
-                            limits.max_total_bytes / 1024 / 1024 / 1024
-                        ),
-                    ));
-                }
-            }
+            let written = write_tar_entries(&mut builder, &files, limits, progress)?;
             let enc = builder
                 .into_inner()
                 .map_err(|e| std::io::Error::other(format!("tar 收尾失败：{e}")))?;
             enc.finish()
                 .map_err(|e| std::io::Error::other(format!("gzip 收尾失败：{e}")))?;
+            written
         }
         _ => {
             let mut builder = tar::Builder::new(file);
-            for (path, rel) in &files {
-                crate::tool_guard::touch_subagent_progress(progress);
-                let n = file_size(path);
-                builder
-                    .append_path_with_name(path, entry_name_of(rel))
-                    .map_err(|e| std::io::Error::other(format!("tar 写入失败：{e}")))?;
-                total = total.saturating_add(n);
-                count += 1;
-                // 边写边判（与 pack_zip 同口径）
-                if total > limits.max_total_bytes {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!(
-                            "打包总量超过 {}GB 上限，已中止",
-                            limits.max_total_bytes / 1024 / 1024 / 1024
-                        ),
-                    ));
-                }
-            }
+            let written = write_tar_entries(&mut builder, &files, limits, progress)?;
             builder
                 .finish()
                 .map_err(|e| std::io::Error::other(format!("tar 收尾失败：{e}")))?;
+            written
         }
-    }
+    };
     if total > limits.max_total_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
