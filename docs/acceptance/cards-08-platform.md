@@ -418,8 +418,8 @@
   3. 【可核对】步骤 4：编辑带 RMW 基线——快照后行被调度器推进过则写回被拒（`grep -n "fn upsert_reminder" -A 20 src-tauri/src/db/reminders.rs` 命中 expected_updated_at 比对）。
   4. 【可核对】步骤 6：一次性提醒无「暂停」钮（`grep -n "oneShot" src/components/SchedulePage/ReminderRow.tsx` 命中）。
   5. 【可核对】步骤 9：bot.log 有 `reminder.create` / `reminder.update` / `reminder.delete` / `reminder.set_enabled` 四类事件（`grep -n "reminder.create" src-tauri/src/db/reminders.rs` 命中）。
-  6. 【可核对】线协议为判别联合——`schedule_overview` 的条目按 `kind` 分两套字段集（`grep -n "enum ScheduleEntry" -A 8 src-tauri/src/bot_scheduler.rs` 命中 Job/Reminder 两支）。
-  7. 【可核对】提醒行的下次时间取持久化的 remind_at，不在前端解析 schedule（`grep -n "fn next_fire_at" -A 4 src-tauri/src/bot_scheduler.rs` 命中后端单源计算）。
+  6. 【可核对】线协议为判别联合——`schedule_overview` 的条目按 `kind` 分两套字段集（`grep -n "enum ScheduleEntry" -A 8 src-tauri/src/bot_scheduler/commands.rs` 命中 Job/Reminder 两支）。
+  7. 【可核对】提醒行的下次时间取持久化的 remind_at，不在前端解析 schedule（`grep -n "fn next_fire_at" -A 4 src-tauri/src/bot_scheduler/schedule_time.rs` 命中后端单源计算）。
   8. 【可观测】步骤 10：通知未授权时**只在提醒 tab**出现提示条（作业不依赖系统通知，不提示）；查不到授权状态不算未授权（不报假警）；「重新检查」能复查并让提示条消失（`grep -n "isPermissionGranted" src/components/SchedulePage/SchedulePage.tsx` 命中）。
 - **证据**：两个标签的截图（含计数）+ 提醒行截图（灰态/已暂停/编辑面板）+ reminders 表查询输出 + bot.log 事件行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——`grep -n "reminder_set_enabled" src-tauri/src/startup/commands.rs` 命中 = 命令注册在；不命中 = 卡片过期
@@ -469,9 +469,9 @@
 - **判据**：
   1. 【可观测】步骤 2-3：一次性作业执行完后行消失，但「已结束」区出现它——执行历史不是只躺在库里（留档 30 天）。
   2. 【可核对】步骤 5：留档行带 `job_content` / `job_schedule` 快照（作业行已删，靠快照认出是哪个作业）——`grep -n "job_content" src-tauri/src/db/schedule_jobs.rs` 命中。
-  3. 【可核对】步骤 6：同一作业的多条记录聚合为一条——`grep -n "fn load_finished_jobs" -A 20 src-tauri/src/db/schedule_jobs.rs` 命中 `GROUP BY job_id`。
-  4. 【可核对】步骤 7：手动删除级联删历史——`grep -n "fn delete_scheduled_job" -A 8 src-tauri/src/db/schedule_jobs.rs` 命中先删 `scheduled_job_runs`；自动消费路径走 `delete_scheduled_job_row`（只删作业行）。
-  5. 【可核对】留档回收条件是「孤儿且超 30 天」——`grep -n "fn sweep_orphan_runs" -A 12 src-tauri/src/db/schedule_jobs.rs` 命中 `AND fired_at < ?1`（只看孤儿 = 留档下个 tick 就没了；只看时间 = 截短现存周作业历史）。
+  3. 【可核对】步骤 6：同一作业的多条记录聚合为一条——`grep -n "fn load_finished_jobs" -A 20 src-tauri/src/db/schedule_jobs/queries.rs` 命中 `GROUP BY job_id`。
+  4. 【可核对】步骤 7：手动删除级联删历史——`grep -n "fn delete_scheduled_job" -A 8 src-tauri/src/db/schedule_jobs/queries.rs` 命中先删 `scheduled_job_runs`；自动消费路径走 `delete_scheduled_job_row`（只删作业行）。
+  5. 【可核对】留档回收条件是「孤儿且超 30 天」——`grep -n "fn sweep_orphan_runs" -A 12 src-tauri/src/db/schedule_jobs/queries.rs` 命中 `AND fired_at < ?1`（只看孤儿 = 留档下个 tick 就没了；只看时间 = 截短现存周作业历史）。
   6. 【可核对】预演是第三态标签——`grep -n "preview" src/components/SchedulePage/JobRunList.tsx` 命中独立分支（按「非 ok 即失败」渲染会把预演说成失败）。
   7. 【可观测】读取失败时留错误行 + 「重试」钮，不渲染成「没有已结束的作业」（空态会被读成「从没跑过」）。
 - **证据**：已结束区截图（含展开的记录）+ scheduled_job_runs 查询输出 + 手动删除前后的对比查询

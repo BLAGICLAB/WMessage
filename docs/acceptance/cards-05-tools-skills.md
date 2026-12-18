@@ -163,10 +163,10 @@
   1. 【可观测】步骤 1：两台服务器的工具在模型清单里分别长成 `mcp_my_tool_read` 与 `mcp_my_tool_read_2`（同前缀同工具名靠 `_2` 消歧）。
   2. 【可观测】步骤 3/4：第一台断连后，模型清单里**第二台的函数名不变**（仍是 `mcp_my_tool_read_2`）——序号不因「当前在场顺序」前移。
   3. 【可观测】步骤 4：模型按旧名调用时**仍能路由到第二台**（不是「未知工具」），服务器当前离线时按名字定位到它并懒重连。
-  4. 【可核对】`grep -n "pub struct NameRegistry" -A 40 src-tauri/src/bot/mcp/mount.rs` 命中进程级登记簿；`grep -n "fn owner" src-tauri/src/bot/mcp/mount.rs` 命中——dispatch 反查同走登记簿。
+  4. 【可核对】`grep -n "pub struct NameRegistry" -A 40 src-tauri/src/bot/mcp/mount/catalog.rs` 命中进程级登记簿；`grep -n "fn owner" src-tauri/src/bot/mcp/mount/catalog.rs` 命中——dispatch 反查同走登记簿。
   5. 【可核对】`grep -n "已分配过" src-tauri/src/bot/mcp/mount.rs` 命中——名字一经分配即**占用**、不再释放给别人（服务器改名后旧名仍归它）。
-  6. 【可核对】`grep -n "disambiguation_is_deterministic_for_sorted_input" src-tauri/src/bot/mcp/mount.rs` 命中——A 离开后 B 的 `_2` 序号不漂移的单测在源码里。
-  7. 【可核对】`grep -n "disambiguation_suffix_colliding_with_real_tool_name_stays_unique" src-tauri/src/bot/mcp/mount.rs` 命中——消歧后缀撞到真实工具名时继续递增（不产出重名）。
+  6. 【可核对】`grep -n "disambiguation_is_deterministic_for_sorted_input" src-tauri/src/bot/mcp/mount/tests.rs` 命中——A 离开后 B 的 `_2` 序号不漂移的单测在源码里。
+  7. 【可核对】`grep -n "disambiguation_suffix_colliding_with_real_tool_name_stays_unique" src-tauri/src/bot/mcp/mount/tests.rs` 命中——消歧后缀撞到真实工具名时继续递增（不产出重名）。
 - **证据**：截图（两次工具清单的函数名对比）+ 聊天里模型两次发出的工具名 + <data_dir>/bot.log 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "NameRegistry" src-tauri/src` 确认登记簿还在源码里；grep 得到但序号漂了 = 实现回归（这是静默错调，只能实机发现）
 - **缺口补验**：**L1 已验（2026-11-25）**：序号不因服务器离开而前移（names_survive_a_server_dropping_out）、按旧名定位离线服务器（lookup_resolves_a_tool_of_an_offline_server）、消歧确定性、后缀撞真名继续递增（mount.rs 4 例）；**仍缺**：模型侧函数名（mcp_my_tool_read / _2）无用例；实机两台同前缀服务器的实际函数名与路由未验——卡面自认静默错调只能实机发现

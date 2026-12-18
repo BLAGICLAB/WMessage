@@ -352,7 +352,7 @@
   3. 【可观测】执行结果由调度器记进作业执行记录（`scheduled_job_runs` 表）；任务备注是否带「⏰ 自动执行」前缀取决于模型有没有用 `edit_task` 写这行备注——模型没写，备注就没有此前缀（现行实现不硬保证该前缀）。
   4. 【可观测】步骤 4 错过 10 分钟（<2h）→ 被补跑一次；步骤 5 错过 3 小时（>2h）→ 不补跑，作业被标记为错过。
   5. 【可观测】步骤 6 一次性作业执行完后自动从列表清除。
-  6. 【可核对】`grep -n "CATCHUP_WINDOW: chrono::Duration = chrono::Duration::hours(2)" src-tauri/src/bot_scheduler.rs` 命中 2h 补跑窗口；`grep -n "SCHED_TICK_SECS: u64 = 30" src-tauri/src/bot_scheduler.rs` 命中 30s 心跳。
+  6. 【可核对】`grep -n "CATCHUP_WINDOW: chrono::Duration = chrono::Duration::hours(2)" src-tauri/src/bot_scheduler/schedule_time.rs` 命中 2h 补跑窗口；`grep -n "SCHED_TICK_SECS: u64 = 30" src-tauri/src/bot_scheduler/schedule_time.rs` 命中 30s 心跳。
   7. 【可审计】`grep -F "scheduled_job_create" "<data_dir>/bot.log" | tail -20` —— 建作业落审计行；`grep -F "sched_enabled" "<data_dir>/bot.log" | tail -20` —— 定时开关落审计行。
 - **证据**：截图（四档表单 + 执行中徽标 + 到点执行后的活动记录 + 补跑与错过的两种结果）+ sqlite 查询输出
 - **失败处置**：用 `grep -F "scheduled_job_create" src-tauri/src` 确认事件名还在源码里——事件名没了 = 卡片过期；名字在但到点不执行（F4 症状）= 应用侧已知缺陷未修，开缺陷单并照缺口说明登记
