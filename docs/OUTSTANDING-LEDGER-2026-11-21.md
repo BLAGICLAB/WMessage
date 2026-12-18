@@ -37,6 +37,13 @@
 
 无——2026-11-21 四盲区审计的修复 10 笔已全部落地（见 §三），登记项全部并入 §二。
 
+### 全量审计（2026-12-18）
+
+报告 `docs/FULL-AUDIT-2026-12-18.md`（总评 8.3/10）：1 P1 + 5 P2 + 4 P3。
+P1-1 / P2-1~P2-5 / P3-1~P3-3 已修并提交（见 §三）；P3-4 已删无引用
+`src-tauri/observe-report.json`，归档 / logo / ONNX 模型体量转 A-9 待拍板；
+修复未做实机（转 C-13）；3 份 2026-12-17 文档仍未跟踪（转 D-15）。
+
 ## §二 未完成挂账（逐条验证过现状，按处置方式分组）
 
 ### A. 待拍板（决策面）
@@ -51,6 +58,7 @@
 | ~~A-6~~ | **P2-2 复诵计划**（长任务目标漂移对治） | ✅ **2026-11-24 核销（观察态维持）**：期间无目标漂移对治改动落码（DEVLOG 全部「漂移」命中均为账实/口径/docstring 无关语义），触发条件未现；漂移复现时以新挂账入表 |
 | ~~A-7~~ | **macOS Developer ID 签名** | ✅ **2026-11-24 拍板不做**（自用场景，ad-hoc 签名 + Gatekeeper 右键打开一次即可）：tauri.conf.json 仍 signingIdentity="-"，无 Developer ID、无公证；分发需求出现时重新立项 |
 | ~~A-8~~ | **预算轴被结构性绕开**（200 轮 / 400 工具双轴在批量任务场景构造不出 `budget_exceeded` 行） | `realmachine-smoke-report-2026-11-15.md:55-58,121,130,256`：报告记「并行 tool_calls 批发 + 父级拆分 + 收尾 JSON 超长被截」三连，`budget_exceeded` 行两次构造不出，熔断恢复链只认这一行 → **恢复链在批量任务场景不可达**（M190/M192 实机受限的根因）。⚠️ **2026-12-12 更正**：三连里只有两条成立——①并行批**不绕计数**：模型循环本就逐调用计数（`bot_model_loop/core.rs:831` 的 `for (id, name, args) in tool_calls` 内 `:960-961` 逐次 `function_calls_total += 1`，并行批发 10 个就计 10；`fuse.rs:55-58` 注释同口径），计数器每条循环从 0 起（`core.rs:105`）、cap 取 `MAX_FUNCTION_CALLS = 400`（`constants.rs:25`，经 `fuse_cap_for` `fuse.rs:25-28`）；②**父级拆分**才是绕开机制（子 agent 与主会话同一套阶梯 `core.rs:844`，各自从 0 计、同 cap）；③收尾 JSON 超长被截落的是 `result_json_unparseable` → failed，**不是** `budget_exceeded`（后者靠正文熔断标记判：`bot/subagent_repair.rs:478-503`；模型自报 `budget_exceeded` 反而落 Failed `:556-558`；已有「补答一次」`bot/subagent_runner.rs:295`） | ✅ **2026-12-12 拍板不做家族合计**（安全网保持「每次请求一张网」，不改代码）：①400 是单次请求的刹车、不是成本表——`function_calls_total` 是 `run_model_loop_core` 的循环局部量（`core.rs:105`），主聊天 / 任务执行 / 逐步执行 / 子 agent 各自从 0 起（`bot_chat/flow.rs:809`、`bot_chat/exec.rs:326`、`exec_steps.rs:262`、`bot/subagent_runner.rs:755`，恢复轮与补答轮另起 `:787` / `:460`），常量自述是「跑飞了要能停」的保险（`constants.rs:15-20`）；②父级拆分消耗父会话自己的额度——`spawn_subagent` 不是终局提交工具（`is_submission_tool` 只认 `submit_result`，`bot/registry.rs:32-38`），照常走 `gate_call` 计数，父会话派发到 400 次即进收尾窗、而收尾窗只放行写产物类五项（`constants.rs:199-206`，不含 `spawn_subagent`），放大有上界、失控的父会话自己会熔断；③瞬时并发已有硬闸——`SUBAGENT_MAX_PER_SESSION_RUNNING = 2` / `SUBAGENT_MAX_GLOBAL_RUNNING = 3`（`constants.rs:314-316`）+ 子 agent 唯一时间维度停滞 600s（`:321-328`）；④家族合计要跨会话树聚合 + 并发原子计数、孙 agent 归属有歧义、误伤合法批处理（父派 8 子各 300），且熔断恢复链 / sidecar / `resume_subagent` 全按「行」粒度设计（`bot/subagent_repair.rs`、`bot_orchestrator/orchestrator_tests/spawn.rs:1103-1106` 只认 `budget_exceeded` 行），合计会让「该熔断哪一行」失去定义。**重立项触发条件**：出现实机工单证明父级拆分导致总量失控、且父会话自身未熔断。**剩余（仍在案）**：M190/M192 实机欠账不依赖本口径——熔断行可由 `fuse_cap_override`（`bot_model_loop/types.rs:111-113`；生产恒 `None`，`shell.rs:398-400`）+ 脚本化桩确定性构造（11-15 报告观察项 0 已解锁 V180/V181/V183/V184/V191/V192），卡面能否由桩代真模型按判据核；C 组未单列，仍以本条为出处。**未拍板的另一半**：重复调用闸在子 agent 语境几乎不触发——本次拍板只覆盖家族合计口径，这半条仍开放 |
+| A-9 | **P3-4 剩余：仓库大资产去留**（2026-12-18 全量审计） | `docs/` 81MB（`docs/archive` 65MB，单文件 `OCR-CODE-REVIEW-2026-09-21-fullscan.html` 19MB；`docs/logo` 12MB）；仓库跟踪 ONNX 模型 `bge-small-zh-v1.5/onnx/model_quantized.onnx` 24MB、`pp-ocr-v6/rec.onnx` 21MB、`pp-ocr-v6/det.onnx` 9.9MB；`.git` 123MB。P3-4 已先删无引用 `src-tauri/observe-report.json`（371f08de）；大资产改 Git LFS 或移出仓库会牵连发行取模路径与历史重写 | **待拍板**：三选一——①Git LFS（保留仓内路径，需改装包 / 克隆流程）；②移出仓（运行时资源改单独分发，需改取模路径）；③接受现状只做归档 / logo 瘦身 |
 
 ### B. 待修 / 待立项（代码面）
 
@@ -103,6 +111,7 @@
 | C-10 | 钥匙串债三件：env 补丁不进仓（测试方法债，重跑须重打）；ACL 保持 -A「出正式包前重录」——**v0.2/v0.4 已发包未重录**；handoff-own-encryption-key 孤儿条目弹窗留观 | **2026-12-01 进展**：v0.5.0 Windows 安装版已发布（tag 前移至 d41bad0f）；烟测期烟测专用钥匙串条目已清空（新装官方版会以官方二进制重录 ACL）；mac 侧旧 dev 条目待用户装官方版后一并重录。env 补丁债随每轮实机照旧重打/还原 |
 | C-11 | **验收矩阵 86 行的实机欠账**（2026-11-25 核验轮产出：89 行池核完，3 行转「通过」，余下 86 行逐行写「L1 已过 / L1 也缺 / 缺实机」——**L1 全过只缺实机 33 条 / L1 也有缺 53 条**） | 排队表 `docs/acceptance/realmachine-queue.md`（按族分 8 组，逐行给功能 ID / 验收卡号 / 实机要点 / L1 是否也有缺）；**怎么跑**：按卡号逐张跑，卡里已写好前置/步骤/判据/证据/失败处置；跑完回填矩阵「缺口说明」并**同批回写该卡的「缺口补验」段**（D-7 纪律）。**53 条 L1 也缺的先补自动化再跑实机**（本轮已补掉 8 行里最便宜的那些）——否则跑出来的结论没有长期约束力 |
 | ~~C-12~~ | **D-11 修复的实机复验**（2026-11-29 登记，代码已修 cab822ec） | ✅ **2026-11-29 实机复验 PASS**：重编二进制（ACL 失效）→ 给 MCP 服务器配 env（`SMOKE_C12_TOKEN=abc123`）保存 → 钥匙串授权弹窗挂在屏上，**应用界面完整渲染且点击有响应**（不冻）；`sample` 栈逐帧实证：写路径 `mcp_server_save → mcp_server_save_blocking → SecKeychain::set_generic_password` 整条链在 **tokio BlockingTask（spawn_blocking）线程**上，主线程在 `[NSApplication run]`（空闲）；启动期水合读同款（读在 worker 线程、界面同时渲染）；取消授权时 stderr 记「机密读取失败…下次重试」且**应用不崩**；写入落库有 `mcp.server_saved` 审计行 + 钥匙串条目在盘。（方法注：钥匙串授权框是系统弹窗，合成点击点不动，只能 `pkill SecurityAgent` 取消——等价于用户点「拒绝」） |
+| C-13 | **2026-12-18 审计修复的实机复验**（P1-1 / P2-3 / P2-4 等） | `/compact` 失败提示保留原消息（真机触发一次失败压缩）；整库备份覆盖已有目标文件成功且中断不毁旧文件；CSP 收紧后应用启动与字体 / 内嵌资源正常；定时 daily / weekly 跨 DST 行为随下次时区切换观察（单测已用 FixedOffset 模拟）——随下一轮实机冒烟一并跑 |
 
 ### D. 文档账实（低危但会误导后来者）
 
@@ -124,10 +133,12 @@
 | ~~D-10~~ | **接线守卫强度不足**（2026-11-28 同轮发现）：`pack_archive_confirms_before_overwriting_existing_output` 只扫 `ask_user_confirm(` 字面存在性，**等价变异「条件改假」（`if false && out_exists`）该守卫存活** | 待办：守卫加条件真值断言（如「out_exists 判定与确认同在一个 if 分支内」），或补一条 E2E（输出已存在时必弹确认）。**留规**：源码扫守卫要断言**结构**不只断言**字面**——字面在但条件假，防线等于没有 |
 | ~~D-14~~ | **卡面判据锚点漂移**（单机版加固批 3）：`audit-card-greps.py` 320 条判据的待查 1 条——ACC-P-23 判据 4 的 `no_auth_vendors.retain` grep 不到（f986336c 把互斥逻辑抽成 `drop_vendor_from_no_auth` 纯函数），且该工具对待查**恒返回 0**（漂移只打印不拦，门禁没牙——D-8 的 NO-OP 假绿同族） | ✅ **2026-12-11 落地**：P-23 按现码重锚到 `drop_vendor_from_no_auth(config.no_auth_vendors`；ACC-P-26 的负向判据改用工具的「0 命中」豁免词表（判据行含「无命中/不存在/0 命中」即按期望零命中处理）；`audit-card-greps.py` 对待查**非零退出**（有牙），与 `gen-acceptance-queue.py --check`、`tool-hotspots.py`、`audit_config_write_migration.py` 一起接进 test-all.sh（pytest 11 + 独立守卫 4）。**留规**：锚点漂移由门禁拦截后当场重锚，不许积攒 |
 | ✅ **2026-11-29 已补锚点（f986336c）** | pack 覆盖确认守卫加条件真值断言（存在 `if out_exists` 分支且判定不得被写成恒假） |
+| D-15 | **3 份 2026-12-17 文档未入库**：`docs/CODE-REFINEMENT-PLAN-2026-12-17.md`、`docs/VOICE-INPUT-DESIGN-2026-12-17.md`、`docs/VOICE-INPUT-RESEARCH-2026-12-17.md` 仍为未跟踪状态（2026-12-18 全量审计轮确认非本轮产物） | **待拍板**：入库（补进 AGENTS 地图）或删除；决定前保持未跟踪、不随提交入库 |
 
 ## §三 本轮验证确认已闭环（防止重复翻出）
 | 事项 | 证据 |
 |---|---|
+| 2026-12-18 全量审计修复（P1-1 / P2-1~P2-5 / P3-1~P3-3 / P3-4 清理） | 提交 522041d5（`/compact` 失败保留原消息 + 会话守卫 / ref 同步）、0f807ee0（调度 retry 列落库 + 跨 DST 日期重算）、ab8b7ddd（通知清扫持写锁 + `DbWriteGuard` `must_use`）、8088972f（备份临时文件原子落盘 + 目标路径闸）、e8d72c85（CSP 补分号 + `tests-audit/audit_csp_config.py`）、253cd36e（README / SPEC / `docs/testing.md` / `AGENTS.md` 同步 + `docs/FULL-AUDIT-2026-12-18.md` 落库）、371f08de（删 `src-tauri/observe-report.json`）；报告 `docs/FULL-AUDIT-2026-12-18.md` §八。修复后门禁基线：`bash scripts/test-all.sh` 通过（nextest 2868 passed / 12 skipped；vitest 136 文件 / 1367 tests；tests-audit 69 passed）；clippy `-D warnings` 0 警告、tsc 0 错、knip 干净、machete 无未用依赖、oxlint 25 条既有 warning 不变。P3-4 剩余大资产转 A-9，实机复验转 C-13，未跟踪文档转 D-15 |
 | 程序模块文档账实收口（2026-12-17） | `docs/acceptance/matrix.csv` 4-102 行补登 M272/M273/M291–M310（并记 M271 未跑）与改写缺口说明（仅剩彻底删除三表与目录对比、程序包残余判据、Windows W35/W37–W40 未验）；`docs/acceptance/cards-06-orchestration.md` 的 ACC-O-12 历史卡/判据 8/缺口补验同批回写，并清掉 ACC-O-01 里误贴的判据 14 残行；`docs/acceptance/realmachine-queue.md` 按矩阵重生成；`docs/APPS-PACKAGE-SHARE-DESIGN-2026-12-09.md` 状态与 §九 补 2026-12-13/17 实机进度（M272/M273/M295）；`docs/realmachine-smoke-test-2026-12-16.md` 修正 M293 number 实测表述与 V297 锚点勘误、§十四⑤ 改记收口 |
 | 验收矩阵「未验」池的 L1 核验轮（D-6） | ✅ **2026-11-25 核完**（89 行池：3 行转「通过」有实机证据 + 86 行逐行回填缺口说明，分类 L1 全过 33 / L1 也有缺 53）；**随后补了 8 行最便宜的 L1 自动化**（产物同名加 (n)、塌缩块三档、贴底 32px 带、子任务进度、交付物折叠、max_rounds 往下钳、软警告阈值——全部经变异验证 KILLED），分类随之为 33/53；提交 77879016 / 865d9096 / 9399fced / 656d6b7c / bddec801 / 5c31c31b；27 张卡「缺口补验」段同批回写（20793514）；卡面过期共修 11 处（fa6cb93d / ee7fdc81 / 9e3ae195）；四处核验更正（076d1453）；6-114 a11y 真缺口修复（e2e9d6d4，变异 6/6 + 8/8 KILLED）；新工具 `scripts/audit-card-greps.py`（全库 320 判据、0 待查）。**实机欠账转入 C-11** |
 
