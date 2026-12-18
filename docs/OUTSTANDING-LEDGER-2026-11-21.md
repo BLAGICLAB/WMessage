@@ -44,6 +44,12 @@ P1-1 / P2-1~P2-5 / P3-1~P3-3 已修并提交（见 §三）；P3-4 已删无引�
 `src-tauri/observe-report.json`，归档 / logo / ONNX 模型体量转 A-9 待拍板；
 修复未做实机（转 C-13）；3 份 2026-12-17 文档仍未跟踪（转 D-15）。
 
+### 全量审计第二轮（2026-12-18）
+
+报告 `docs/FULL-AUDIT-2026-12-18-R2.md`（总评 8.4/10）：1 P1 + 1 P2 + 5 P3。
+P1-1 / P2-1 / P3-1~P3-5 已修并提交（见 §三）；修复未做实机（并入 C-13）；
+仓库大资产仍转 A-9 待拍板；3 份 2026-12-17 文档仍未跟踪（保持 D-15）。
+
 ## §二 未完成挂账（逐条验证过现状，按处置方式分组）
 
 ### A. 待拍板（决策面）
@@ -111,7 +117,7 @@ P1-1 / P2-1~P2-5 / P3-1~P3-3 已修并提交（见 §三）；P3-4 已删无引�
 | C-10 | 钥匙串债三件：env 补丁不进仓（测试方法债，重跑须重打）；ACL 保持 -A「出正式包前重录」——**v0.2/v0.4 已发包未重录**；handoff-own-encryption-key 孤儿条目弹窗留观 | **2026-12-01 进展**：v0.5.0 Windows 安装版已发布（tag 前移至 d41bad0f）；烟测期烟测专用钥匙串条目已清空（新装官方版会以官方二进制重录 ACL）；mac 侧旧 dev 条目待用户装官方版后一并重录。env 补丁债随每轮实机照旧重打/还原 |
 | C-11 | **验收矩阵 86 行的实机欠账**（2026-11-25 核验轮产出：89 行池核完，3 行转「通过」，余下 86 行逐行写「L1 已过 / L1 也缺 / 缺实机」——**L1 全过只缺实机 33 条 / L1 也有缺 53 条**） | 排队表 `docs/acceptance/realmachine-queue.md`（按族分 8 组，逐行给功能 ID / 验收卡号 / 实机要点 / L1 是否也有缺）；**怎么跑**：按卡号逐张跑，卡里已写好前置/步骤/判据/证据/失败处置；跑完回填矩阵「缺口说明」并**同批回写该卡的「缺口补验」段**（D-7 纪律）。**53 条 L1 也缺的先补自动化再跑实机**（本轮已补掉 8 行里最便宜的那些）——否则跑出来的结论没有长期约束力 |
 | ~~C-12~~ | **D-11 修复的实机复验**（2026-11-29 登记，代码已修 cab822ec） | ✅ **2026-11-29 实机复验 PASS**：重编二进制（ACL 失效）→ 给 MCP 服务器配 env（`SMOKE_C12_TOKEN=abc123`）保存 → 钥匙串授权弹窗挂在屏上，**应用界面完整渲染且点击有响应**（不冻）；`sample` 栈逐帧实证：写路径 `mcp_server_save → mcp_server_save_blocking → SecKeychain::set_generic_password` 整条链在 **tokio BlockingTask（spawn_blocking）线程**上，主线程在 `[NSApplication run]`（空闲）；启动期水合读同款（读在 worker 线程、界面同时渲染）；取消授权时 stderr 记「机密读取失败…下次重试」且**应用不崩**；写入落库有 `mcp.server_saved` 审计行 + 钥匙串条目在盘。（方法注：钥匙串授权框是系统弹窗，合成点击点不动，只能 `pkill SecurityAgent` 取消——等价于用户点「拒绝」） |
-| C-13 | **2026-12-18 审计修复的实机复验**（P1-1 / P2-3 / P2-4 等） | `/compact` 失败提示保留原消息（真机触发一次失败压缩）；整库备份覆盖已有目标文件成功且中断不毁旧文件；CSP 收紧后应用启动与字体 / 内嵌资源正常；定时 daily / weekly 跨 DST 行为随下次时区切换观察（单测已用 FixedOffset 模拟）——随下一轮实机冒烟一并跑 |
+| C-13 | **2026-12-18 两轮审计修复的实机复验**（首轮 P1-1 / P2-3 / P2-4 等 + 第二轮 P1-1 / P2-1 / P3-1~P3-5） | 首轮：`/compact` 失败提示保留原消息（真机触发一次失败压缩）；整库备份覆盖已有目标文件成功且中断不毁旧文件；CSP 收紧后应用启动与字体 / 内嵌资源正常；定时 daily / weekly 跨 DST 行为随下次时区切换观察（单测已用 FixedOffset 模拟）。第二轮：`/compact` 失败后占位气泡即时消失；二次恢复失败后原暂存仍可在重启时生效；超大/损坏备份包被拒收且无 `.tmp` 残留；撤回失败显示真实错误文本；dev 工具链升级后开发运行与构建正常——随下一轮实机冒烟一并跑 |
 
 ### D. 文档账实（低危但会误导后来者）
 
@@ -138,6 +144,7 @@ P1-1 / P2-1~P2-5 / P3-1~P3-3 已修并提交（见 §三）；P3-4 已删无引�
 ## §三 本轮验证确认已闭环（防止重复翻出）
 | 事项 | 证据 |
 |---|---|
+| 2026-12-18 全量审计第二轮修复（P1-1 / P2-1 / P3-1~P3-5） | 提交 7b18cb86（`/compact` 失败移除流式占位 + `/stop` `/clean` `/retry` `newSession` 会话守卫 + 撤回失败改 `formatCommandError` 并 silent）、008df93c（恢复暂存改唯一临时文件 + 校验后先写标记再 rename + 旧标记回滚；清单/库条目有界读与体积上限；备份临时文件加 uuid）、ed6a41fd（SPEC / README / `docs/testing.md` / 架构文档 / SOP 同步，§6.4 去重，`audit_module_map.py` 新增重复检测且先红后绿）、57cc30e8（`npm audit fix` 等价升级 dev 工具链，全量 audit 与 `--omit=dev` 均 0 漏洞）；报告 `docs/FULL-AUDIT-2026-12-18-R2.md` §八。修复后门禁基线：`bash scripts/test-all.sh` 通过（nextest 2872 passed / 12 skipped；vitest 136 文件 / 1372 tests；tests-audit 70 passed）；clippy `-D warnings` 0 警告、fmt 通过、machete 无未用依赖、tsc 0 错、knip 干净、oxlint 25 条既有 warning 不变、`npm run build` 通过。实机复验并入 C-13，大资产仍 A-9，未跟踪文档仍 D-15 |
 | 2026-12-18 全量审计修复（P1-1 / P2-1~P2-5 / P3-1~P3-3 / P3-4 清理） | 提交 522041d5（`/compact` 失败保留原消息 + 会话守卫 / ref 同步）、0f807ee0（调度 retry 列落库 + 跨 DST 日期重算）、ab8b7ddd（通知清扫持写锁 + `DbWriteGuard` `must_use`）、8088972f（备份临时文件原子落盘 + 目标路径闸）、e8d72c85（CSP 补分号 + `tests-audit/audit_csp_config.py`）、253cd36e（README / SPEC / `docs/testing.md` / `AGENTS.md` 同步 + `docs/FULL-AUDIT-2026-12-18.md` 落库）、371f08de（删 `src-tauri/observe-report.json`）；报告 `docs/FULL-AUDIT-2026-12-18.md` §八。修复后门禁基线：`bash scripts/test-all.sh` 通过（nextest 2868 passed / 12 skipped；vitest 136 文件 / 1367 tests；tests-audit 69 passed）；clippy `-D warnings` 0 警告、tsc 0 错、knip 干净、machete 无未用依赖、oxlint 25 条既有 warning 不变。P3-4 剩余大资产转 A-9，实机复验转 C-13，未跟踪文档转 D-15 |
 | 程序模块文档账实收口（2026-12-17） | `docs/acceptance/matrix.csv` 4-102 行补登 M272/M273/M291–M310（并记 M271 未跑）与改写缺口说明（仅剩彻底删除三表与目录对比、程序包残余判据、Windows W35/W37–W40 未验）；`docs/acceptance/cards-06-orchestration.md` 的 ACC-O-12 历史卡/判据 8/缺口补验同批回写，并清掉 ACC-O-01 里误贴的判据 14 残行；`docs/acceptance/realmachine-queue.md` 按矩阵重生成；`docs/APPS-PACKAGE-SHARE-DESIGN-2026-12-09.md` 状态与 §九 补 2026-12-13/17 实机进度（M272/M273/M295）；`docs/realmachine-smoke-test-2026-12-16.md` 修正 M293 number 实测表述与 V297 锚点勘误、§十四⑤ 改记收口 |
 | 验收矩阵「未验」池的 L1 核验轮（D-6） | ✅ **2026-11-25 核完**（89 行池：3 行转「通过」有实机证据 + 86 行逐行回填缺口说明，分类 L1 全过 33 / L1 也有缺 53）；**随后补了 8 行最便宜的 L1 自动化**（产物同名加 (n)、塌缩块三档、贴底 32px 带、子任务进度、交付物折叠、max_rounds 往下钳、软警告阈值——全部经变异验证 KILLED），分类随之为 33/53；提交 77879016 / 865d9096 / 9399fced / 656d6b7c / bddec801 / 5c31c31b；27 张卡「缺口补验」段同批回写（20793514）；卡面过期共修 11 处（fa6cb93d / ee7fdc81 / 9e3ae195）；四处核验更正（076d1453）；6-114 a11y 真缺口修复（e2e9d6d4，变异 6/6 + 8/8 KILLED）；新工具 `scripts/audit-card-greps.py`（全库 320 判据、0 待查）。**实机欠账转入 C-11** |
