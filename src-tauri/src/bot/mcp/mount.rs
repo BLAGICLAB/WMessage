@@ -24,8 +24,6 @@ use rmcp::model::CallToolResult;
 use super::config::McpServerConfig;
 use super::manager::shared;
 
-#[cfg(test)]
-pub(crate) use catalog::build_tools_json_body;
 pub(crate) use catalog::{
     find_mounted, is_blocked_tool_name, is_mutating_mounted, mcp_tools_json_body,
     mountable_tool_count,
@@ -473,6 +471,9 @@ fn shape_result_text(result: &CallToolResult) -> (String, usize) {
     }
     (text, total)
 }
+
+#[cfg(test)]
+pub(crate) use catalog::build_tools_json_body;
 
 #[cfg(test)]
 mod tests;
