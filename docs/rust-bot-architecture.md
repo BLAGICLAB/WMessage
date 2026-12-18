@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 368 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 370 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -69,6 +69,7 @@ src-tauri/src/
 │   ├── schedule_jobs.rs  内容型定时作业（T1）：XXL-JOB 式调度日志——重试/自动暂停/
 │   │                     错过消费 + scheduled_job_runs 执行历史；定时单源本表
 │   │                     （open_db 迁移把旧 tasks.schedule 迁入并清空任务卡侧）
+│   ├── schedule_jobs/tests.rs (474)  定时作业单测（留档回收 / 作业快照 / 老库补列 / 重试策略）
 │   ├── db/tx.rs         with_write_conn 的加事务层（with_tx）：闭包 Err 即整体回滚；
 │   │                     同步闭包 + 禁再取锁（std Mutex 非重入）+ 禁外部副作用
 │   ├── db/work_items.rs 工作单元 work_items：主 agent 在干的活（每会话一行 upsert，stage 二分
@@ -281,6 +282,7 @@ src-tauri/src/
 │   │                            tool.output.over_budget（server 字段区分来源）——超长输出必须
 │   │                            留痕；但外部工具**不进**幻觉守卫（claims_mutation 只从内置
 │   │                            注册表派生，外部落盘行为宿主不可知，无从给判据）
+│   ├── bot/mcp/mount/tests.rs (566)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
 │   ├── bot/mcp/secrets.rs       B4-6 机密存储：env/headers blob 走 keyring `mcp:<id>` 条目
 │   │                            （Linux 降级单文件 0600）+ 进程内缓存 + load_config 水合 +
 │   │                            迁移判据；配置永不明文（skip_serializing 收口）
@@ -1095,6 +1097,7 @@ flowchart TD
 - `bot/mcp/manager/send_probe.rs`
 - `bot/mcp/mod.rs`
 - `bot/mcp/mount.rs`
+- `bot/mcp/mount/tests.rs`
 - `bot/mcp/secrets.rs`
 - `bot/mcp/stdio_transport.rs`
 - `bot/mcp/tool_cache.rs`
@@ -1201,6 +1204,7 @@ flowchart TD
 - `db/reminders.rs`
 - `db/reset_tests.rs`
 - `db/schedule_jobs.rs`
+- `db/schedule_jobs/tests.rs`
 - `db/skill_out.rs`
 - `db/subagents.rs`
 - `db/tasks.rs`
