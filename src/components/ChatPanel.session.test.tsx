@@ -678,6 +678,211 @@ describe("ChatPanel", () => {
       mocks.listenMock.mockImplementation(prevListenImpl!);
     }
   });
+
+  // ── 会话切换竞态：迟到回包不得污染当前视图 ──
+
+  it("/stop 回包前切走会话：不向新会话追加「没有进行中的回复」提示", async () => {
+    const user = userEvent.setup();
+    let releaseStop!: (n: number) => void;
+    const stopGate = new Promise<number>((r) => {
+      releaseStop = r;
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_stop") return stopGate;
+        if (cmd === "bot_history_load_page")
+          return args?.sessionId === "s2"
+            ? {
+                rows: [{ msgId: "b1", role: "user", content: "另一个的历史" }],
+                hasMore: false,
+                oldestOrd: 0,
+              }
+            : { rows: [], hasMore: false, oldestOrd: null };
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/stop ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_stop", {
+        sessionId: "s1",
+      });
+    });
+    await user.click(railSession("另一个"));
+    expect(await screen.findByText("另一个的历史")).toBeInTheDocument();
+    await act(async () => {
+      releaseStop(0);
+    });
+    await act(async () => {});
+    expect(screen.getByText("另一个的历史")).toBeInTheDocument();
+    expect(screen.queryByText(/当前对话没有进行中的回复/)).toBeNull();
+  });
+
+  it("/clean 回包前切走会话：迟到的清空不得刷掉新会话消息", async () => {
+    const user = userEvent.setup();
+    let releaseClear!: () => void;
+    const clearGate = new Promise<null>((r) => {
+      releaseClear = () => r(null);
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_history_clear") return clearGate;
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "a1", role: "user", content: "第一会话历史" },
+                { msgId: "a2", role: "assistant", content: "第一会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          if (args?.sessionId === "s2")
+            return {
+              rows: [{ msgId: "b1", role: "user", content: "第二会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("第一会话历史")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/clean ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_clear", {
+        sessionId: "s1",
+      });
+    });
+    await user.click(railSession("另一个"));
+    expect(await screen.findByText("第二会话历史")).toBeInTheDocument();
+    await act(async () => {
+      releaseClear();
+    });
+    await act(async () => {});
+    expect(screen.getByText("第二会话历史")).toBeInTheDocument();
+  });
+
+  it("/retry 截尾回包前切走会话：不在新会话重放旧会话的一轮", async () => {
+    const user = userEvent.setup();
+    let releaseDrop!: () => void;
+    const dropGate = new Promise<null>((r) => {
+      releaseDrop = () => r(null);
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_history_drop_after") return dropGate;
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "h1", role: "user", content: "旧会话提问" },
+                { msgId: "h2", role: "assistant", content: "旧会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          if (args?.sessionId === "s2")
+            return {
+              rows: [{ msgId: "b1", role: "user", content: "新会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("旧会话回答")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/retry ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_drop_after", {
+        sessionId: "s1",
+        msgId: "h1",
+      });
+    });
+    await user.click(railSession("另一个"));
+    expect(await screen.findByText("新会话历史")).toBeInTheDocument();
+    await act(async () => {
+      releaseDrop();
+    });
+    await act(async () => {});
+    expect(mocks.invokeMock).not.toHaveBeenCalledWith(
+      "bot_chat",
+      expect.anything(),
+    );
+    expect(screen.getByText("新会话历史")).toBeInTheDocument();
+  });
+
+  it("新建对话回包前切走会话：迟到的创建结果不得抢占当前视图", async () => {
+    const user = userEvent.setup();
+    let releaseCreate!: (s: { id: string; title: string }) => void;
+    const createGate = new Promise<{ id: string; title: string }>((r) => {
+      releaseCreate = r;
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_session_create") return createGate;
+        if (cmd === "bot_history_load_page")
+          return args?.sessionId === "s2"
+            ? {
+                rows: [{ msgId: "b1", role: "user", content: "被选中的会话" }],
+                hasMore: false,
+                oldestOrd: 0,
+              }
+            : { rows: [], hasMore: false, oldestOrd: null };
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    await user.click(screen.getByText("新建对话"));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_session_create", {
+        title: null,
+      });
+    });
+    await user.click(railSession("另一个"));
+    expect(await screen.findByText("被选中的会话")).toBeInTheDocument();
+    expect(currentTitle()).toHaveTextContent("另一个");
+    await act(async () => {
+      releaseCreate({ id: "s-new", title: "新对话" });
+    });
+    await act(async () => {});
+    expect(currentTitle()).toHaveTextContent("另一个");
+    expect(screen.getByText("被选中的会话")).toBeInTheDocument();
+    expect(rail().queryByText("新对话")).toBeNull();
+  });
 });
 
 describe("ChatPanel 布局尺寸取自 chatLayout 推导链", () => {

@@ -129,7 +129,10 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
   const newSession = async () => {
     // SWITCH-1：busy 期允许新建对话（进行中的回复继续落在原会话）
     try {
+      // await 前记基线：创建期间用户已切走则放弃抢占视图（同 deleteSession 模式）
+      const sidBefore = sessionIdRef.current;
       const s = await invoke<Session>("bot_session_create", { title: null });
+      if (sessionIdRef.current !== sidBefore) return;
       setSessions((prev) => [s, ...prev]);
       setSessionId(s.id);
       // 镜像同步落（同 switchSession / deleteSession）：守卫与监听器读的是

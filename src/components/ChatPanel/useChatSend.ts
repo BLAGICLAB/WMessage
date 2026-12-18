@@ -84,8 +84,11 @@ export function useChatSend(params: ChatSendParams) {
       // 前端 streamState 只跟踪主聊流式，任务卡执行等后端在途（exec_traces
       // running）不在其中——预判会把 exec 会话的 /stop 挡成「没有进行中的
       // 回复」；裁决统一交给后端 bot_stop（置位数 0 = 本会话无可停实例）。
+      // 迟到的回包只属于发起时的会话：等待期切走就不得往新会话追加提示
+      const stopSid = sessionIdRef.current;
       void stopCurrent().then((n) => {
-        if (n === 0) addHint("当前对话没有进行中的回复");
+        if (n === 0 && sessionIdRef.current === stopSid)
+          addHint("当前对话没有进行中的回复");
       });
       return true;
     }
@@ -95,10 +98,14 @@ export function useChatSend(params: ChatSendParams) {
         addHint("当前没有活动对话");
         return true;
       }
+      const sid = sessionId;
       // 落库成功再清视图：先清视图再 invoke 的话，失败时界面是空的、库里
       // 行还在，切走再切回消息又回来了——而且失败提示不能是静默
-      invoke("bot_history_clear", { sessionId })
-        .then(() => setMessages([]))
+      invoke("bot_history_clear", { sessionId: sid })
+        .then(() => {
+          // 等待期已切走：迟到的清空不得刷掉新会话的消息
+          if (sessionIdRef.current === sid) setMessages([]);
+        })
         .catch((e) => handleCommandError(e, "bot_history_clear", {}));
       return true;
     }
@@ -123,11 +130,13 @@ export function useChatSend(params: ChatSendParams) {
         return true;
       }
       // 进度占位：压缩请求期间有可见反馈（否则界面像卡死）
+      const placeholder: Msg = {
+        role: "assistant",
+        content: "📦 压缩上下文中…",
+        streaming: true,
+      };
       if (sessionIdRef.current === sid) {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: "📦 压缩上下文中…", streaming: true },
-        ]);
+        setMessages((prev) => [...prev, placeholder]);
       }
       try {
         // 后端读库总结（旧摘要行也参与——幂等再压缩）
@@ -147,9 +156,10 @@ export function useChatSend(params: ChatSendParams) {
         };
         if (sessionIdRef.current === sid) setMessages([compacted]);
       } catch (e) {
-        // 压缩失败不动库、也不动当前视图消息列表（原历史完好）：只追加一条
-        // 本地提示，不得把整屏历史替换成单条错误
+        // 压缩失败不动库、也不动当前视图消息列表（原历史完好）：摘掉进度
+        // 占位后只追加一条本地提示，不得把整屏历史替换成单条错误
         if (sessionIdRef.current === sid) {
+          setMessages((prev) => prev.filter((m) => m !== placeholder));
           addHint(`⚠️ 压缩失败：${formatCommandError(e)}`);
         }
         handleCommandError(e, "bot_compact", { silent: true });
@@ -171,8 +181,9 @@ export function useChatSend(params: ChatSendParams) {
   // 「重试」按钮共用这一份逻辑，不另造发送路径。
   const retryTurn = async (): Promise<void> => {
     if (streamState.isInflight(sessionIdRef.current ?? "") || !sessionId) return;
+    const sid = sessionId;
     // 围观执行会话期拦发送（与 send 同口径）：重放也是往执行中的会话发消息
-    if (execWatchRef.current !== null && execWatchRef.current === sessionId) {
+    if (execWatchRef.current !== null && execWatchRef.current === sid) {
       addHint("⏳ 执行进行中，围观模式暂不能发送");
       return;
     }
@@ -196,7 +207,7 @@ export function useChatSend(params: ChatSendParams) {
     }
     try {
       await invoke("bot_history_drop_after", {
-        sessionId,
+        sessionId: sid,
         msgId: target.id,
       });
     } catch (e) {
@@ -204,6 +215,8 @@ export function useChatSend(params: ChatSendParams) {
       handleCommandError(e, "bot_history_drop_after");
       return;
     }
+    // 等待期已切走：runChat 闭包里的 sessionId 还是旧会话，不能拿它重放
+    if (sessionIdRef.current !== sid) return;
     await runChat(msgs.slice(0, lastUserIdx + 1));
   };
   const send = async () => {
