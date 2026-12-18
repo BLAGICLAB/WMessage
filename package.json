@@ -22,7 +22,7 @@
       "scripts/sync-lobe-icons.mjs"
     ],
     "ignore": [
-      "gui-test-screenshots/**",
+      "docs/archive/gui-test-screenshots/**",
       "landing/**"
     ],
     "ignoreDependencies": [

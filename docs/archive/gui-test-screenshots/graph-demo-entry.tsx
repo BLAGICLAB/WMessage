@@ -2,9 +2,9 @@
 // seed.sql 同源数据，Tauri 面 mock（见 graph-demo.html）。用后即删。
 import { createRoot } from "react-dom/client";
 import { createElement } from "react";
-import GraphPage from "../src/components/GraphPage/GraphPage";
-import type { Task } from "../src/types";
-import "../src/ui/main.css";
+import GraphPage from "../../../src/components/GraphPage/GraphPage";
+import type { Task } from "../../../src/types";
+import "../../../src/ui/main.css";
 
 const t = (
   id: string,
