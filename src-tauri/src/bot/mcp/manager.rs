@@ -25,10 +25,11 @@
 //! 授权边界（安全不变式）：`spawn_service` 运行的程序只能来自
 //! bot-config.json 的 `mcpServers[].command`，唯一写入路径是设置页确认弹窗后的
 //! `mcp_server_save`，模型侧无任何触达该配置的工具。程序名经
-//! `STDIO_LAUNCH_ALLOWLIST` 白名单 + 逐臂字面量 match 构造——不存在
+//! `STDIO_LAUNCH_ALLOWLIST` 白名单 + 逐臂字面量 match 构造
+//! （`procs::build_whitelisted_command`，与受管服务共用同一实现）——不存在
 //! 「变量 → 进程名」数据流（Mimosa 命令注入闸），不走 shell、无字符串拼接执行；
-//! 白名单与 match 臂双清单的一致性由单测 `stdio_allowlist_and_spawn_match_stay_in_sync`
-//! 锁死（ 评审：新增白名单项漏改 match 臂会静默断 stdio 路）。
+//! 白名单与构造臂的一致性由单测 `stdio_allowlist_and_spawn_match_stay_in_sync`
+//! 锁死（新增白名单项漏改构造臂会静默断 stdio 路）。
 //!
 //! rmcp API 备忘（3.5.0，写死防漂移）：
 //! - 客户端服务：`().into_dyn().serve(transport)` → `RunningService<RoleClient, Box<dyn DynService<RoleClient>>>`
@@ -48,7 +49,7 @@ use rmcp::service::{DynService, RoleClient, RunningService, ServiceExt};
 use tauri::{Emitter, Runtime};
 use tokio::process::Command;
 
-use super::config::{McpServerConfig, McpTransport, STDIO_LAUNCH_ALLOWLIST};
+use super::config::{McpServerConfig, McpTransport};
 use super::stdio_transport::{CappedChildProcess, MAX_STDOUT_LINE};
 
 /// 建立连接（spawn 子进程 + initialize 握手）的总超时
@@ -768,39 +769,11 @@ impl McpManager {
         match cfg.transport_kind() {
             McpTransport::Stdio => {
                 let command = cfg.command.as_deref().unwrap_or("").trim();
-                if !STDIO_LAUNCH_ALLOWLIST.contains(&command) {
-                    return Err(format!(
-                        "命令「{command}」不在启动器白名单内（允许：{}）",
-                        STDIO_LAUNCH_ALLOWLIST.join(" / ")
-                    ));
-                }
-                // 白名单逐臂字面量构造：源码层面不存在「运行时变量 → 进程名」路径
-                let mut cmd = match command {
-                    "npx" => Command::new("npx"),
-                    "bunx" => Command::new("bunx"),
-                    "uvx" => Command::new("uvx"),
-                    "pipx" => Command::new("pipx"),
-                    "node" => Command::new("node"),
-                    "deno" => Command::new("deno"),
-                    "python" => Command::new("python"),
-                    "python3" => Command::new("python3"),
-                    "docker" => Command::new("docker"),
-                    "podman" => Command::new("podman"),
-                    // 与 contains 侧同文案（ 评审 parity 单测锁双清单；此臂
-                    // 实际不可达，防御保留）
-                    _ => {
-                        return Err(format!(
-                            "命令「{command}」不在启动器白名单内（允许：{}）",
-                            STDIO_LAUNCH_ALLOWLIST.join(" / ")
-                        ))
-                    }
-                };
-                // 环境白名单（与 py / apps / 受管服务子进程同口径，
-                // procs::whitelisted_child_env 单一过滤内核）：不继承宿主全量环境，
-                // 用户 shell 里的密钥不进第三方服务器。服务器需要的特殊变量由配置
-                // 逐台声明——cfg.env 在白名单之后写入，声明的永远生效。
-                cmd.env_clear();
-                cmd.envs(crate::bot::procs::whitelisted_child_env());
+                // 白名单校验、逐臂字面量构造与环境白名单统一走 procs 共享实现
+                // （受管服务同源）；tokio 命令直接包装 std 命令，spawn 语义不变。
+                let mut cmd = Command::from(crate::bot::procs::build_whitelisted_command(command)?);
+                // 服务器需要的特殊变量由配置逐台声明——cfg.env 在共享环境白名单
+                // 之后写入，声明的永远生效。
                 cmd.args(&cfg.args)
                     .envs(cfg.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
                     .stdin(std::process::Stdio::piped())

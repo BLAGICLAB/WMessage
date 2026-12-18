@@ -4,41 +4,12 @@ use super::*;
 
 // ── 启动 ──
 
-/// 白名单校验 + 逐臂字面量构造。
-///
-/// 逐臂构造意味着源码层面不存在"运行时变量 → 进程名"的路径；
-/// 白名单是 MCP 侧同一份 `STDIO_LAUNCH_ALLOWLIST`（单一事实源）。
+/// 受管服务启动命令构造：白名单校验、逐臂字面量构造与环境白名单统一委托
+/// `procs::build_whitelisted_command`（与 MCP stdio 共用同一实现），此处只补
+/// 受管服务自己的参数与工作目录。
 pub(super) fn build_command(command: &str, args: &[String], cwd: &Path) -> Result<Command, String> {
-    if !STDIO_LAUNCH_ALLOWLIST.contains(&command) {
-        return Err(format!(
-            "命令「{command}」不在启动器白名单内（允许：{}）",
-            STDIO_LAUNCH_ALLOWLIST.join(" / ")
-        ));
-    }
-    let mut cmd = match command {
-        "npx" => Command::new("npx"),
-        "bunx" => Command::new("bunx"),
-        "uvx" => Command::new("uvx"),
-        "pipx" => Command::new("pipx"),
-        "node" => Command::new("node"),
-        "deno" => Command::new("deno"),
-        "python" => Command::new("python"),
-        "python3" => Command::new("python3"),
-        "docker" => Command::new("docker"),
-        "podman" => Command::new("podman"),
-        other => {
-            return Err(format!(
-                "命令「{other}」不在启动器白名单内（允许：{}）",
-                STDIO_LAUNCH_ALLOWLIST.join(" / ")
-            ))
-        }
-    };
+    let mut cmd = crate::bot::procs::build_whitelisted_command(command)?;
     cmd.args(args).current_dir(cwd);
-    // 环境裁剪（与 py / apps / MCP stdio 同口径，procs::apply_child_env_allowlist
-    // 单一应用点）：不继承宿主全量环境——用户 shell 里导出的密钥不得进 AI 拉起的
-    // 服务进程。放在构造命令这一处而不是 spawn 前：构造是这条路径上唯一能单测的
-    // 接缝，裁剪漏在这里就漏了整条路径。
-    crate::bot::procs::apply_child_env_allowlist(&mut cmd);
     Ok(cmd)
 }
 

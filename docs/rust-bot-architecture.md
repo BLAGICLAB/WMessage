@@ -257,12 +257,12 @@ src-tauri/src/
 │   ├── bot/mcp/mod.rs   模块声明
 │   ├── bot/mcp/config.rs        McpServerConfig/校验（stdio 启动器白名单、URL 公网闸、
 │   │                            normalize/timeout 钳制）+ 工具命名 mcp_tool_name/tool_prefix
-│   ├── bot/mcp/manager.rs (1458)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
+│   ├── bot/mcp/manager.rs (1431)  McpManager（OnceLock 单例）：**按需启停**（静默待命 /
 │   │                            调用期拉起 / 调用完回收；ensure_connected/call_tool/retire）、
-│   │                            指纹懒重连、stderr 环形缓冲、spawn 白名单字面量构造、
+│   │                            指纹懒重连、stderr 环形缓冲、stdio 白名单构造经 procs 共享、
 │   │                            子进程资源采样（5s TTL 缓存，口径同 bot/procs：
 │   │                            RSS / CPU / 监听 socket，整棵进程树合计）
-│   ├── bot/mcp/manager/send_probe.rs        Send/Sync 断言 + stdio 允许清单与 spawn 构造一致性
+│   ├── bot/mcp/manager/send_probe.rs        Send/Sync 断言 + stdio 允许清单与共享构造一致性
 │   ├── bot/mcp/manager/fingerprint_tests.rs  配置指纹稳定性（含 env/headers 变化换指纹）
 │   ├── bot/mcp/manager/http_gate.rs         HTTP 分支两道闸单测（字面量闸 + DNS 闸 + 钉 IP）
 │   ├── bot/mcp/manager/e2e_stdio.rs         stdio 真进程端到端（连接/发现/调用/回收/长行截断）
@@ -299,13 +299,15 @@ src-tauri/src/
 │   └── bot/mcp/builtin.rs       内置条目（Playwright 浏览器）：playwright-mcp/ 包目录解析
 │                                （env → exe 同目录 → 资源目录 → 仓库根）+ Chromium 内核定位
 │                                + 启动时缺失才补写配置（默认停用）
-├── bot/procs.rs (1293)      进程树公共模块（受管服务层与 MCP stdio 共用）：
+├── bot/procs.rs (1334)      进程树公共模块（受管服务层与 MCP stdio 共用）：
 │                        纯进程操作，不碰任何上层登记表——只依赖 pid 空间与系统进程表：
 │                        进程快照（pid/ppid/启动标识/RSS/CPU 时间，Linux 读 /proc、
 │                        macOS 调 ps）+ ppid 树子孙收集 + 增量比对（PID 复用识别）
 │                        + 停止阶梯 stop_tree（SIGINT→100ms→SIGTERM→400ms→SIGKILL，
 │                        每级发信号前拍一张快照增量收集子孙，最后统一杀）
 │                        + CPU 占用率公式 cpu_usage_pct（两个上层共用一条）
+│                        + 启动器白名单逐臂字面量构造 build_whitelisted_command
+│                        （与子进程环境白名单裁剪 apply_child_env_allowlist 共处）
 │                        + 监听 socket 枚举 listening_sockets（Linux 读 /proc/<pid>/fd
 │                        的 inode 配 /proc/net/tcp{,6}、udp{,6}；macOS 走 lsof；
 │                        **Windows 没有**——现有进程快照层在 Windows 上本就退化）
@@ -319,7 +321,7 @@ src-tauri/src/
 │                        `#[cfg(test)] mod X;` 声明识别 + 生产切片剔除内联
 │                        `#[cfg(test)]` 块。判据不看文件名也不看代码位置——
 │                        位置启发式会把「测试块在前、生产代码在后」的文件整段漏扫
-├── bot/services.rs (497) 受管长驻服务层（宿主托管的长驻进程：node MCP server / dev server / watcher）：
+├── bot/services.rs (498) 受管长驻服务层（宿主托管的长驻进程：node MCP server / dev server / watcher）：
 │                        **门面**——实现按面拆到下面六个子模块，这里只留类型 / 常量 / use /
 │                        逐项转出（`crate::bot::services::X` 旧路径与旧可见性保持不变）
 │                        登记表（AppState.services）+ 状态机（Starting/Running/Stopping/Exited/Failed）
@@ -348,7 +350,7 @@ src-tauri/src/
 │   ├── bot/services/serialize.rs (114) 序列化面：服务条目 → JSON（给模型看）+
 │   │                        受管服务全景快照（合计 RSS / 合计告警 / 本平台能否采样；
 │   │                        采不到时给 null 而不是 0——「没判」不是「没占用」）
-│   ├── bot/services/start.rs (546) 启动面：白名单逐臂构造（源码层不存在「变量 → 进程名」
+│   ├── bot/services/start.rs (517) 启动面：白名单构造委托 procs 共享（源码层不存在「变量 → 进程名」
 │   │                        的路径）+ 登记表占位（查与占在同一把锁里完成）+
 │   │                        就绪等待（stdout 匹配正则 / 无 pattern 时的短存活确认）+
 │   │                        就绪失败归因（端口违规 > 非法正则 > 进程自己退 > 等超时；

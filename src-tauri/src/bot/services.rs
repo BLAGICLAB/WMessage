@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 use crate::audit::AuditLevel;
-use crate::bot::mcp::config::STDIO_LAUNCH_ALLOWLIST;
 use crate::bot::procs::{
     listening_sockets, merge_sockets, take_snapshot, tree_pids, tree_sample, ListeningSocket,
     ResourceSample,
@@ -476,6 +475,8 @@ use observe::sample_resources;
 use serialize::{snapshot_supported, total_rss_warning};
 
 // 仅测试用到的内部项：转出后由 services/tests.rs 经 `use super::*` 取用
+#[cfg(test)]
+use crate::bot::mcp::config::STDIO_LAUNCH_ALLOWLIST;
 #[cfg(test)]
 use gate::{
     api_canary_port, canary_blind, is_loopback, judge_flags, judge_sockets, note_sample_status,

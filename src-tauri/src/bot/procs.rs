@@ -7,6 +7,10 @@
 //! **纯进程操作**：只依赖 pid 空间与系统进程表，不碰任何登记表
 //! （服务登记表、MCP 连接槽都不在这里）——所以它能整体被两个上层复用。
 //!
+//! 另含两个上层共用的子进程构造公共内核：启动器白名单逐臂字面量构造
+//! （`build_whitelisted_command`）与子进程环境白名单裁剪
+//! （`apply_child_env_allowlist` / `whitelisted_child_env`）。
+//!
 //! 三条硬约束（改动本模块时不要破坏）：
 //!
 //! 1. **PID 复用必须防**。pid 会复用：同一个 pid 在两次快照里启动标识变了，
@@ -1287,6 +1291,43 @@ pub(crate) fn whitelisted_child_env() -> Vec<(std::ffi::OsString, std::ffi::OsSt
 pub(crate) fn apply_child_env_allowlist(cmd: &mut Command) {
     cmd.env_clear();
     cmd.envs(whitelisted_child_env());
+}
+
+/// 启动器白名单校验 + 逐臂字面量构造（受管服务与 MCP stdio 共用的单一实现）。
+///
+/// 每个白名单命令都有独立的字面量构造臂：源码层面不存在「运行时变量 → 进程名」
+/// 的数据流（命令注入闸）。构造后立即应用子进程环境白名单（
+/// `apply_child_env_allowlist`）；调用方在此基础上追加自己的显式参数与环境变量
+/// （后写者生效）。
+pub(crate) fn build_whitelisted_command(command: &str) -> Result<Command, String> {
+    let allowlist = crate::bot::mcp::config::STDIO_LAUNCH_ALLOWLIST;
+    if !allowlist.contains(&command) {
+        return Err(format!(
+            "命令「{command}」不在启动器白名单内（允许：{}）",
+            allowlist.join(" / ")
+        ));
+    }
+    let mut cmd = match command {
+        "npx" => Command::new("npx"),
+        "bunx" => Command::new("bunx"),
+        "uvx" => Command::new("uvx"),
+        "pipx" => Command::new("pipx"),
+        "node" => Command::new("node"),
+        "deno" => Command::new("deno"),
+        "python" => Command::new("python"),
+        "python3" => Command::new("python3"),
+        "docker" => Command::new("docker"),
+        "podman" => Command::new("podman"),
+        // 与 contains 侧同文案（防御臂：contains 已先拦，正常不可达）
+        other => {
+            return Err(format!(
+                "命令「{other}」不在启动器白名单内（允许：{}）",
+                allowlist.join(" / ")
+            ))
+        }
+    };
+    apply_child_env_allowlist(&mut cmd);
+    Ok(cmd)
 }
 
 #[cfg(test)]
