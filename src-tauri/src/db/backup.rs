@@ -424,7 +424,54 @@ pub(crate) fn backup_core_in(
     result
 }
 
+/// 备份目标路径基础闸（与 JSON 导出 `check_export_path` 同口径，不限扩展名）：
+/// 非空 → 词法拒 `..` → 文件名合法 → 父目录存在且为目录（canonicalize 解析软链）
+/// → 目标已存在时拒符号链 / 拒目录（写穿透与覆盖目录风险，fail-closed）。
+pub(crate) fn validate_backup_target(path: &Path) -> Result<(), CommandError> {
+    let reject = |reason: &str| CommandError::InvalidArgument {
+        field: "targetPath".into(),
+        value: path.to_string_lossy().chars().take(120).collect(),
+        reason: reason.into(),
+    };
+    if path.as_os_str().is_empty() {
+        return Err(reject("导出路径为空"));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(reject("路径不允许包含 .."));
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err(reject("路径必须以文件名结尾"));
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(reject("路径必须以文件名结尾"));
+    }
+    let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return Err(reject("缺少父目录"));
+    };
+    let parent_canon = std::fs::canonicalize(parent)
+        .map_err(|e| reject(&format!("父目录不存在或无法解析：{e}")))?;
+    if !parent_canon.is_dir() {
+        return Err(reject("父目录不是目录"));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(reject("目标路径是符号链，拒绝写入"));
+        }
+        if meta.is_dir() {
+            return Err(reject("目标路径是目录"));
+        }
+    }
+    Ok(())
+}
+
 /// 打包：manifest.json + wmessage.db（db 条目流式写入，不整读进内存）
+///
+/// 原子写口径与 `db/paths.rs::atomic_write_via_tmp` 一致：先写同目录临时文件，
+/// 成功 fsync 后 rename 覆盖目标；任一步失败清掉临时文件——绝不留下半份包，
+/// 也不截断已存在的同名备份。
 fn write_backup_zip(
     target: &Path,
     manifest: &BackupManifest,
@@ -432,22 +479,51 @@ fn write_backup_zip(
 ) -> Result<u64, CommandError> {
     let manifest_json =
         serde_json::to_string_pretty(manifest).map_err(|e| io_err("序列化清单失败", e))?;
+    let Some(file_name) = target.file_name().and_then(|n| n.to_str()) else {
+        return Err(io_err("无效的备份目标", "缺少文件名"));
+    };
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| io_err("创建导出目录失败", e))?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("创建导出目录失败", e))?;
+        }
     }
-    let file = std::fs::File::create(target).map_err(|e| io_err("创建备份包失败", e))?;
-    let mut zw = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    zw.start_file("manifest.json", opts)
-        .map_err(|e| io_err("写清单条目失败", e))?;
-    zw.write_all(manifest_json.as_bytes())
-        .map_err(|e| io_err("写清单失败", e))?;
-    zw.start_file("wmessage.db", opts)
-        .map_err(|e| io_err("写库条目失败", e))?;
-    let mut db_file = std::fs::File::open(db_path).map_err(|e| io_err("读快照失败", e))?;
-    std::io::copy(&mut db_file, &mut zw).map_err(|e| io_err("写库条目失败", e))?;
-    zw.finish().map_err(|e| io_err("收尾备份包失败", e))?;
+    let tmp = target.with_file_name(format!("{file_name}.tmp"));
+    let write_result = (|| -> Result<std::fs::File, CommandError> {
+        let file = std::fs::File::create(&tmp).map_err(|e| io_err("创建备份临时文件失败", e))?;
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("manifest.json", opts)
+            .map_err(|e| io_err("写清单条目失败", e))?;
+        zw.write_all(manifest_json.as_bytes())
+            .map_err(|e| io_err("写清单失败", e))?;
+        zw.start_file("wmessage.db", opts)
+            .map_err(|e| io_err("写库条目失败", e))?;
+        let mut db_file = std::fs::File::open(db_path).map_err(|e| io_err("读快照失败", e))?;
+        std::io::copy(&mut db_file, &mut zw).map_err(|e| io_err("写库条目失败", e))?;
+        let file = zw.finish().map_err(|e| io_err("收尾备份包失败", e))?;
+        file.sync_all().map_err(|e| io_err("刷盘备份包失败", e))?;
+        Ok(file)
+    })();
+    let file = match write_result {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    drop(file);
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_err("写入备份包失败", e));
+    }
+    // rename 原子但不耐久：fsync 父目录兜底（best-effort；同 atomic_write_via_tmp）
+    #[cfg(unix)]
+    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            eprintln!("[db] 目录 fsync 失败：{} path={}", e, dir.display());
+        }
+    }
     let meta = std::fs::metadata(target).map_err(|e| io_err("读备份包元数据失败", e))?;
     Ok(meta.len())
 }
@@ -738,6 +814,7 @@ pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<Bac
     }
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
+        validate_backup_target(&target)?;
         let conn = crate::db::open_db(&app2).map_err(CommandError::DbError)?;
         backup_core_in(
             &conn,

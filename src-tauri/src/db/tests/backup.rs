@@ -326,3 +326,75 @@ fn export_jobs_json_envelope_shape() {
     assert_eq!(v["jobs"].as_array().unwrap().len(), 0);
     assert_eq!(v["reminders"].as_array().unwrap().len(), 0);
 }
+
+// ── 备份目标路径闸与原子写 ────────────────────────────────────────────────
+
+use crate::db::backup::validate_backup_target;
+
+#[test]
+fn backup_target_gate_rejects_traversal_missing_parent_and_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok = dir.path().join("backup.zip");
+    assert!(validate_backup_target(&ok).is_ok());
+
+    assert!(validate_backup_target(std::path::Path::new("")).is_err());
+    assert!(
+        validate_backup_target(&dir.path().join("..").join("escape.zip")).is_err(),
+        ".. 组件必须拒绝"
+    );
+    assert!(
+        validate_backup_target(&dir.path().join("missing-sub").join("backup.zip")).is_err(),
+        "父目录不存在必须拒绝"
+    );
+    let as_dir = dir.path().join("is-dir");
+    std::fs::create_dir_all(&as_dir).unwrap();
+    assert!(
+        validate_backup_target(&as_dir).is_err(),
+        "目标是目录必须拒绝"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real = dir.path().join("real.zip");
+        std::fs::write(&real, b"keep").unwrap();
+        let link = dir.path().join("link.zip");
+        symlink(&real, &link).unwrap();
+        assert!(validate_backup_target(&link).is_err(), "符号链目标必须拒绝");
+    }
+}
+
+#[test]
+fn backup_write_failure_keeps_existing_target_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = own_db(dir.path());
+    let work = dir.path().join("work");
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let target = out.join("wmessage-backup.zip");
+    std::fs::write(&target, b"old-complete-backup").unwrap();
+
+    // 目标目录只读 → 临时文件创建失败 → 旧备份必须原样保留、不留 .tmp
+    let mut perms = std::fs::metadata(&out).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&out, perms).unwrap();
+    let r = backup_core_in(&conn, &work, &target, stub_secrets());
+    let mut perms = std::fs::metadata(&out).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&out, perms).unwrap();
+
+    assert!(r.is_err(), "只读目标目录下备份应失败");
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"old-complete-backup".to_vec(),
+        "失败不得截断或覆盖已有同名备份"
+    );
+    let tmp_residue: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(tmp_residue.is_empty(), "临时文件不得残留：{tmp_residue:?}");
+}
