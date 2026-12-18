@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 370 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 373 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -66,9 +66,11 @@ src-tauri/src/
 │   │                     upsert 最新名覆盖 + 占位兜底，见 docs/archive/TASK-GRAPH-DESIGN-2026-10-05.md §1）
 │   ├── reminders.rs      机器人提醒（reminders 表）：到点发系统通知，不建卡不执行；
 │   │                     定时串与作业同格式，触发点计算共用 bot_scheduler
-│   ├── schedule_jobs.rs  内容型定时作业（T1）：XXL-JOB 式调度日志——重试/自动暂停/
+│   ├── schedule_jobs.rs (534)  内容型定时作业（T1）：XXL-JOB 式调度日志——重试/自动暂停/
 │   │                     错过消费 + scheduled_job_runs 执行历史；定时单源本表
 │   │                     （open_db 迁移把旧 tasks.schedule 迁入并清空任务卡侧）
+│   ├── schedule_jobs/queries.rs (315)  定时作业读写查询（作业/执行记录/已结束聚合/删除与孤儿清扫）
+│   ├── schedule_jobs/validate.rs (80)  定时作业校验（内容长度/kind/appParams 规范化/目标程序校验）
 │   ├── schedule_jobs/tests.rs (474)  定时作业单测（留档回收 / 作业快照 / 老库补列 / 重试策略）
 │   ├── db/tx.rs         with_write_conn 的加事务层（with_tx）：闭包 Err 即整体回滚；
 │   │                     同步闭包 + 禁再取锁（std Mutex 非重入）+ 禁外部副作用
@@ -129,7 +131,7 @@ src-tauri/src/
 │   ├── api_handlers/sse.rs  SSE 事件流
 │   ├── ratelimit.rs     限流
 │   ├── util.rs          工具函数
-│   ├── validate.rs      入参校验
+│   ├── api_handlers/validate.rs      入参校验
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
@@ -275,14 +277,15 @@ src-tauri/src/
 │   ├── bot/mcp/tool_cache.rs    工具清单磁盘快照（mcp-tool-cache.json）：按服务器 id 存
 │   │                            「配置指纹 + 工具清单」——按需启停下「工具可见性」与
 │   │                            「活连接」解耦的载体（没有它，模型看不见未连接的服务器）
-│   ├── bot/mcp/mount.rs         挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
+│   ├── bot/mcp/mount.rs (478)   挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
 │   │                            上限）+ dispatch miss 反查 execute_mcp_tool（带超时/结果整形）；
 │   │                            函数名走进程级登记簿（名字 ↔ 服务器跨断连稳定，不随重连漂移）；
 │   │                            外部工具结果超限（MAX_RESULT_BYTES 30K）同发
 │   │                            tool.output.over_budget（server 字段区分来源）——超长输出必须
 │   │                            留痕；但外部工具**不进**幻觉守卫（claims_mutation 只从内置
 │   │                            注册表派生，外部落盘行为宿主不可知，无从给判据）
-│   ├── bot/mcp/mount/tests.rs (566)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
+│   ├── bot/mcp/mount/catalog.rs (375)  工具分类与挂载条目构建（NameRegistry 名字登记簿 / schema 整形 / 动态 tools JSON 段）
+│   ├── bot/mcp/mount/tests.rs (569)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
 │   ├── bot/mcp/secrets.rs       B4-6 机密存储：env/headers blob 走 keyring `mcp:<id>` 条目
 │   │                            （Linux 降级单文件 0600）+ 进程内缓存 + load_config 水合 +
 │   │                            迁移判据；配置永不明文（skip_serializing 收口）
@@ -1097,6 +1100,7 @@ flowchart TD
 - `bot/mcp/manager/send_probe.rs`
 - `bot/mcp/mod.rs`
 - `bot/mcp/mount.rs`
+- `bot/mcp/mount/catalog.rs`
 - `bot/mcp/mount/tests.rs`
 - `bot/mcp/secrets.rs`
 - `bot/mcp/stdio_transport.rs`
@@ -1204,7 +1208,9 @@ flowchart TD
 - `db/reminders.rs`
 - `db/reset_tests.rs`
 - `db/schedule_jobs.rs`
+- `db/schedule_jobs/queries.rs`
 - `db/schedule_jobs/tests.rs`
+- `db/schedule_jobs/validate.rs`
 - `db/skill_out.rs`
 - `db/subagents.rs`
 - `db/tasks.rs`

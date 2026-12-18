@@ -1,4 +1,7 @@
+use super::catalog::{build_mounted_tools, classify_mutating, registry, MAX_TOTAL_MOUNTED_TOOLS};
 use super::*;
+use rmcp::model::Tool;
+use serde_json::json;
 
 /// 配置严格读取探针三态：坏文件响亮 Err（不得伪装成「服务器已删除」）、
 /// 无文件/空文件当无配置（首次安装语义）、好文件解出服务器列表。
