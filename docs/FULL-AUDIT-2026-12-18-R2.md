@@ -430,7 +430,7 @@ npm audit
 
 ---
 
-## 八、修复状态回填（2026-12-18 修复轮）
+## 九、修复状态回填（2026-12-18 修复轮）
 
 > 按本报告建议完成修复；审计原文保留不动。修复后全量门禁：`bash scripts/test-all.sh`
 > 通过（nextest 2872 passed / 12 skipped；vitest 136 文件 / 1372 tests；tests-audit
