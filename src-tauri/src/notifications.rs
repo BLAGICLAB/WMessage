@@ -543,7 +543,7 @@ pub fn spawn_pending_sweep(app: &tauri::AppHandle) {
         loop {
             let h = handle.clone();
             let swept = tauri::async_runtime::spawn_blocking(move || {
-                crate::db::lock_db_write();
+                let _g = crate::db::lock_db_write();
                 let conn = crate::db::open_db(&h).map_err(|e| e.to_string())?;
                 sweep_stale_pending(&conn, STALE_PENDING_KEEP_HOURS)
             })

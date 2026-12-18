@@ -383,6 +383,10 @@ thread_local! {
 
 /// `DB_WRITE_LOCK` 的守卫：取锁时置位线程本地标记，Drop 时**无条件**清位
 /// （Drop 同时覆盖正常释放与 unwind，故不写手动清位——）。
+///
+/// `#[must_use]`：忽略返回值会让守卫当场释放、临界区实际无锁（`notifications.rs`
+/// 漏绑即此形态）——编译器在此兜底。
+#[must_use = "DbWriteGuard 即放即解锁；必须绑定到变量（let _g = …）覆盖整个临界区"]
 pub struct DbWriteGuard {
     _g: std::sync::MutexGuard<'static, ()>,
 }
