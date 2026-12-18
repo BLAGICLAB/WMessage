@@ -53,8 +53,8 @@ bash scripts/test-all.sh   # pre-push 自动跑：nextest 全量 + vitest + 一�
 分项：
 
 ```bash
-cd src-tauri && cargo test --lib          # Rust lib 单测（测试属性 2519 个：2402 #[test] + 117 #[tokio::test]）
-npm test                                  # 前端 vitest（128 文件 / 1303 个 it(/test( 调用行）
+cd src-tauri && cargo test --lib          # Rust lib 单测（测试属性 2672 个：2555 #[test] + 117 #[tokio::test]）
+npm test                                  # 前端 vitest（136 文件 / 1355 个 it(/test( 调用行）
 cargo test --test llm_integration         # 集成：mock LLM 全链路
 cargo test --test task_chat_exec          # 集成：任务卡执行聊天化
 cargo test --test skill_e2e               # 集成：Skill DSL 端到端
@@ -89,10 +89,10 @@ bash scripts/run-eval.sh --memory # 末尾追加记忆黄金集 recall@1/@5（�
 1. **测试全量**：`cargo nextest`（或 `cargo test`）跑一遍——平台相关用例按既有
    `#[cfg]` / skip 语义跳过是预期，**不许出现红的**（Windows 上没判 ≠ 没事，
    见 procs 的 Unsupported 口径）。
-2. **冒烟子集**：realmachine 方案的 Windows 专章逐卡跑——**最新一批是 W30–W32**
-   （`docs/realmachine-smoke-test-2026-11-28.md`；W04–W06 是 2026-10 最早那批，中间
-   各轮另有 W10–W12 / W13–W15 / W16–W18 / W19–W21 / W22–W24 / W25–W29）；上一版
-   修过 Windows 专属行为的，先跑复验手册点名的卡再跑其余。
+2. **冒烟子集**：realmachine 方案的 Windows 专章逐卡跑——**最新一批是 W37–W40**
+   （`docs/realmachine-smoke-test-2026-12-16.md`；前序批次 W30–W32 / W33–W36 及各轮
+   Windows 专章见对应日期方案）；上一版修过 Windows 专属行为的，先跑复验手册
+   点名的卡再跑其余。
 3. 不设 CI：单人项目无自托管 Windows runner，不为验证口径上云；口径本身只约束
    「出包前」，不出包不触发。
 
@@ -100,8 +100,9 @@ bash scripts/run-eval.sh --memory # 末尾追加记忆黄金集 recall@1/@5（�
 ## 一致性对拍（tests-audit/，已在 test-all.sh 门禁内）
 
 源码文本断言式检查（不跑业务代码，读源码断言结构/协议），`scripts/test-all.sh` 第 3 步会跑，
-pre-push 自动触发。门禁里点名的**九个**是 pytest 用例，末一个 `audit_no_eval.py` 是独立守卫
-脚本，两种形态分开跑：
+pre-push 自动触发。门禁里点名了**12 个** pytest 用例，另跑 4 个独立守卫脚本
+（`audit_no_eval.py` / `scripts/audit-card-greps.py` / `scripts/gen-acceptance-queue.py --check` /
+`scripts/tool-hotspots.py`），两种形态分开跑：
 
 ```bash
 python3 -m pytest tests-audit/audit_error_codes.py tests-audit/audit_module_map.py \
@@ -109,18 +110,23 @@ python3 -m pytest tests-audit/audit_error_codes.py tests-audit/audit_module_map.
                   tests-audit/audit_bot_namespace.py tests-audit/audit_file_size.py \
                   tests-audit/audit_constants_single_source.py \
                   tests-audit/audit_acceptance_matrix.py \
-                  tests-audit/audit_sop_baseline.py -q   # pytest 用例：必须逐个点名
+                  tests-audit/audit_sop_baseline.py \
+                  tests-audit/audit_config_write_migration.py \
+                  tests-audit/audit_blanket_downgrade.py \
+                  tests-audit/audit_csp_config.py -q   # pytest 用例：必须逐个点名
 python3 tests-audit/audit_no_eval.py                     # 独立守卫脚本：看退出码
+python3 scripts/audit-card-greps.py
+python3 scripts/gen-acceptance-queue.py --check
+python3 scripts/tool-hotspots.py
 ```
 
 - 文件名不匹配 pytest 默认的 `test_*.py` glob，所以 `pytest tests-audit/`（整目录）收不到
   任何用例，退出码 5 `no tests ran`——逐个点名文件才会真的跑。
 - 独立守卫脚本不能交给 pytest 跑：它一 tests 没收集到就是退出码 5，脚本体压根没执行，
   却会被同批其他用例的通过掩盖成绿。
-- **`tests-audit/audit_config_write_migration.py` 不在门禁里**：`scripts/test-all.sh` 没点名
-  它，要单独跑 `python3 -m pytest tests-audit/audit_config_write_migration.py -q`。它守的是
-  MCP 机密明文 → keyring 迁移的不变式——本节标题说的「已在门禁内」对它不成立。新增对拍
-  脚本时记得接进 `test-all.sh`，别只落文件。
+- 新增对拍脚本时记得接进 `scripts/test-all.sh`（并在这里登记），别只落文件——漏接的脚本
+  不在门禁里，等于形同虚设。`audit_config_write_migration.py`（MCP 机密明文 → keyring 迁移
+  不变式）与 `audit_blanket_downgrade.py`（降级守卫）现已点名在门禁内。
 
 对拍内容：
 
@@ -142,10 +148,12 @@ python3 tests-audit/audit_no_eval.py                     # 独立守卫脚本：
   ⑤ 卡里引用的审计事件名真实存在（复用 `audit_doc_claims.py` 的扫描器，事件名规则单源）。
   改 SPEC 功能条目时，矩阵与卡要同步改——否则这道闸当场报
 - `audit_no_eval.py`：前端禁动态求值静态守卫（CSP 配套）
+- `audit_csp_config.py`：生产 CSP 指令分隔/收紧项守卫（`object-src 'none'` / `base-uri` /
+  `frame-ancestors` 必须独立在场，禁 `unsafe-eval`，且 `tauri.csp-verify.json` 与生产 CSP 同步）
 - `audit_sop_baseline.py`：**审计 SOP 的真值表对拍**（`docs/agent-audit-sop-zcode.md` ↔ 代码）。
   查五件事：① `bot/constants.rs` 的每个 `pub const` 都必须在 SOP 的常量表里，
   且值表达式一致（漏 = 审计者不知道这个限额；多 = SOP 写了不存在的常量，
-  审计者会去找一个不存在的约束）；② SOP 里的结构计数（工具总数 69 / 调度早退点 8 /
+  审计者会去找一个不存在的约束）；② SOP 里的结构计数（工具总数 70 / 调度早退点 8 /
   子 agent profile 档数 / 内置 onion 档数）与代码一致；③ 早退点数与仓库自己的
   计数断言（`dispatch/pre_tool_hook_tests.rs`）一致——两边都从同一处读，不各说各话；
   ④ SOP 引用的审计事件名在源码里真存在；⑤ SOP §3.1 模块地图的**行数列**等于实际

@@ -18,7 +18,7 @@ npm test
 # 另外文件名不匹配 pytest 默认的 test_*.py glob，整目录 `pytest tests-audit/` 收不到
 # 任何用例（no tests ran），所以 pytest 用例必须逐个点名。
 # set -e 让任何一步失败直接中断整门禁。
-echo "[3/3] tests-audit 一致性对拍（pytest 用例 11 个 + 独立守卫脚本 4 个）"
+echo "[3/3] tests-audit 一致性对拍（pytest 用例 12 个 + 独立守卫脚本 4 个）"
 python3 -m pytest \
     tests-audit/audit_error_codes.py \
     tests-audit/audit_module_map.py \
@@ -31,6 +31,7 @@ python3 -m pytest \
     tests-audit/audit_sop_baseline.py \
     tests-audit/audit_config_write_migration.py \
     tests-audit/audit_blanket_downgrade.py \
+    tests-audit/audit_csp_config.py \
     -q
 python3 tests-audit/audit_no_eval.py
 # 卡面判据与现码对拍（待查 = 锚点漂移，非零退出）
