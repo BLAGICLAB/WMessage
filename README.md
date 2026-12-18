@@ -5,8 +5,8 @@ Tauri 2 + React 19 + TypeScript 的个人任务与 AI 代理工作台，新拟�
 ## 功能特性
 
 - **任务页**：任务池 + 周时间网格（计划块排期、子任务卡、归档卡原位封存）；任务卡含标题/备注/标签/子任务/绑定文件/截止/验收标准，支持折叠、拖拽排序、完成圆圈一键勾
-- **内置机器人聊天**（左导航 Agent 能力组）：用大模型管理任务与文档（新建/完成/删除/搜索/编辑/子任务/绑定文件）；43 个主可见工具含文档处理（Word 润色修订模式/Excel 公式/PPT/PDF，产物统一落 AI_Gen_Files）、本机 Python 编程（默认关闭）与 Python AST 静态探查 ast_inspect、联网搜索（Tavily/Brave 可配置，未配置走 Bing+百度网页抓取）、网页抓取（公网白名单）、语义长期记忆（记忆体 v2）、技能（skill）系统；常驻会话侧栏 + 头部上下文 + 右侧上下文栏（任务池/文件/子 Agent 三面板）；斜杠命令 /stop /compact /retry /clean；删除任务弹确认（60s 超时自动拒绝）；审计日志 bot.log
-- **受管子 agent**：主 agent `spawn_subagent` 派发长任务（research/coder/general 三档 + recon/executor/verifier 三段式），预算三硬顶（轮数/工具调用/墙钟）+ 并发闸，执行契约与状态全落 `subagents` 表（不建任务卡）；聊天内嵌子 agent 区域在途可见、行上可取消；verifier 拒绝触发精准修复重试闭环
+- **内置机器人聊天**（左导航 Agent 能力组）：用大模型管理任务与文档（新建/完成/删除/搜索/编辑/子任务/绑定文件）；67 个主可见工具含文档处理（Word 润色修订模式/Excel 公式/PPT/PDF，产物统一落 AI_Gen_Files）、本机 Python 编程（默认关闭）与 Python AST 静态探查 ast_inspect、联网搜索（Tavily/Brave 可配置，未配置走 Bing+百度网页抓取）、网页抓取（公网白名单）、语义长期记忆（记忆体 v2）、技能（skill）系统；常驻会话侧栏 + 头部上下文 + 右侧上下文栏（任务池/文件/子 Agent 三面板）；斜杠命令 /stop /compact /retry /clean；删除任务弹确认（60s 超时自动拒绝）；审计日志 bot.log
+- **受管子 agent**：主 agent `spawn_subagent` 派发长任务（research/coder/general 三档 + recon/executor/verifier 三段式），安全网常量（200 轮 / 400 次工具调用，主子共用）+ 并发闸，执行契约与状态全落 `subagents` 表（不建任务卡）；聊天内嵌子 agent 区域在途可见、行上可取消；verifier 拒绝触发精准修复重试闭环
 - **程序（apps）**：零 LLM 的确定性 Python 小程序——程序页画廊上架/试跑/运行历史/版本快照回滚/归档恢复；脚本契约（`##RESULT##` 哨兵 + argv 目录约定）见 `docs/APP-DEV-CONVENTIONS.md`；AI 走 bot 工具「聊天即 IDE」（apps_list/apps_create/apps_update_files 落草稿，用户试跑满意再上架）；聊天里可用 `apps_invoke` 运行一次性程序并回传内嵌结果卡，定时任务可设为程序型（到点直接运行程序，不调用大模型）；常驻会话程序仅在程序页工作台交互
 - **自动归档 + 桌面清理**：完成满 7 天自动归档（归档页搜索/标签筛选/三列网格）；归档后按 CSV 规则表自动迁移绑定文件（`{year}` 占位符、后台轮询、迁移日志 migration.log）
 - **回收站**：软删除 + 恢复/彻底删除；绑文件时彻底删除弹三选项（移废纸篓/仅删卡/取消，走 Rust `trash` crate 不物理删除）
@@ -18,7 +18,7 @@ Tauri 2 + React 19 + TypeScript 的个人任务与 AI 代理工作台，新拟�
 - **任务卡归属头像**：人完成 → 用户头像；机器人执行 → 机器人头像；设置页可上传/修改
 - **全局快捷键**：唤起/隐藏主窗口 macOS `Cmd+Ctrl+W` / Win `Ctrl+Alt+W`；快速新建 `Cmd+Ctrl+N` / `Ctrl+Alt+N`；切深浅色 `Cmd+Ctrl+T` / `Ctrl+Alt+T`（注册失败只记日志，绝不影响启动）
 - **主窗口关闭 = 隐藏**（托盘可唤起）；Cmd+Q 正常退出
-- **本地持久化**：SQLite（WAL）行级增量写入 + 单写者行级广播；便携模式数据库随 exe 走
+- **本地持久化**：SQLite（WAL）行级增量写入 + 单写者行级广播；数据目录为系统 app_data_dir（与程序目录分离）
 - **本地 HTTP API**（默认关闭）：tiny_http + SSE + token 鉴权，供外部集成（见下）
 
 ## 技术栈
@@ -70,7 +70,7 @@ src-tauri/
 
 ### 数据存储与同步（SQLite，单写者）
 
-- **数据源**：`wmessage.db`（便携模式在 exe 同目录；否则 app_data_dir；AI 产物目录 `AI_Gen_Files` 同目录，启动即预建）
+- **数据源**：`wmessage.db`（数据目录 app_data_dir；AI 产物目录 `AI_Gen_Files` 同目录，启动即预建）
 - `tasks`（tags/subtasks JSON 列 + schedule/bot_assigned/ord/updated_at）、`workspace_items`、`bot_messages`/`bot_sessions`、`subagents`、`apps`/`app_runs`/`app_versions`、`schedule_jobs` 等；**行级增量读写**（无全库覆盖写）
 - 主窗口 `mutate()`：diff 出 upserts/deletes → 行级落盘 → 广播 `tasks-changed`；后端改动走 diff 上报同通道
 - **迁移链**：空库自动导入旧版 data.json（更早的 localStorage 迁移已随其占位键删除）
@@ -90,7 +90,7 @@ npm run tauri build                   # macOS 打包
 ### 测试与门禁
 
 - **提交时自动跑** pre-commit（`scripts/install-hooks.sh` 装一次）→ `scripts/test-fast.sh`：按改动文件智能跳过——工单号防线（工单号/拍板记录只进 DEVLOG，不进源码）、`cargo fmt --check` / `cargo check` / cargo machete / `tsc` / knip / oxlint / `vitest --changed`（详见 `docs/testing.md`）
-- **手动快速验证**：`cargo test --lib`（Rust lib 1400+ 例）、`npm test`（前端 670+ 例）
+- **手动快速验证**：`cargo test --lib`（Rust lib 2672 个测试属性）、`npm test`（前端 136 文件 / 1366 例）
 - **全量验证**（push 前）：`bash scripts/test-all.sh`（cargo nextest 全量 + vitest）；bge 模型真实推理冒烟 `cargo test --lib memory::embed -- --ignored`
 - 维护手册：`docs/testing.md`；开发基线约定见 `SPEC.md`「开发基线」
 
@@ -115,7 +115,7 @@ npx tauri build --target x86_64-pc-windows-gnu --no-bundle
   移出主线程（弹框不再冻住首帧），但①仍需走 vite 构建——直启 cargo build 产物
   等于拿 v0.4.0 的前端去跑 v0.5.0 的后端命令面
 - **绿色包四件套**：wmessage.exe + WebView2Loader.dll（必带）+ MicrosoftEdgeWebview2Setup.exe（Win10 备用）+ README.txt
-- **.NET 侧车（Word 修订）**：`npm run publish:docx-dotnet` publish win-x64 self-contained 并归位到便携包 `dotnet/`
+- **.NET 侧车（Word 修订）**：`npm run publish:docx-dotnet` publish win-x64 self-contained 并归位到发布包 `dotnet/`
 - **zip 用 Python zipfile 打**：macOS `zip -j` 的 Unix 扩展字段会让 Win 资源管理器解压报「位置不可用」
 - NSIS 安装包在 macOS 打不了（makensis 跨平台崩），发绿色版 zip
 
@@ -124,8 +124,8 @@ npx tauri build --target x86_64-pc-windows-gnu --no-bundle
 > 每项发布前在 Win10 测试机（已装 WebView2 Evergreen runtime）+ 任意 Win11 机器各过一遍。
 
 - [ ] 首次启动：任务页空池（无演示数据、无报错弹窗）；新建一张任务卡后正常上池
-- [ ] WebView2 依赖：Win10 未装 runtime 时便携包附带的安装器可补救；Win11 免装直接可跑
-- [ ] 便携模式：exe + WebView2Loader.dll 同目录启动；任务数据随目录走；exe 目录只读时兜底 app_data_dir；zip 内直接双击运行数据退化 app_data_dir（bot.log 有 WARN）
+- [ ] WebView2 依赖：Win10 未装 runtime 时发布包附带的安装器可补救；Win11 免装直接可跑
+- [ ] 数据目录：安装版数据恒在 app_data_dir（与安装目录分离；升级/卸载不牵连数据）
 - [ ] 全局快捷键：Ctrl+Alt+W 唤起/隐藏、Ctrl+Alt+N 快速新建、Ctrl+Alt+T 切主题（被占用时 App 照常启动）
 - [ ] 托盘：左键恢复主窗口、右键「打开主窗口/退出」；退出后进程完全结束
 - [ ] 剪贴板：任务卡 📋 复制文件+标题 → 粘贴到资源管理器得文件、粘贴到聊天输入框得标题文本
