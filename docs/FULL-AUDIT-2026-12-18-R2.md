@@ -446,9 +446,12 @@ npm audit
 | P3-1 | 已修 | 新增 `MANIFEST_MAX_BYTES`（4 MiB，`mf.size()` 预检 + `take` 有界读）与 `EXTRACT_DB_MAX_BYTES`（1 GiB）；`extract_db` 校验清单声明字节数、条目大小、解出总量（超限中止并清理残件）与 sha；`write_backup_zip` 临时文件加 uuid 后缀。新增超大清单 / 超上限或声明不符 / 失败无 `.tmp` 残留测试 |
 | P3-2 | 已修 | `useChatSend.ts` 的 `/stop`、`/clean`、`/retry` 捕获发起时会话 id 并在回包后与 `sessionIdRef.current` 比对；`useChatSessionActions.ts` 的 `newSession` 记录 `sidBefore` 并在 await 后守卫；`ChatPanel.session.test.tsx` 新增 4 条会话切换竞态用例 |
 | P3-3 | 已修 | `ChatPanel.tsx` 撤回失败改 `formatCommandError(e)` 生成提示，并 `handleCommandError(e, "bot_turn_rollback", { silent: true })` 避免二次弹窗；`ChatPanel.send.test.tsx` 新增撤回失败真实文案用例 |
-| P3-4 | 已修 | 同步 `SPEC.md:322`、README 表名/门禁/例数、`docs/testing.md` 无条件防线与步骤表、`docs/rust-bot-architecture.md` 计数/行号/便携口径与 §6.4 两条重复、SOP 启动清单/常量数/工具数；`tests-audit/audit_module_map.py` 新增 §6.4 重复检测（先红后绿），12 项对拍 70 passed。范围外仍留台账 A-9 / D-15 |
+| P3-4 | 已修 | 同步 `SPEC.md:322`、README 表名/门禁/例数、`docs/testing.md` 无条件防线与步骤表、`docs/rust-bot-architecture.md` 计数/行号/便携口径与 §6.4 两条重复、SOP 启动清单/常量数/工具数；`tests-audit/audit_module_map.py` 新增 §6.4 重复检测（先红后绿），12 项对拍 70 passed。范围外 D-15 仍留台账；A-9 于 2026-12-19 拍板保留现状（见下） |
 | P3-5 | 已修 | 升级 dev 工具链（vite 7.3.8 / vitest 4.1.12 / @vitest/ui 4.1.12 / jsdom 30.1.3 / knip 6.56.2 及 undici、zod、smol-toml、source-map-js、postcss-selector-parser 等传递依赖），锁文件已归一化 registry；`npm audit` 与 `--omit=dev` 均 0 漏洞，类型/单测/构建通过 |
 
 修复提交：`7b18cb86`（ChatPanel 四项）、`008df93c`（备份恢复两项）、`ed6a41fd`
 （文档与 §6.4 门禁）、`57cc30e8`（dev 依赖升级）；台账同步见
 `docs/OUTSTANDING-LEDGER-2026-11-21.md` 本期回填。
+
+后续拍板：2026-12-19 用户决定 A-9 仓库大资产保留现状（不转 Git LFS、不移出仓），
+已关闭并移出台账待拍板区，见 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §四。
