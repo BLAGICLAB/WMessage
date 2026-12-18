@@ -67,6 +67,33 @@ fn make_targz(path: &Path, entries: &[(&str, &[u8])]) {
     builder.into_inner().unwrap().finish().unwrap();
 }
 
+/// 造一个 tar.gz，条目名与类型可任意指定（绕开 Builder 对路径的规范化，
+/// 用于链接条目与恶意路径用例）。
+fn make_targz_raw(path: &Path, entries: &[(&str, tar::EntryType, &[u8], Option<&str>)]) {
+    let f = File::create(path).unwrap();
+    let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+    let mut builder = tar::Builder::new(enc);
+    for (name, kind, content, link) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(*kind);
+        if let Some(target) = link {
+            header.set_link_name(*target).unwrap();
+        }
+        let bytes = name.as_bytes();
+        assert!(bytes.len() < 100, "raw 名称需短于 100 字节");
+        {
+            let old = header.as_old_mut();
+            old.name = [0u8; 100];
+            old.name[..bytes.len()].copy_from_slice(bytes);
+        }
+        header.set_cksum();
+        builder.append(&header, *content).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+}
+
 // ── 路径安全 ──────────────────────────────────────────────────────────
 
 #[test]
@@ -160,11 +187,51 @@ fn unpack_zip_slip_never_writes_outside_dest() {
     assert_eq!(outcome.written.len(), 1, "只应写出 ok.txt");
     assert!(!d.path().join("escaped.txt").exists(), "逃逸文件必须不存在");
     assert_eq!(outcome.skipped.len(), 1);
-    assert!(
-        outcome.skipped[0].1.contains("路径不安全"),
-        "{:?}",
-        outcome.skipped[0]
+    assert_eq!(
+        outcome.skipped[0].1,
+        "条目路径不安全（含 .. / 绝对路径 / 盘符 / 控制字符），已跳过"
     );
+}
+
+#[test]
+fn unpack_rejects_unsafe_entry_names_with_exact_reason_for_zip_and_tar() {
+    let d = tmpdir();
+    let unsafe_reason = "条目路径不安全（含 .. / 绝对路径 / 盘符 / 控制字符），已跳过";
+    let zip = d.path().join("unsafe.zip");
+    make_zip(
+        &zip,
+        &[
+            ("../escape.txt", Some(b"x")),
+            ("/etc/passwd", Some(b"x")),
+            ("C:\\Windows\\evil.txt", Some(b"x")),
+            ("bad\nname.txt", Some(b"x")),
+            ("ok.txt", Some(b"fine")),
+        ],
+    );
+    let tgz = d.path().join("unsafe.tar.gz");
+    make_targz_raw(
+        &tgz,
+        &[
+            ("../escape.txt", tar::EntryType::Regular, b"x", None),
+            ("/etc/passwd", tar::EntryType::Regular, b"x", None),
+            ("C:\\Windows\\evil.txt", tar::EntryType::Regular, b"x", None),
+            ("bad\nname.txt", tar::EntryType::Regular, b"x", None),
+            ("ok.txt", tar::EntryType::Regular, b"fine", None),
+        ],
+    );
+    for (name, src) in [("zip", &zip), ("tar.gz", &tgz)] {
+        let dest = d.path().join(format!("out-{name}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let outcome = unpack(src, &dest, &Limits::unpack(), None, None).unwrap();
+        assert_eq!(outcome.written.len(), 1, "{name}: {:?}", outcome.skipped);
+        assert!(dest.join("ok.txt").exists(), "{name}");
+        assert_eq!(outcome.skipped.len(), 4, "{name}: {:?}", outcome.skipped);
+        for (_, why) in &outcome.skipped {
+            assert_eq!(why, unsafe_reason, "{name}");
+        }
+        assert!(!d.path().join("escape.txt").exists());
+        assert!(!dest.join("escape.txt").exists());
+    }
 }
 
 #[test]
@@ -177,11 +244,34 @@ fn unpack_skips_symlink_entries() {
     let outcome = unpack(&zip, &dest, &Limits::unpack(), None, None).unwrap();
     assert!(outcome.written.is_empty(), "软链不得落盘");
     assert_eq!(outcome.skipped.len(), 1);
-    assert!(
-        outcome.skipped[0].1.contains("符号链接"),
-        "{:?}",
-        outcome.skipped[0]
+    assert_eq!(
+        outcome.skipped[0].1,
+        "符号链接条目未解压（防止链接把文件引到目标目录外）"
     );
+}
+
+#[test]
+fn unpack_tar_skips_symlink_and_hardlink_entries() {
+    let d = tmpdir();
+    let tgz = d.path().join("links.tar.gz");
+    make_targz_raw(
+        &tgz,
+        &[
+            ("sym", tar::EntryType::Symlink, b"", Some("/etc/passwd")),
+            ("hard", tar::EntryType::Link, b"", Some("real.txt")),
+            ("ok.txt", tar::EntryType::Regular, b"fine", None),
+        ],
+    );
+    let dest = d.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let outcome = unpack(&tgz, &dest, &Limits::unpack(), None, None).unwrap();
+    assert_eq!(outcome.written.len(), 1, "{:?}", outcome.skipped);
+    assert_eq!(outcome.skipped.len(), 2);
+    for (_, why) in &outcome.skipped {
+        assert_eq!(why, "链接条目未解压（防止链接把文件引到目标目录外）");
+    }
+    assert!(!dest.join("sym").exists());
+    assert!(!dest.join("hard").exists());
 }
 
 #[test]
@@ -196,6 +286,10 @@ fn unpack_skips_existing_targets_without_overwriting() {
     assert!(outcome.written.is_empty());
     assert_eq!(outcome.skipped.len(), 1);
     assert_eq!(
+        outcome.skipped[0].1,
+        "目标已存在，未覆盖（要覆盖请先删除同名文件）"
+    );
+    assert_eq!(
         std::fs::read(dest.join("keep.txt")).unwrap(),
         b"original".to_vec(),
         "已有文件不得被覆盖"
@@ -203,17 +297,118 @@ fn unpack_skips_existing_targets_without_overwriting() {
 }
 
 #[test]
-fn unpack_enforces_total_size_cap() {
+fn unpack_tar_skips_existing_targets_without_overwriting() {
     let d = tmpdir();
-    let zip = d.path().join("bomb.zip");
-    // 声明大小撒谎：头里写小、实际内容大——读的时候卡上限才拦得住
-    make_zip(&zip, &[("big.bin", Some(&vec![7u8; 1024 * 1024]))]);
+    let tgz = d.path().join("a.tar.gz");
+    make_targz(&tgz, &[("keep.txt", b"from-tar")]);
     let dest = d.path().join("out");
     std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("keep.txt"), b"original").unwrap();
+    let outcome = unpack(&tgz, &dest, &Limits::unpack(), None, None).unwrap();
+    assert!(outcome.written.is_empty());
+    assert_eq!(outcome.skipped.len(), 1);
+    assert_eq!(
+        outcome.skipped[0].1,
+        "目标已存在，未覆盖（要覆盖请先删除同名文件）"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("keep.txt")).unwrap(),
+        b"original".to_vec()
+    );
+}
+
+#[test]
+fn unpack_enforces_total_size_cap() {
+    let d = tmpdir();
+    let big = vec![7u8; 2 * 1024 * 1024];
+    let zip = d.path().join("bomb.zip");
+    make_zip(&zip, &[("big.bin", Some(&big))]);
+    let tgz = d.path().join("bomb.tar.gz");
+    make_targz(&tgz, &[("big.bin", &big)]);
+    for (name, src) in [("zip", &zip), ("tar.gz", &tgz)] {
+        let dest = d.path().join(format!("out-{name}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut limits = Limits::unpack();
+        limits.max_total_bytes = 1024 * 1024; // 1MB 顶
+        let err = unpack(src, &dest, &limits, None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "解压总量超过 1MB 上限，已中止（疑似压缩炸弹）",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn unpack_skips_entries_over_declared_size_limit() {
+    let d = tmpdir();
+    let big = vec![0u8; 1024 * 1024 + 1];
+    let zip = d.path().join("big.zip");
+    make_zip(&zip, &[("big.bin", Some(&big))]);
+    let tgz = d.path().join("big.tar.gz");
+    make_targz(&tgz, &[("big.bin", &big)]);
+    for (name, src) in [("zip", &zip), ("tar.gz", &tgz)] {
+        let dest = d.path().join(format!("out-{name}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut limits = Limits::unpack();
+        limits.max_entry_bytes = 1024 * 1024; // 1MB 顶
+        let outcome = unpack(src, &dest, &limits, None, None).unwrap();
+        assert!(outcome.written.is_empty(), "{name}");
+        assert_eq!(outcome.skipped.len(), 1, "{name}");
+        assert_eq!(
+            outcome.skipped[0].1, "声明大小 1048577 超过单文件 1MB 上限，已跳过",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn write_entry_rejects_actual_bytes_over_limit() {
+    let d = tmpdir();
+    let final_path = d.path().join("out.bin");
     let mut limits = Limits::unpack();
-    limits.max_total_bytes = 1024; // 1KB 顶
-    let err = unpack(&zip, &dest, &limits, None, None).unwrap_err();
-    assert!(err.to_string().contains("上限"), "超总量必须报错：{err}");
+    limits.max_entry_bytes = 1024 * 1024; // 1MB 顶
+                                          // 声明大小可撒谎：读取端按实际字节数卡上限
+    let mut reader = std::io::Cursor::new(vec![0u8; 1024 * 1024 + 1]);
+    let err = write_entry(&mut reader, &final_path, &limits).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        err.to_string(),
+        "解压后大小超过 1MB 上限（声明的大小不可信），已跳过"
+    );
+    assert!(!final_path.exists(), "超限条目不得落盘");
+    let leftovers = std::fs::read_dir(d.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".wm-archive-"))
+        .count();
+    assert_eq!(leftovers, 0, "超限时应清理临时文件");
+}
+
+#[test]
+fn unpack_rejects_excessive_expansion_ratio() {
+    let d = tmpdir();
+    // 展开量需超过 RATIO_FLOOR_BYTES(64MB)，压缩后极小 → 放大比远超 200:1
+    let big = vec![0u8; (RATIO_FLOOR_BYTES + 1024 * 1024) as usize];
+    let zip = d.path().join("ratio.zip");
+    make_zip(&zip, &[("big.bin", Some(&big))]);
+    let tgz = d.path().join("ratio.tar.gz");
+    make_targz(&tgz, &[("big.bin", &big)]);
+    for (name, src) in [("zip", &zip), ("tar.gz", &tgz)] {
+        let dest = d.path().join(format!("out-{name}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut limits = Limits::unpack();
+        limits.max_entry_bytes = big.len() as u64 + 1; // 让单文件闸放行，专测放大比
+        let err = unpack(src, &dest, &limits, None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "解压放大比超过 {}:1，已中止（疑似压缩炸弹）",
+                MAX_EXPANSION_RATIO
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -235,6 +430,29 @@ fn unpack_enforces_entry_count_cap() {
     let outcome = unpack(&zip, &dest, &limits, None, None).unwrap();
     assert_eq!(outcome.written.len(), 3, "条目数必须被卡住");
     assert!(outcome.skipped.iter().any(|(n, _)| n == "…"));
+}
+
+#[test]
+fn unpack_tar_enforces_entry_count_cap() {
+    let d = tmpdir();
+    let tgz = d.path().join("many.tar.gz");
+    let contents: Vec<Vec<u8>> = (0..10).map(|_| vec![1u8, 2]).collect();
+    let names: Vec<String> = (0..10).map(|i| format!("f{i}.txt")).collect();
+    let entries: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(contents.iter())
+        .map(|(n, c)| (n.as_str(), c.as_slice()))
+        .collect();
+    make_targz(&tgz, &entries);
+    let dest = d.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut limits = Limits::unpack();
+    limits.max_entries = 3;
+    let outcome = unpack(&tgz, &dest, &limits, None, None).unwrap();
+    assert_eq!(outcome.written.len(), 3, "条目数必须被卡住");
+    assert_eq!(outcome.skipped.len(), 1);
+    assert_eq!(outcome.skipped[0].0, "…");
+    assert_eq!(outcome.skipped[0].1, "条目数超过 3 上限，其余条目未处理");
 }
 
 #[test]
