@@ -381,11 +381,23 @@ async fn failure_persists_error_reply_in_session() {
 
 /// 定时路径源码锁（设计 3.2）：bot_scheduler 调 run_task_in_chat、绕开 exec_steps、
 /// 完成/失败系统通知走 Effects 队列投递（enqueue_notify，失败重试不静默）；
-/// execute_task_core 已删除。
+/// execute_task_core 已删除。生产实现拆在 bot_scheduler/ 子模块，合起来扫。
 #[test]
 fn scheduler_uses_run_task_in_chat_not_exec_steps() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bot_scheduler.rs"))
-        .expect("bot_scheduler.rs 可读");
+    let mut src = String::new();
+    for rel in [
+        "src/bot_scheduler.rs",
+        "src/bot_scheduler/app_job.rs",
+        "src/bot_scheduler/commands.rs",
+        "src/bot_scheduler/job_run.rs",
+        "src/bot_scheduler/schedule_time.rs",
+    ] {
+        let body =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
+                .unwrap_or_else(|e| panic!("{rel} 应可读：{e}"));
+        src.push_str(&body);
+        src.push('\n');
+    }
     assert!(
         src.contains("run_task_in_chat"),
         "定时路径应走 run_task_in_chat"

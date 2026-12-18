@@ -32,6 +32,9 @@ const WHITELIST: &[&str] = &[
     "bot_orchestrator.rs",
     "bot_reminders.rs",
     "bot_scheduler.rs",
+    // bot_scheduler 拆成子模块后，存量调用点跟着搬了过来
+    "bot_scheduler/commands.rs",
+    "bot_scheduler/job_run.rs",
     "bot_skills/files.rs",
     "bot_skills/manage.rs",
     // create_skill 链路从 bot_skills/manage.rs 拆出后，存量调用点跟着搬了过来
