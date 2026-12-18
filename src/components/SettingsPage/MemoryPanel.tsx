@@ -5,89 +5,31 @@
 // 命令：mem_list / mem_update / mem_delete / mem_stats（后端薄层，复用 store/rank）。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useFlashMsg } from "../../lib/useFlashMsg";
 import { useRaceSeq } from "../../lib/useRaceSeq";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import {
-  Brain,
-  Download,
-  Info,
-  Pencil,
-  RefreshCw,
-  Star,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { Brain, Info } from "lucide-react";
 import { formatCommandError } from "../../lib/errorHandler";
 import { dayKey } from "../HomePage/homeData";
 import { useConfirm } from "../../lib/useConfirm";
-import { IconButton } from "../../ui/IconButton";
-import { formatShortDateTime } from "../../format";
 import { EmptyState } from "../EmptyState";
+import {
+  KIND_FILTERS,
+  KIND_LABELS,
+  type MemItemView,
+  type MemPendingView,
+  type MemStats,
+} from "./memoryPanelShared";
+import { MemoryIoHeader } from "./MemoryIoHeader";
+import { MemoryItemRow } from "./MemoryItemRow";
+import { MemoryPendingSection } from "./MemoryPendingSection";
+import { MemoryTuningCard } from "./MemoryTuningCard";
 
-export type MemItemView = {
-  id: string;
-  kind: string;
-  content: string;
-  tags: string[];
-  importance: number;
-  source: string;
-  createdAt: number;
-  updatedAt: number;
-  accessCount: number;
-  lastAccessedAt: number | null;
-  hasEmbedding: boolean;
-};
-
-export type MemStats = {
-  total: number;
-  byKind: [string, number][];
-  bySource: [string, number][];
-  withEmbedding: number;
-  capacity: number;
-  embedOk: boolean;
-  embedError: string | null;
-};
-
-/**  待确认条目（confirm 档自动抽取的产物） */
-export type MemPendingView = {
-  id: number;
-  content: string;
-  kind: string;
-  importance: number;
-  sessionId: string;
-  createdAt: number;
-};
-
-/** kind → 中文徽标（与注入块的 kind 英文原样契约对齐） */
-const KIND_LABELS: Record<string, string> = {
-  profile: "画像",
-  preference: "偏好",
-  fact: "事实",
-  event: "事件",
-  summary: "摘要",
-  reflection: "反思",
-  lesson: "教训",
-};
-const KIND_FILTERS = [
-  "all",
-  "profile",
-  "preference",
-  "fact",
-  "lesson",
-  "summary",
-  "reflection",
-  "event",
-] as const;
-
-/** source → 中文（后端读取侧已把历史脏值 'user' 归一为 user_stated） */
-const SOURCE_LABELS: Record<string, string> = {
-  user_stated: "用户",
-  model_inferred: "推断",
-  system: "系统",
-};
-
+export type {
+  MemItemView,
+  MemPendingView,
+  MemStats,
+} from "./memoryPanelShared";
 export function MemoryPanel() {
   const confirm = useConfirm();
   const [items, setItems] = useState<MemItemView[] | null>(null);
@@ -328,137 +270,20 @@ export function MemoryPanel() {
       <MemoryTuningCard />
       <div className="nm-card p-5">
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-[var(--t2)]">记忆库</p>
-              {/* 统计行：总数/容量 + 向量覆盖（覆盖低 = 部分条目靠关键词模式检索） */}
-              <p className="mt-1 text-xs text-[var(--t5)]">
-                {stats
-                  ? `${stats.total}/${stats.capacity} 条 · 向量覆盖 ${stats.withEmbedding}/${stats.total}`
-                  : "加载中…"}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {/* 导出/导入：向量随 JSON 带出，导入走语义去重只增不删；
-                低风险的导出在左，导入紧随，刷新贴列表侧 */}
-              <IconButton
-                aria-label="导出记忆"
-                title="导出全部记忆到 JSON 文件（含语义向量）"
-                className="text-[var(--t5)] hover:text-[var(--t2)]"
-                onClick={exportMemories}
-                disabled={busy}
-              >
-                <Download size={13} aria-hidden />
-              </IconButton>
-              <IconButton
-                aria-label="导入记忆"
-                title="从 JSON 文件导入记忆（与现有记忆语义重复的会自动合并）"
-                className="text-[var(--t5)] hover:text-[var(--t2)]"
-                onClick={importMemories}
-                disabled={busy}
-              >
-                <Upload size={13} aria-hidden />
-              </IconButton>
-              <IconButton
-                aria-label="刷新记忆列表"
-                title="刷新记忆列表"
-                className="text-[var(--t5)] hover:text-[var(--t2)]"
-                onClick={() => reload(debouncedQuery, kindFilter)}
-                disabled={busy}
-              >
-                <RefreshCw size={13} aria-hidden />
-              </IconButton>
-            </div>
-          </div>
-          {ioMsg && <p className="text-xs text-[var(--t4)]">{ioMsg}</p>}
-          {/*  待确认队列（confirm 档抽取的条目在此过目） */}
-          {pending.length > 0 && (
-            <div className="rounded-xl nm-inset px-3 py-2">
-              <div className="flex items-center gap-2">
-                <p className="min-w-0 flex-1 text-xs font-medium text-[var(--t3)]">
-                  待确认记忆（{pending.length}）——来自自动抽取，收下后进入记忆库
-                </p>
-                <button
-                  type="button"
-                  className="nm-btn shrink-0 px-2 py-1 text-xs text-[var(--t2)]"
-                  onClick={() =>
-                    actOnPending(
-                      pending.map((p) => p.id),
-                      "approve",
-                    )
-                  }
-                  disabled={pendingBusy}
-                >
-                  全部收下
-                </button>
-                <button
-                  type="button"
-                  className="nm-btn shrink-0 px-2 py-1 text-xs text-[var(--t5)]"
-                  onClick={async () => {
-                    if (
-                      await confirm(
-                        `忽略全部 ${pending.length} 条待确认记忆？忽略后不会入库，无法恢复。`,
-                      )
-                    ) {
-                      actOnPending(
-                        pending.map((p) => p.id),
-                        "reject",
-                      );
-                    }
-                  }}
-                  disabled={pendingBusy}
-                >
-                  全部忽略
-                </button>
-              </div>
-              <div className="mt-1.5 max-h-60 space-y-1 overflow-y-auto">
-                {pending.map((p) => (
-                  <div key={p.id} className="flex items-center gap-2">
-                    <span className="nm-tag shrink-0 text-xs">
-                      {KIND_LABELS[p.kind] ?? p.kind}
-                    </span>
-                    <span
-                      className="min-w-0 flex-1 truncate text-xs text-[var(--t2)]"
-                      title={p.content}
-                    >
-                      {p.content}
-                    </span>
-                    <span
-                      className="shrink-0 font-mono text-xs text-[var(--t5)]"
-                      title={`重要度 ${p.importance}/5`}
-                    >
-                      <Star
-                        size={10}
-                        aria-hidden
-                        className="inline-block align-[-1px]"
-                      />
-                      {p.importance}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`收下：${p.content}`}
-                      title="收下入库"
-                      className="nm-btn shrink-0 px-2 py-0.5 text-xs text-[var(--t2)]"
-                      onClick={() => actOnPending([p.id], "approve")}
-                      disabled={pendingBusy}
-                    >
-                      收下
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`忽略：${p.content}`}
-                      title="忽略并丢弃"
-                      className="nm-btn shrink-0 px-2 py-0.5 text-xs text-[var(--t5)]"
-                      onClick={() => actOnPending([p.id], "reject")}
-                      disabled={pendingBusy}
-                    >
-                      忽略
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <MemoryIoHeader
+            stats={stats}
+            busy={busy}
+            ioMsg={ioMsg}
+            onExport={exportMemories}
+            onImport={importMemories}
+            onRefresh={() => reload(debouncedQuery, kindFilter)}
+          />
+          <MemoryPendingSection
+            pending={pending}
+            pendingBusy={pendingBusy}
+            actOnPending={actOnPending}
+            confirm={confirm}
+          />
           {/* 嵌入引擎降级横幅：界面照常可用（关键词检索），但语义相似度缺位 */}
           {stats && !stats.embedOk && (
             <p
@@ -514,281 +339,27 @@ export function MemoryPanel() {
             />
           )}
           <div className="space-y-1">
-            {(items ?? []).map((m) =>
-              editingId === m.id ? (
-                <div key={m.id} className="rounded-xl nm-inset px-3 py-2">
-                  <textarea
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
-                    rows={3}
-                    aria-label="编辑记忆内容"
-                    className="nm-inset w-full rounded-lg px-2.5 py-1.5 text-xs text-[var(--t3)] outline-none"
-                  />
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <label className="flex shrink-0 items-center gap-1 text-xs text-[var(--t3)]">
-                      重要度
-                      <select
-                        value={editImportance}
-                        onChange={(e) =>
-                          setEditImportance(Number(e.target.value))
-                        }
-                        aria-label="记忆重要度"
-                        className="nm-inset rounded-lg px-1.5 py-1 text-xs text-[var(--t3)] outline-none"
-                      >
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex shrink-0 items-center gap-1 text-xs text-[var(--t3)]">
-                      类型
-                      <select
-                        value={editKind}
-                        onChange={(e) => setEditKind(e.target.value)}
-                        aria-label="记忆类型"
-                        className="nm-inset rounded-lg px-1.5 py-1 text-xs text-[var(--t3)] outline-none"
-                      >
-                        {Object.entries(KIND_LABELS).map(([k, label]) => (
-                          <option key={k} value={k}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <span className="flex-1" />
-                    <button
-                      type="button"
-                      className="nm-btn shrink-0 px-2.5 py-1 text-xs text-[var(--t2)]"
-                      onClick={saveEdit}
-                      disabled={busy}
-                    >
-                      保存
-                    </button>
-                    <button
-                      type="button"
-                      className="nm-btn shrink-0 px-2.5 py-1 text-xs text-[var(--t5)]"
-                      onClick={() => setEditingId(null)}
-                      disabled={busy}
-                    >
-                      取消
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  key={m.id}
-                  className="flex items-center gap-2 rounded-xl px-3 py-2 nm-outset"
-                >
-                  <span
-                    className={`nm-tag shrink-0 text-xs${m.hasEmbedding ? "" : " opacity-50"}`}
-                    title={
-                      m.hasEmbedding
-                        ? "语义向量可用"
-                        : "无向量（关键词模式检索）"
-                    }
-                  >
-                    {KIND_LABELS[m.kind] ?? m.kind}
-                  </span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-xs text-[var(--t2)]"
-                    title={m.content}
-                  >
-                    {m.content}
-                  </span>
-                  <span
-                    className="shrink-0 font-mono text-xs text-[var(--t5)]"
-                    title={`重要度 ${m.importance}/5`}
-                  >
-                    <Star
-                      size={10}
-                      aria-hidden
-                      className="inline-block align-[-1px]"
-                    />
-                    {m.importance}
-                  </span>
-                  <span className="nm-tag shrink-0 text-xs">
-                    {SOURCE_LABELS[m.source] ?? m.source}
-                  </span>
-                  {/* 被想起次数：行内直显（= 聊天注入命中的累计次数；面板搜索不计入） */}
-                  {m.accessCount > 0 && (
-                    <span
-                      className="shrink-0 text-xs text-[var(--t6)]"
-                      title="被聊天注入命中的次数"
-                    >
-                      想起 {m.accessCount}
-                    </span>
-                  )}
-                  <span
-                    className="shrink-0 text-xs text-[var(--t6)]"
-                    title={`更新于 ${formatShortDateTime(m.updatedAt)}`}
-                  >
-                    {formatShortDateTime(m.updatedAt)}
-                  </span>
-                  <IconButton
-                    aria-label="编辑记忆"
-                    title="编辑记忆"
-                    className="shrink-0 text-[var(--t5)] hover:text-[var(--t2)]"
-                    onClick={() => startEdit(m)}
-                    disabled={busy}
-                  >
-                    <Pencil size={13} aria-hidden />
-                  </IconButton>
-                  <IconButton
-                    aria-label="删除记忆"
-                    title="删除记忆"
-                    className="shrink-0 text-[var(--t5)] hover:text-[var(--danger)]"
-                    onClick={() => removeItem(m)}
-                    disabled={busy}
-                  >
-                    <Trash2 size={13} aria-hidden />
-                  </IconButton>
-                </div>
-              ),
-            )}
+            {(items ?? []).map((m) => (
+              <MemoryItemRow
+                key={m.id}
+                m={m}
+                editingId={editingId}
+                setEditingId={setEditingId}
+                editContent={editContent}
+                setEditContent={setEditContent}
+                editImportance={editImportance}
+                setEditImportance={setEditImportance}
+                editKind={editKind}
+                setEditKind={setEditKind}
+                busy={busy}
+                startEdit={startEdit}
+                saveEdit={saveEdit}
+                removeItem={removeItem}
+              />
+            ))}
           </div>
         </div>
       </div>
     </>
-  );
-}
-
-// 检索参数卡（memoryTuning， 参数化的设置面）
-
-interface MemoryTuningField {
-  key: string;
-  label: string;
-  def: number;
-  step: number;
-  int: boolean;
-}
-
-/** 8 个可调参数（默认值与后端 MemoryTuning::default / clamped 区间对齐； *  留空 = 该字段回落默认——serde 容器 default 兜底，服务端 clamped 二次钳制） */
-const MEMORY_TUNING_FIELDS: MemoryTuningField[] = [
-  {
-    key: "injectionBudgetChars",
-    label: "注入字符预算",
-    def: 4000,
-    step: 100,
-    int: true,
-  },
-  { key: "topN", label: "相关记忆条数", def: 5, step: 1, int: true },
-  { key: "recentN", label: "近期摘要条数", def: 3, step: 1, int: true },
-  { key: "lessonN", label: "经验教训条数", def: 3, step: 1, int: true },
-  { key: "capacity", label: "库容量上限", def: 500, step: 10, int: true },
-  { key: "decayDays", label: "新近衰减天数", def: 30, step: 1, int: false },
-  {
-    key: "dedupMergeCosine",
-    label: "去重合并阈值",
-    def: 0.92,
-    step: 0.01,
-    int: false,
-  },
-  {
-    key: "dedupHintCosine",
-    label: "冲突提示阈值",
-    def: 0.75,
-    step: 0.01,
-    int: false,
-  },
-];
-
-/** 表单字符串 → 后端 payload：只带非空合法字段；全空 = null（回落默认）。 */
-function parseMemoryTuningInput(
-  raw: Record<string, string>,
-): Record<string, number> | null {
-  const out: Record<string, number> = {};
-  for (const f of MEMORY_TUNING_FIELDS) {
-    const v = raw[f.key]?.trim();
-    if (!v) continue;
-    const n = f.int ? parseInt(v, 10) : parseFloat(v);
-    if (Number.isFinite(n)) out[f.key] = n;
-  }
-  return Object.keys(out).length > 0 ? out : null;
-}
-
-/** 检索参数卡：读 memory_tuning_get / 存 memory_tuning_set（None = 回默认）。 */
-function MemoryTuningCard() {
-  const [tuning, setTuning] = useState<Record<string, string>>({});
-  /** GET 成功前禁存：空表 Save 会把 memoryTuning 块抹成默认还误报「已保存」 */
-  const [loaded, setLoaded] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [msg, flashMsg] = useFlashMsg(4000);
-  /** 同帧双击闸（同 busyRef 先例）：state 要等重渲染提交，同帧两次点击都过不了 disabled 检查 */
-  const saveBusyRef = useRef(false);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const t = await invoke<Record<string, number>>("memory_tuning_get");
-        const next: Record<string, string> = {};
-        for (const f of MEMORY_TUNING_FIELDS) {
-          next[f.key] = t?.[f.key] != null ? String(t[f.key]) : "";
-        }
-        setTuning(next);
-        setLoaded(true);
-      } catch (e) {
-        // 读失败保持空表（后端同口径默认），但保存必须禁用 + 提示可见：
-        // 纯静默会让用户对着空表点保存，抹掉全部已调参数
-        flashMsg(`检索参数读取失败：${formatCommandError(e)}`, 0);
-      }
-    })();
-  }, [flashMsg]);
-
-  const save = async () => {
-    if (saveBusyRef.current) return;
-    saveBusyRef.current = true;
-    setBusy(true);
-    flashMsg("", 0);
-    try {
-      const parsed = parseMemoryTuningInput(tuning);
-      await invoke("memory_tuning_set", { tuning: parsed });
-      flashMsg("已保存");
-    } catch (e) {
-      flashMsg(formatCommandError(e));
-    } finally {
-      saveBusyRef.current = false;
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="nm-card p-5" data-testid="memory-tuning-card">
-      <p className="text-sm font-medium text-[var(--t2)]">检索参数（高级）</p>
-      <p className="mt-1 text-xs text-[var(--t6)]">
-        记忆注入的混合打分与容量口径。留空 = 用默认值；保存后下一条消息即生效。
-      </p>
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {MEMORY_TUNING_FIELDS.map((f) => (
-          <label key={f.key} className="block">
-            <span className="text-xs text-[var(--t5)]">{f.label}</span>
-            <input
-              value={tuning[f.key] ?? ""}
-              placeholder={`默认 ${f.def}`}
-              inputMode={f.int ? "numeric" : "decimal"}
-              step={f.step}
-              disabled={!loaded}
-              onChange={(e) =>
-                setTuning((t) => ({ ...t, [f.key]: e.target.value }))
-              }
-              data-testid={`tuning-${f.key}`}
-              className="nm-inset mt-0.5 w-full px-2 py-1 text-xs text-[var(--t2)]"
-            />
-          </label>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button
-          className="nm-btn px-3 py-1.5 text-xs text-[var(--t3)] disabled:opacity-50"
-          onClick={() => void save()}
-          disabled={busy || !loaded}
-          data-testid="btn-tuning-save"
-        >
-          保存检索参数
-        </button>
-        {msg && <span className="text-xs text-[var(--t5)]">{msg}</span>}
-      </div>
-    </div>
   );
 }
