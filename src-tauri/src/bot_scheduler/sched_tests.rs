@@ -527,7 +527,7 @@ fn app_job_done_broadcast_comes_after_finalize() {
 
 #[test]
 fn done_broadcast_comes_after_finalize_so_consumed_job_is_gone() {
-    let src = include_str!("../bot_scheduler.rs");
+    let src = include_str!("job_run.rs");
     let body = src
         .split_once("let result = crate::bot_chat::run_task_in_chat(")
         .expect("作业执行体应存在")
