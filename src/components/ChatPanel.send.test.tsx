@@ -191,6 +191,36 @@ describe("ChatPanel", () => {
     expect(screen.queryByText(/当前对话没有进行中的回复/)).toBeNull();
   });
 
+  it("/compact 失败：保留原消息列表，只追加一条错误提示（不整屏替换）", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page") {
+        return {
+          rows: [
+            { msgId: "h1", role: "user", content: "第一问" },
+            { msgId: "h2", role: "assistant", content: "第一答" },
+          ],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      }
+      if (cmd === "bot_compact") throw new Error("摘要模型不可用");
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("第一问")).toBeInTheDocument();
+    expect(screen.getByText("第一答")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/compact ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(screen.getByText(/压缩失败/)).toBeInTheDocument();
+    });
+    // 回归锁：压缩失败只追加本地提示，原消息不得被整屏替换
+    expect(screen.getByText("第一问")).toBeInTheDocument();
+    expect(screen.getByText("第一答")).toBeInTheDocument();
+  });
+
   it("本地提示不进历史库、不进模型上下文（/stop 无在途 → 提示 → 再发一条）", async () => {
     const user = userEvent.setup();
     render(<ChatPanel {...defaultProps} />);

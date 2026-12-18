@@ -132,6 +132,9 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       const s = await invoke<Session>("bot_session_create", { title: null });
       setSessions((prev) => [s, ...prev]);
       setSessionId(s.id);
+      // 镜像同步落（同 switchSession / deleteSession）：守卫与监听器读的是
+      // ref，不能等渲染后的 effect 补
+      sessionIdRef.current = s.id;
       setMessages([]);
       // DRAFT-1：不再清 input——草稿按会话隔离，新会话天然是空的，
       // 原会话的草稿切回去还在（旧实现的全局清空会误删原会话草稿）

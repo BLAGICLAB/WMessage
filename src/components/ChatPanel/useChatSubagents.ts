@@ -49,7 +49,10 @@ export function useChatSubagents(params: ChatSubagentsParams) {
           setSubagents(Array.isArray(rows) ? rows : []);
         }
       })
-      .catch(() => setSubagents([]));
+      .catch(() => {
+        // 竞态同 then 分支：旧会话的失败晚到不得清空新会话已加载的列表
+        if (sessionIdRef.current === sessionId) setSubagents([]);
+      });
   }, [enabled, sessionId, sessionIdRef]);
   useEffect(() => {
     refreshSubagentsRef.current = refreshSubagents;

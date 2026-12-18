@@ -147,12 +147,11 @@ export function useChatSend(params: ChatSendParams) {
         };
         if (sessionIdRef.current === sid) setMessages([compacted]);
       } catch (e) {
-        // 压缩失败不动库（原历史完好），只提示
-        const note: Msg = {
-          role: "assistant",
-          content: `⚠️ 压缩失败：${formatCommandError(e)}`,
-        };
-        if (sessionIdRef.current === sid) setMessages([note]);
+        // 压缩失败不动库、也不动当前视图消息列表（原历史完好）：只追加一条
+        // 本地提示，不得把整屏历史替换成单条错误
+        if (sessionIdRef.current === sid) {
+          addHint(`⚠️ 压缩失败：${formatCommandError(e)}`);
+        }
         handleCommandError(e, "bot_compact", { silent: true });
       } finally {
         exitChat(sid);
