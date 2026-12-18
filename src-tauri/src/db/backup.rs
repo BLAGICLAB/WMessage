@@ -37,6 +37,11 @@ const PRERESTORE_NAME: &str = "wmessage.db.pre-restore";
 /// 恢复暂存完成标记（runtime/flags 下；内容 JSON：file + sha256）
 const RESTORE_FLAG: &str = "db-restore-pending.flag";
 
+/// 清单条目读取上限（正常清单仅几十个表项，几 MiB 已极宽裕）
+pub(crate) const MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// 解出库文件上限（防 zip bomb 拖垮内存/写满盘）
+pub(crate) const EXTRACT_DB_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
 // ── 包格式 ────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -487,7 +492,11 @@ fn write_backup_zip(
             std::fs::create_dir_all(parent).map_err(|e| io_err("创建导出目录失败", e))?;
         }
     }
-    let tmp = target.with_file_name(format!("{file_name}.tmp"));
+    // 每次用独立后缀：并发直接 invoke 同一目标时不会互相覆盖半成品
+    let tmp = target.with_file_name(format!(
+        ".{file_name}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let write_result = (|| -> Result<std::fs::File, CommandError> {
         let file = std::fs::File::create(&tmp).map_err(|e| io_err("创建备份临时文件失败", e))?;
         let mut zw = zip::ZipWriter::new(file);
@@ -530,16 +539,29 @@ fn write_backup_zip(
 
 // ── 读取与恢复 ────────────────────────────────────────────────────────────
 
-/// 读包校验（inspect/restore 共用第一段）：manifest 解析 → 格式与版本闸 →
-/// （db 条目的 sha 对拍由 extract_db 负责）
+/// 读包校验（inspect/restore 共用第一段）：manifest 有界读 → 解析 → 格式与
+/// 版本闸 →（db 条目的 sha/字节对拍由 extract_db 负责）
 fn load_manifest<R: Read + std::io::Seek>(reader: R) -> Result<BackupManifest, CommandError> {
     let mut arch = zip::ZipArchive::new(reader).map_err(|e| io_err("打开备份包失败", e))?;
-    let mut mf = arch
+    let mf = arch
         .by_name("manifest.json")
         .map_err(|e| io_err("读清单条目失败（缺 manifest.json？）", e))?;
+    if mf.size() > MANIFEST_MAX_BYTES {
+        return Err(reject(format!(
+            "清单条目过大（{} 字节，上限 {MANIFEST_MAX_BYTES} 字节），拒收",
+            mf.size()
+        )));
+    }
     let mut raw = String::new();
-    mf.read_to_string(&mut raw)
+    let mut limited = mf.take(MANIFEST_MAX_BYTES + 1);
+    limited
+        .read_to_string(&mut raw)
         .map_err(|e| io_err("读清单失败", e))?;
+    if raw.len() as u64 > MANIFEST_MAX_BYTES {
+        return Err(reject(format!(
+            "清单条目超过上限 {MANIFEST_MAX_BYTES} 字节，拒收"
+        )));
+    }
     let manifest: BackupManifest =
         serde_json::from_str(&raw).map_err(|e| reject(format!("清单解析失败：{e}")))?;
     if manifest.format != BACKUP_FORMAT {
@@ -557,41 +579,76 @@ fn load_manifest<R: Read + std::io::Seek>(reader: R) -> Result<BackupManifest, C
     Ok(manifest)
 }
 
-/// 解出 db 条目（流式写 target + 同步算 sha256，与 manifest 对拍）。
-/// 返回写入字节数；sha 不符删除残件并拒收。
+/// 解出 db 条目（流式写 target + 同步算 sha256 + 体积上界/声明对拍）。
+/// 返回写入字节数；超限、体积不符或 sha 不符都删除残件并拒收。
 fn extract_db<R: Read + std::io::Seek>(
     reader: R,
-    expect_sha: &str,
+    db: &PackagedDb,
     target: &Path,
 ) -> Result<u64, CommandError> {
     use sha2::Digest;
+    if db.bytes > EXTRACT_DB_MAX_BYTES {
+        return Err(reject(format!(
+            "库文件超出体积上限（清单声明 {} 字节，上限 {EXTRACT_DB_MAX_BYTES} 字节），拒收",
+            db.bytes
+        )));
+    }
     let mut arch = zip::ZipArchive::new(reader).map_err(|e| io_err("打开备份包失败", e))?;
     let mut entry = arch
         .by_name("wmessage.db")
         .map_err(|e| io_err("读库条目失败（缺 wmessage.db？）", e))?;
+    if entry.size() > db.bytes || entry.size() > EXTRACT_DB_MAX_BYTES {
+        return Err(reject(format!(
+            "库条目体积与清单不符或超出上限（条目 {} 字节，声明 {} 字节，上限 {} 字节），拒收",
+            entry.size(),
+            db.bytes,
+            EXTRACT_DB_MAX_BYTES
+        )));
+    }
     let mut h = sha2::Sha256::new();
     let mut out = std::fs::File::create(target).map_err(|e| io_err("创建暂存文件失败", e))?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
-    loop {
-        let n = entry
-            .read(&mut buf)
-            .map_err(|e| io_err("读库条目失败", e))?;
-        if n == 0 {
-            break;
+    let read_result = (|| -> Result<(), CommandError> {
+        loop {
+            let n = entry
+                .read(&mut buf)
+                .map_err(|e| io_err("读库条目失败", e))?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > db.bytes || total > EXTRACT_DB_MAX_BYTES {
+                return Err(reject(format!(
+                    "库条目体积超出清单声明或上限（已读 {total} 字节，声明 {} 字节，上限 {EXTRACT_DB_MAX_BYTES} 字节），拒收",
+                    db.bytes
+                )));
+            }
+            h.update(&buf[..n]);
+            out.write_all(&buf[..n])
+                .map_err(|e| io_err("写暂存文件失败", e))?;
         }
-        h.update(&buf[..n]);
-        out.write_all(&buf[..n])
-            .map_err(|e| io_err("写暂存文件失败", e))?;
-        total += n as u64;
-    }
-    out.sync_all().map_err(|e| io_err("刷盘暂存文件失败", e))?;
+        out.sync_all().map_err(|e| io_err("刷盘暂存文件失败", e))?;
+        Ok(())
+    })();
     drop(out);
-    let got = format!("{:x}", h.finalize());
-    if got != expect_sha {
+    if let Err(e) = read_result {
+        let _ = std::fs::remove_file(target);
+        return Err(e);
+    }
+    if total != db.bytes {
         let _ = std::fs::remove_file(target);
         return Err(reject(format!(
-            "库文件校验不符（包内声明 {expect_sha}，实际 {got}），备份包已损坏，拒收"
+            "库文件体积与清单声明不符（声明 {} 字节，实际 {total} 字节），拒收",
+            db.bytes
+        )));
+    }
+    let got = format!("{:x}", h.finalize());
+    if got != db.sha256 {
+        let _ = std::fs::remove_file(target);
+        return Err(reject(format!(
+            "库文件校验不符（包内声明 {}，实际 {got}），备份包已损坏，拒收",
+            db.sha256
         )));
     }
     Ok(total)
@@ -620,7 +677,7 @@ pub(crate) fn inspect_core(zip_path: &Path) -> Result<BackupPreview, CommandErro
     let tmp = TempGuard::new()?;
     let staged = tmp.0.join("inspect.db");
     let reader = std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?;
-    let db_bytes = extract_db(reader, &manifest.db.sha256, &staged)?;
+    let db_bytes = extract_db(reader, &manifest.db, &staged)?;
     let conn = Connection::open(&staged).map_err(|e| io_err("打开解出库失败", e))?;
     let integrity = match crate::db::integrity::quick_check_result(&conn) {
         crate::db::integrity::CheckOutcome::Clean => "quick_check:ok".to_string(),
@@ -643,8 +700,9 @@ pub(crate) fn inspect_core(zip_path: &Path) -> Result<BackupPreview, CommandErro
     })
 }
 
-/// 恢复暂存内核（可测）：读包 → 校验 → 解到 dir 的 pending 文件 → quick_check
-/// → 写恢复标记（flags 目录）。任一步失败清 pending（标记未写，生产库零改动）。
+/// 恢复暂存内核（可测）：读包 → 校验 → 解到 dir 的唯一临时文件 → quick_check
+/// → 写恢复标记（flags 目录）→ rename 落位 pending。失败只清临时文件，不触碰
+/// 此前已成功暂存的 pending 与标记（生产库零改动）。
 pub(crate) fn restore_stage_in(
     dir: &Path,
     flags: &Path,
@@ -653,10 +711,15 @@ pub(crate) fn restore_stage_in(
     let manifest =
         load_manifest(std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?)?;
     let pending = dir.join(PENDING_NAME);
+    let flag_path = flags.join(RESTORE_FLAG);
+    let temp = dir.join(format!(
+        "{PENDING_NAME}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let result = (|| -> Result<RestoreStaged, CommandError> {
         let reader = std::fs::File::open(zip_path).map_err(|e| io_err("打开备份包失败", e))?;
-        let db_bytes = extract_db(reader, &manifest.db.sha256, &pending)?;
-        let conn = Connection::open(&pending).map_err(|e| io_err("打开暂存库失败", e))?;
+        let db_bytes = extract_db(reader, &manifest.db, &temp)?;
+        let conn = Connection::open(&temp).map_err(|e| io_err("打开暂存库失败", e))?;
         match crate::db::integrity::quick_check_result(&conn) {
             crate::db::integrity::CheckOutcome::Clean => {}
             other => {
@@ -667,10 +730,22 @@ pub(crate) fn restore_stage_in(
         }
         drop(conn);
         std::fs::create_dir_all(flags).map_err(|e| io_err("创建 flags 目录失败", e))?;
+        let old_flag = std::fs::read(&flag_path).ok();
         let flag_payload =
             serde_json::json!({ "file": PENDING_NAME, "sha256": manifest.db.sha256 });
-        crate::db::atomic_write(&flags.join(RESTORE_FLAG), &flag_payload.to_string())
+        // 先写标记再落位暂存件：写标记失败时既有 pending/flag 都未被动过；
+        // 落位失败则回滚旧标记，保证二次恢复失败不会丢掉上一次已确认的暂存
+        crate::db::atomic_write(&flag_path, &flag_payload.to_string())
             .map_err(|e| CommandError::IoError(format!("写恢复标记失败：{e}")))?;
+        if let Err(e) = std::fs::rename(&temp, &pending) {
+            if let Err(rollback) = restore_old_flag(&flag_path, old_flag.as_deref()) {
+                eprintln!(
+                    "[db] 回滚恢复标记失败：{rollback} path={}",
+                    flag_path.display()
+                );
+            }
+            return Err(io_err("落位恢复暂存件失败", e));
+        }
         Ok(RestoreStaged {
             staged: true,
             restart_required: true,
@@ -678,9 +753,17 @@ pub(crate) fn restore_stage_in(
         })
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&pending);
+        let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// 恢复旧恢复标记载荷（rename 落位失败时回滚；原本无标记则清掉新写的）
+fn restore_old_flag(path: &Path, old: Option<&[u8]>) -> Result<(), String> {
+    match old {
+        Some(bytes) => crate::db::atomic_write_bytes(path, bytes),
+        None => std::fs::remove_file(path).map_err(|e| e.to_string()),
+    }
 }
 
 /// 恢复标记载荷

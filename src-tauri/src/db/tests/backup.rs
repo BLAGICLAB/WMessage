@@ -6,7 +6,7 @@
 
 use crate::db::backup::{
     apply_pending_restore_in, backup_core_in, inspect_core, restore_stage_in, ApplyRestoreOutcome,
-    BackupManifest, PackagedDb, SecretSlot,
+    BackupManifest, CoverageItem, PackagedDb, SecretSlot, EXTRACT_DB_MAX_BYTES, MANIFEST_MAX_BYTES,
 };
 use rusqlite::Connection;
 use std::io::Write;
@@ -17,6 +17,57 @@ fn stub_secrets() -> Vec<SecretSlot> {
         label: "主模型 API Key".to_string(),
         configured: false,
     }]
+}
+
+/// 按给定清单与 db 条目的裸字节造一个包（绕开真实快照，专测读取闸）
+fn write_zip(path: &std::path::Path, manifest: &BackupManifest, db_content: &[u8]) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("manifest.json", opts).unwrap();
+    zw.write_all(serde_json::to_string(manifest).unwrap().as_bytes())
+        .unwrap();
+    zw.start_file("wmessage.db", opts).unwrap();
+    zw.write_all(db_content).unwrap();
+    zw.finish().unwrap();
+}
+
+/// 与给定字节匹配的合法清单（sha/bytes 自洽）
+fn manifest_for(db_content: &[u8]) -> BackupManifest {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(db_content);
+    BackupManifest {
+        format: crate::db::backup::BACKUP_FORMAT.to_string(),
+        format_version: crate::db::backup::BACKUP_FORMAT_VERSION,
+        exported_at: 1,
+        exported_by: crate::db::backup::ExportedBy {
+            app_version: "test".to_string(),
+            platform: "test".to_string(),
+        },
+        schema_version: 1,
+        db: PackagedDb {
+            file_name: "wmessage.db".to_string(),
+            bytes: db_content.len() as u64,
+            sha256: format!("{:x}", h.finalize()),
+            integrity: "quick_check:ok".to_string(),
+        },
+        tables: vec![],
+        coverage: vec![],
+        secrets_reentry: vec![],
+    }
+}
+
+/// 目录里残留的 .tmp 文件名清单
+fn tmp_residue(dir: &std::path::Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    rd.filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
 }
 
 /// 测试自建源库：文件库 + 一张 tasks 表 + 一行锚点数据
@@ -113,6 +164,11 @@ fn tampered_package_is_rejected_by_inspect_and_restore() {
         !dir.path().join("wmessage.db.pending-restore").exists(),
         "拒收后不得残留 pending 暂存件"
     );
+    assert!(
+        tmp_residue(dir.path()).is_empty(),
+        "失败后不得残留临时文件：{:?}",
+        tmp_residue(dir.path())
+    );
 }
 
 #[test]
@@ -139,6 +195,171 @@ fn restore_stage_writes_pending_and_flag() {
         })
         .unwrap();
     assert_eq!(n, 1, "暂存件必须与备份内容一致");
+}
+
+#[test]
+fn restore_stage_failure_keeps_previous_pending_and_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = own_db(dir.path());
+    let good = dir.path().join("good.zip");
+    backup_core_in(&conn, dir.path(), &good, stub_secrets()).unwrap();
+    drop(conn);
+    let flags = dir.path().join("flags");
+    restore_stage_in(dir.path(), &flags, &good).unwrap();
+
+    let pending = dir.path().join("wmessage.db.pending-restore");
+    let flag = flags.join("db-restore-pending.flag");
+    let pending_before = std::fs::read(&pending).unwrap();
+    let flag_before = std::fs::read(&flag).unwrap();
+
+    // 包 B：sha 不符（解出校验阶段失败）
+    let bad = dir.path().join("bad.zip");
+    let mut manifest = manifest_for(b"good-content");
+    manifest.db.sha256 = "0".repeat(64);
+    write_zip(&bad, &manifest, b"tampered!");
+    assert!(restore_stage_in(dir.path(), &flags, &bad).is_err());
+    assert_eq!(
+        std::fs::read(&pending).unwrap(),
+        pending_before,
+        "既有暂存件必须原样保留"
+    );
+    assert_eq!(
+        std::fs::read(&flag).unwrap(),
+        flag_before,
+        "既有标记必须原样保留"
+    );
+    assert!(
+        tmp_residue(dir.path()).is_empty(),
+        "失败后不得残留临时文件：{:?}",
+        tmp_residue(dir.path())
+    );
+
+    // 包 C：sha 对得上但 quick_check 失败（校验后半段失败）
+    let garbage = b"not a sqlite database";
+    let corrupt = dir.path().join("corrupt.zip");
+    write_zip(&corrupt, &manifest_for(garbage), garbage);
+    assert!(restore_stage_in(dir.path(), &flags, &corrupt).is_err());
+    assert_eq!(std::fs::read(&pending).unwrap(), pending_before);
+    assert_eq!(std::fs::read(&flag).unwrap(), flag_before);
+    assert!(tmp_residue(dir.path()).is_empty());
+
+    // 先前已确认暂存的 A 仍可生效
+    let outcome = apply_pending_restore_in(dir.path(), &flags);
+    assert!(matches!(outcome, ApplyRestoreOutcome::Applied));
+    assert_eq!(
+        std::fs::read(dir.path().join("wmessage.db")).unwrap(),
+        pending_before
+    );
+    assert!(!pending.exists());
+    assert!(!flag.exists());
+}
+
+#[test]
+fn restore_stage_flag_failure_keeps_previous_staged_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = own_db(dir.path());
+    let good = dir.path().join("good.zip");
+    backup_core_in(&conn, dir.path(), &good, stub_secrets()).unwrap();
+    drop(conn);
+    let flags = dir.path().join("flags");
+    restore_stage_in(dir.path(), &flags, &good).unwrap();
+    let pending = dir.path().join("wmessage.db.pending-restore");
+    let flag = flags.join("db-restore-pending.flag");
+    let pending_before = std::fs::read(&pending).unwrap();
+    let flag_before = std::fs::read(&flag).unwrap();
+
+    // 标记目录只读 → 写恢复标记失败，既有暂存件必须完好
+    let mut perms = std::fs::metadata(&flags).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&flags, perms).unwrap();
+    let r = restore_stage_in(dir.path(), &flags, &good);
+    let mut perms = std::fs::metadata(&flags).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&flags, perms).unwrap();
+
+    assert!(r.is_err(), "flags 目录只读时暂存应失败");
+    assert_eq!(std::fs::read(&pending).unwrap(), pending_before);
+    assert_eq!(std::fs::read(&flag).unwrap(), flag_before);
+    assert!(
+        tmp_residue(dir.path()).is_empty(),
+        "数据目录不得残留临时文件：{:?}",
+        tmp_residue(dir.path())
+    );
+    assert!(
+        tmp_residue(&flags).is_empty(),
+        "flags 目录不得残留临时文件：{:?}",
+        tmp_residue(&flags)
+    );
+    assert!(matches!(
+        apply_pending_restore_in(dir.path(), &flags),
+        ApplyRestoreOutcome::Applied
+    ));
+}
+
+#[test]
+fn restore_stage_rejects_declared_oversized_or_mismatched_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let flags = dir.path().join("flags");
+
+    // 声明超过上限：无需真的造 1GiB 内容，闸在解包前先看清单
+    let over_declared = dir.path().join("over-declared.zip");
+    let mut manifest = manifest_for(b"small");
+    manifest.db.bytes = EXTRACT_DB_MAX_BYTES + 1;
+    write_zip(&over_declared, &manifest, b"small");
+    assert!(
+        inspect_core(&over_declared).is_err(),
+        "声明超上限预览必须拒收"
+    );
+    assert!(
+        restore_stage_in(dir.path(), &flags, &over_declared).is_err(),
+        "声明超上限暂存必须拒收"
+    );
+    assert!(!dir.path().join("wmessage.db.pending-restore").exists());
+    assert!(tmp_residue(dir.path()).is_empty());
+
+    // 声明字节数与实际内容不符（声明大、实际小）
+    let mismatch = dir.path().join("size-mismatch.zip");
+    let mut manifest = manifest_for(b"small");
+    manifest.db.bytes += 1;
+    write_zip(&mismatch, &manifest, b"small");
+    assert!(
+        inspect_core(&mismatch).is_err(),
+        "体积与声明不符预览必须拒收"
+    );
+    assert!(
+        restore_stage_in(dir.path(), &flags, &mismatch).is_err(),
+        "体积与声明不符暂存必须拒收"
+    );
+    assert!(!dir.path().join("wmessage.db.pending-restore").exists());
+    assert!(tmp_residue(dir.path()).is_empty());
+}
+
+#[test]
+fn oversized_manifest_is_rejected_without_writing_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let flags = dir.path().join("flags");
+    let zip_path = dir.path().join("huge-manifest.zip");
+    let mut manifest = manifest_for(b"x");
+    manifest.coverage.push(CoverageItem {
+        key: "pad".to_string(),
+        label: "pad".to_string(),
+        included: false,
+        note: "x".repeat(MANIFEST_MAX_BYTES as usize),
+    });
+    assert!(
+        serde_json::to_vec(&manifest).unwrap().len() as u64 > MANIFEST_MAX_BYTES,
+        "测试夹具清单必须超过上限"
+    );
+    write_zip(&zip_path, &manifest, b"x");
+
+    assert!(inspect_core(&zip_path).is_err(), "超大清单预览必须拒收");
+    assert!(
+        restore_stage_in(dir.path(), &flags, &zip_path).is_err(),
+        "超大清单暂存必须拒收"
+    );
+    assert!(!dir.path().join("wmessage.db.pending-restore").exists());
+    assert!(tmp_residue(dir.path()).is_empty());
 }
 
 // ── apply_pending_restore_in 纯内核：启动替换语义 ─────────────────────────
