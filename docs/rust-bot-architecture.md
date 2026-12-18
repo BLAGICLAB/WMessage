@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 379 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 380 个文件、约 16.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（17 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -392,7 +392,8 @@ src-tauri/src/
 │   ├── bot/config/types.rs  ApiProvider / PermMode / KeySlot
 │   ├── bot/config/io.rs    配置读写 + 默认值 + read_memory_control（U15 记忆开关轻量读取）
 │   ├── keyring.rs        API key 走系统 keyring
-│   ├── bot/config/commands.rs (897)  bot_get_config / bot_set_config
+│   ├── bot/config/commands.rs (722)  bot_get_config / bot_set_config
+│   ├── bot/config/commands/sanitize.rs (187)  配置落盘清洗 / 保留字段回填 / 厂商验证失效 / 参数钳制
 │   ├── bot/config/commands/preserve_tests.rs (198)  保存回填与厂商校验失效单测
 │   ├── bot/config/commands/test_connection_tests.rs (20)  连接测试结果序列化单测
 │   ├── bot/config/commands/boot_keychain_off_main_thread_tests.rs (69)  钥匙串读离主线程源码守卫
@@ -1075,6 +1076,7 @@ flowchart TD
 - `bot/compaction.rs`
 - `bot/config/audit.rs`
 - `bot/config/commands.rs`
+- `bot/config/commands/sanitize.rs`
 - `bot/config/commands/preserve_tests.rs`
 - `bot/config/commands/test_connection_tests.rs`
 - `bot/config/commands/boot_keychain_off_main_thread_tests.rs`
