@@ -33,7 +33,8 @@ use commands::{preview_gate_hits, scheduled_plan_window};
 use job_run::{classify_job, job_card_title_note, JobAction, JOB_TITLE_MAX};
 #[cfg(test)]
 use schedule_time::{
-    at_expired, classify_due, DueVerdict, SchedGuard, AT_FIRST_RUN_GRACE, CATCHUP_WINDOW,
+    at_expired, classify_due, next_occurrence, DueVerdict, SchedGuard, AT_FIRST_RUN_GRACE,
+    CATCHUP_WINDOW,
 };
 
 // 测试：定时解析纯函数（occurrence_after / at_expired）

@@ -69,9 +69,9 @@ src-tauri/src/
 │   ├── schedule_jobs.rs (534)  内容型定时作业（T1）：XXL-JOB 式调度日志——重试/自动暂停/
 │   │                     错过消费 + scheduled_job_runs 执行历史；定时单源本表
 │   │                     （open_db 迁移把旧 tasks.schedule 迁入并清空任务卡侧）
-│   ├── schedule_jobs/queries.rs (315)  定时作业读写查询（作业/执行记录/已结束聚合/删除与孤儿清扫）
+│   ├── schedule_jobs/queries.rs (318)  定时作业读写查询（作业/执行记录/已结束聚合/删除与孤儿清扫）
 │   ├── schedule_jobs/validate.rs (80)  定时作业校验（内容长度/kind/appParams 规范化/目标程序校验）
-│   ├── schedule_jobs/tests.rs (474)  定时作业单测（留档回收 / 作业快照 / 老库补列 / 重试策略）
+│   ├── schedule_jobs/tests.rs (482)  定时作业单测（留档回收 / 作业快照 / 老库补列 / 重试策略）
 │   ├── db/tx.rs         with_write_conn 的加事务层（with_tx）：闭包 Err 即整体回滚；
 │   │                     同步闭包 + 禁再取锁（std Mutex 非重入）+ 禁外部副作用
 │   ├── db/work_items.rs 工作单元 work_items：主 agent 在干的活（每会话一行 upsert，stage 二分
@@ -448,14 +448,14 @@ src-tauri/src/
 ├── bot_anthropic.rs     Anthropic 协议适配（纯函数）：OpenAI ↔ /v1/messages 双向转换、auth 头、prompt caching
 ├── bot_anthropic/tests.rs  协议转换单测（body 构造 / 工具槽位映射 / 思考块 / SSE 事件解析）
 ├── bot_plan.rs          PREVR 动态规划：复杂任务先生成计划注入 prompt，失败 Replan（≤2 次）
-├── bot_scheduler.rs (54)   定时任务卡调度门面（mod 声明 + 导出）；实现拆在 bot_scheduler/ 子模块：
+├── bot_scheduler.rs (55)   定时任务卡调度门面（mod 声明 + 导出）；实现拆在 bot_scheduler/ 子模块：
 │                        SchedGuard 防重入；完成发系统通知；
 │                        机器人总开关关着时到点的作业判 Held（不派发、水位不推进，
 │                        恢复后仍在补跑窗口内）——否则每 30s 空转一轮、每天几千条跳过审计；
 │                        程序型作业（kind=app）不调用大模型，不受总开关约束，走 app_job.rs
 ├── bot_scheduler/app_job.rs (354)    程序型定时作业执行：到点直接跑程序（不建卡不调模型），
 │                        与内容型共用收尾（历史留档 / 失败重试 / 自动暂停 / 一次性消费）
-├── bot_scheduler/schedule_time.rs (283)  触发时刻计算与到点判定（格式解析 / DST 解析 / occurrence / classify_due / SchedGuard）
+├── bot_scheduler/schedule_time.rs (302)  触发时刻计算与到点判定（格式解析 / DST 解析 / occurrence / classify_due / SchedGuard）
 ├── bot_scheduler/job_run.rs (791)    作业执行与收尾（通知 / 建卡执行 / finalize_job_run / 并发闸与重试 / 单轮扫描）
 ├── bot_scheduler/commands.rs (386)   预演闸与排期窗口 + 立即执行 / 启动调度 / 列表 / 暂停恢复命令
 ├── bot_scheduler/sched_tests.rs        调度主逻辑单测（occurrence / 触发 / 作业执行 / 收尾）

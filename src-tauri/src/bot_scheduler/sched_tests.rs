@@ -136,6 +136,64 @@ fn at_expired_detection() {
 }
 
 #[test]
+fn daily_weekly_step_reevaluates_local_time_across_dst() {
+    use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone};
+    // 模拟有 DST 的时区（2026 年美国切换日）：3/8 前 UTC-5、之后 UTC-4；
+    // 11/1 前 UTC-4、之后 UTC-5。resolve 把墙钟时刻按当日偏移落成 DateTime。
+    let zone_offset = |d: NaiveDate, hm: NaiveTime| {
+        let spring = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        let fall = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let hours = if d >= spring && d < fall { -4 } else { -5 };
+        FixedOffset::east_opt(hours * 3600)
+            .unwrap()
+            .from_local_datetime(&d.and_time(hm))
+            .single()
+    };
+    let resolve = |naive: chrono::NaiveDateTime| zone_offset(naive.date(), naive.time());
+    let local = |y, mo, d, h, mi| {
+        zone_offset(
+            NaiveDate::from_ymd_opt(y, mo, d).unwrap(),
+            NaiveTime::from_hms_opt(h, mi, 0).unwrap(),
+        )
+        .unwrap()
+    };
+
+    // 春拨（3/7 09:00 EST → 次日）：目标应仍是本地 09:00（EDT），
+    // 不是对绝对时间 +24h 得到的 10:00（旧实现按绝对时间相加的 bug）
+    let after_spring = local(2026, 3, 7, 9, 0);
+    let next = next_occurrence(&after_spring, after_spring.date_naive(), 1, 9, 0, resolve)
+        .expect("次日触发应可解析");
+    assert_eq!(
+        next.date_naive(),
+        NaiveDate::from_ymd_opt(2026, 3, 8).unwrap()
+    );
+    assert_eq!(next.time(), NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    assert_eq!(next.offset().local_minus_utc(), -4 * 3600);
+
+    // 秋拨（10/31 09:00 EDT → 11/1）：应落在本地 09:00（EST），
+    // 不能变成 08:00 提前触发（随后还可能在 09:00 同一天二次触发）
+    let after_fall = local(2026, 10, 31, 9, 0);
+    let next = next_occurrence(&after_fall, after_fall.date_naive(), 1, 9, 0, resolve)
+        .expect("次日触发应可解析");
+    assert_eq!(
+        next.date_naive(),
+        NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()
+    );
+    assert_eq!(next.time(), NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    assert_eq!(next.offset().local_minus_utc(), -5 * 3600);
+
+    // weekly（步长 7 天）：3/1 09:00 EST 的下一次 3/8 09:00 应落在 EDT 09:00
+    let after_weekly = local(2026, 3, 1, 9, 0);
+    let next = next_occurrence(&after_weekly, after_weekly.date_naive(), 7, 9, 0, resolve)
+        .expect("下周触发应可解析");
+    assert_eq!(
+        next.date_naive(),
+        NaiveDate::from_ymd_opt(2026, 3, 8).unwrap()
+    );
+    assert_eq!(next.time(), NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+}
+
+#[test]
 fn resolve_local_equals_single_for_normal_times() {
     // 非 DST 切换日的普通时刻：resolve_local 与 single 等价（DST 行为依赖系统
     // 时区，单测环境（国内无 DST）只能锁正常路径不回归）

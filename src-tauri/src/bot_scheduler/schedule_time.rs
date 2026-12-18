@@ -77,6 +77,34 @@ pub(crate) fn resolve_local(dt: chrono::NaiveDateTime) -> Option<chrono::DateTim
     }
 }
 
+/// daily/weekly 的公共步进内核：在 `first_date` 上用 `resolve` 解析 HH:MM；
+/// 若已不晚于 `after`，把日期轴向后推 `step_days` 再**重新解析**。
+///
+/// 关键：跨天推进发生在 `NaiveDate` 上，不在 `DateTime<Local>` 上做
+/// `+ Duration::days`——chrono 的 DateTime 加法是 UTC 绝对时间相加，跨 DST
+/// 切换日本地墙钟会偏移 1 小时。`resolve` 注入便于单测用模拟
+/// 时区锁住跨 DST 行为（本机时区无 DST 时同一路径测不到）。
+pub(super) fn next_occurrence<Tz, F>(
+    after: &chrono::DateTime<Tz>,
+    first_date: chrono::NaiveDate,
+    step_days: i64,
+    h: u32,
+    m: u32,
+    resolve: F,
+) -> Option<chrono::DateTime<Tz>>
+where
+    Tz: chrono::TimeZone,
+    F: Fn(chrono::NaiveDateTime) -> Option<chrono::DateTime<Tz>>,
+{
+    let mut date = first_date;
+    let mut occ = resolve(date.and_hms_opt(h, m, 0)?)?;
+    if occ <= *after {
+        date = date.checked_add_signed(chrono::Duration::days(step_days))?;
+        occ = resolve(date.and_hms_opt(h, m, 0)?)?;
+    }
+    Some(occ)
+}
+
 /// 定时格式：
 /// - "daily:HH:MM" 每天
 /// - "weekly:D:HH:MM" 每周（D=1..7，周一起）
@@ -89,11 +117,7 @@ pub(crate) fn occurrence_after(
 ) -> Option<chrono::DateTime<chrono::Local>> {
     if let Some(t) = schedule.strip_prefix("daily:") {
         let (h, m) = parse_hm(t)?;
-        let mut occ = resolve_local(after.date_naive().and_hms_opt(h, m, 0)?)?;
-        if occ <= after {
-            occ += chrono::Duration::days(1);
-        }
-        return Some(occ);
+        return next_occurrence(&after, after.date_naive(), 1, h, m, resolve_local);
     }
     if let Some(t) = schedule.strip_prefix("weekly:") {
         let (d, rest) = t.split_once(':')?;
@@ -104,13 +128,8 @@ pub(crate) fn occurrence_after(
         let (h, m) = parse_hm(rest)?;
         let weekday = after.weekday().num_days_from_monday() + 1; // 1=周一
         let diff = (dow + 7 - weekday) % 7;
-        let mut occ = resolve_local(
-            (after.date_naive() + chrono::Duration::days(diff as i64)).and_hms_opt(h, m, 0)?,
-        )?;
-        if occ <= after {
-            occ += chrono::Duration::days(7);
-        }
-        return Some(occ);
+        let first_date = after.date_naive() + chrono::Duration::days(diff as i64);
+        return next_occurrence(&after, first_date, 7, h, m, resolve_local);
     }
     if let Some(t) = schedule.strip_prefix("monthly:") {
         // monthly:DD:HH:MM —— 每月 DD 日 HH:MM（该月无 DD 日如 2 月 31 日则顺延）

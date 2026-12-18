@@ -316,6 +316,8 @@ fn upsert_rmw_rejects_stale_write() {
 
 /// 失败重试/自动暂停策略必须随 upsert 落库——INSERT 与 ON CONFLICT 任一处
 /// 漏写这两列，UI 保存的策略就写库即丢（失败后不重试、不自动暂停）。
+/// retry_at / retry_count 同列：scheduled_job_update 在内存清空后写回，
+/// UPSERT 漏写会让旧重试状态留在库里（编辑后读到旧 retry_at/retry_count）。
 #[test]
 fn upsert_persists_retry_policy_columns() {
     let conn = mem_conn();
@@ -332,8 +334,8 @@ fn upsert_persists_retry_policy_columns() {
         last_error: None,
         pause_on_failure: Some(true),
         retry_max: Some(2),
-        retry_at: None,
-        retry_count: None,
+        retry_at: Some(1_234),
+        retry_count: Some(3),
         mode: None,
         kind: None,
         app_id: None,
@@ -344,17 +346,23 @@ fn upsert_persists_retry_policy_columns() {
     let loaded = load_scheduled_job(&conn, "j1").unwrap().unwrap();
     assert_eq!(loaded.retry_max, Some(2));
     assert_eq!(loaded.pause_on_failure, Some(true));
+    assert_eq!(loaded.retry_at, Some(1_234));
+    assert_eq!(loaded.retry_count, Some(3));
 
-    // 编辑路径（ON CONFLICT 更新分支）：改策略后原样写回
+    // 编辑路径（ON CONFLICT 更新分支）：改策略并清空重试状态后原样写回
     let mut j2 = loaded;
     j2.retry_max = Some(0);
     j2.pause_on_failure = Some(false);
+    j2.retry_at = None;
+    j2.retry_count = None;
     j2.expected_updated_at = j2.updated_at;
     j2.updated_at = Some(999);
     upsert_scheduled_job(&conn, &j2).unwrap();
     let loaded2 = load_scheduled_job(&conn, "j1").unwrap().unwrap();
     assert_eq!(loaded2.retry_max, Some(0));
     assert_eq!(loaded2.pause_on_failure, Some(false));
+    assert_eq!(loaded2.retry_at, None, "编辑后重试时间必须落库清空");
+    assert_eq!(loaded2.retry_count, None, "编辑后重试计数必须落库清空");
 
     // NULL 语义：未配置（None）→ 列保持 NULL
     let mut j3 = loaded2;

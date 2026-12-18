@@ -79,12 +79,13 @@ pub fn upsert_scheduled_job(conn: &rusqlite::Connection, j: &ScheduledJob) -> Re
         }
     }
     conn.execute(
-        "INSERT INTO scheduled_jobs (id, content, schedule, sched_last, enabled, created_at, updated_at, pause_on_failure, retry_max, mode, kind, app_id, app_params)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+        "INSERT INTO scheduled_jobs (id, content, schedule, sched_last, enabled, created_at, updated_at, pause_on_failure, retry_max, mode, kind, app_id, app_params, retry_at, retry_count)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(id) DO UPDATE SET
            content=excluded.content, schedule=excluded.schedule,
            sched_last=excluded.sched_last, enabled=excluded.enabled,
            pause_on_failure=excluded.pause_on_failure, retry_max=excluded.retry_max,
+           retry_at=excluded.retry_at, retry_count=excluded.retry_count,
            mode=excluded.mode, kind=excluded.kind, app_id=excluded.app_id,
            app_params=excluded.app_params, updated_at=excluded.updated_at",
         rusqlite::params![
@@ -101,6 +102,8 @@ pub fn upsert_scheduled_job(conn: &rusqlite::Connection, j: &ScheduledJob) -> Re
             j.kind.as_deref().unwrap_or(JOB_KIND_CONTENT),
             j.app_id,
             j.app_params,
+            j.retry_at,
+            j.retry_count,
         ],
     )
     .map_err(|e| e.to_string())?;
