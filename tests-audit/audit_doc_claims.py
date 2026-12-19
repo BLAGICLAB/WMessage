@@ -47,6 +47,7 @@ DOCS = [
     ROOT / "docs/realmachine-smoke-test-2026-11-28.md",
     ROOT / "docs/realmachine-smoke-test-2026-12-13.md",
     ROOT / "docs/realmachine-smoke-test-2026-12-16.md",
+    ROOT / "docs/realmachine-c13-smoke-test-2026-12-19.md",
     ROOT / "docs/WORK-ITEM-REDESIGN-PLAN-2026-11-04.md",
     ROOT / "docs/ACCEPTANCE-PLAN-2026-10-30.md",
     ROOT / "docs/agent-audit-sop-zcode.md",
@@ -73,6 +74,8 @@ FILE_EXTS = (
     ".png",
     ".db",
     ".flag",
+    ".zip",
+    ".log",
 )
 # 逐条写明理由：这些 token 形似事件名，实则不是事件
 NOT_EVENTS = {
