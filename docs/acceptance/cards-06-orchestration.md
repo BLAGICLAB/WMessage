@@ -287,20 +287,20 @@
 - **步骤**：
   1. 设置页左侧分类逐个读一遍，找有没有「Agent 运行参数」卡。
   2. 打开数据目录的 `bot-config.json`，搜风控相关键名（`max_rounds` / `max_function_calls` / `history_budget` / `max_tokens` / `tool_output`）。
-  3. 设置页 → 「数据管理」→ 找参数只读表，数一数有几行、各是什么。
-  4. 在「机器人」分区找 Python 超时、痕迹保留期、记忆抽取限频这三处取值入口，确认它们的生效值与范围。
+  3. 设置页三处查看仍有卡外消费者的参数生效值与范围：「机器人」→ Python 默认超时（秒）、「数据管理」→ 执行痕迹保留天数、「记忆」→ 自动记忆抽取限频文案；确认没有轮数 / 工具数 / 历史预算那几行（2026-12-19 实机口径：原「数据管理→只读参数表」已按消费者分散展示）。
+  4. 在「机器人」/「数据管理」/「记忆」分区分别找 Python 超时、痕迹保留期、记忆抽取限频这三处取值入口，确认它们的生效值与范围。
   5. 确认输入栏 ⚡（推理强度）按会话覆盖是否还在。
 - **判据**：
   1. 【可观测】步骤 1：设置页**没有**「Agent 运行参数」卡；左侧 13 个分类里没有这一项（分类名逐个可数：基础设置 / 数据管理 / 机器人 / 模型设置 / 记忆 / 技能 / 任务图谱 / MCP 服务 / 本地服务 / 文件整理 / 词元统计 / 操作历史 / 日志）。
   2. 【可核对】步骤 2：`bot-config.json` 里搜不到风控键——200 轮 / 400 工具 / 128K 历史预算 / 16384 max_tokens / 128KB 回填上限**全是常量**，没有配置键。
   3. 【可核对】`grep -n "MAX_ROUNDS\|MAX_FUNCTION_CALLS\|HISTORY_BUDGET_CHARS\|MAX_TOKENS_DEFAULT\|TOOL_OUTPUT_BYTES" src-tauri/src/bot/constants.rs` 命中五个常量，值依次是 200 / 400 / 128_000 / 16_384 / 128 * 1024。
-  4. 【可观测】步骤 3：只读参数表恰好**三行**——Python 超时（`tools.python_timeout_secs`）、痕迹保留期（`trace.retention_days`）、记忆抽取限频（`memory.extract_min_interval_secs`）；没有轮数 / 工具数 / 历史预算那几行。
+  4. 【可观测】步骤 3：参数表恰好**三行**（后端 `bot_effective_params` 三行按消费者分散展示在机器人 / 数据管理 / 记忆三处）——Python 超时（`tools.python_timeout_secs`）、痕迹保留期（`trace.retention_days`）、记忆抽取限频（`memory.extract_min_interval_secs`）；没有轮数 / 工具数 / 历史预算那几行（2026-12-19 实机口径）。
   5. 【可核对】`grep -n "key: \"" src-tauri/src/bot/params.rs` 命中恰好三个 `key:`（上述三个），与步骤 3 数出的行数一致。
   6. 【可核对】`grep -n "MAX_TOKENS_CAP\|MAX_TOKENS_DEFAULT" src-tauri/src/bot/constants.rs` 命中单轮 max_tokens 的默认 16384 与硬顶 32768；`grep -n "TOOL_WINDOW_TRIGGER_CHARS\|TOOL_WINDOW_KEEP_RECENT" src-tauri/src/bot/constants.rs` 命中滑动窗常量——回灌「发了就回」、滑动窗恒开，无开关。
   7. 【可观测】步骤 5：聊天输入栏的 ⚡ 按会话覆盖仍在（推理强度后台默认档常量化为 medium，会话覆盖保留）。
-- **证据**：截图（设置页分类列表 + 只读参数三行 + 输入栏 ⚡）+ `bot-config.json` 的 grep 输出 + 常量 grep 输出
+- **证据**：截图（设置页分类列表 + 三处参数生效值 + 输入栏 ⚡）+ `bot-config.json` 的 grep 输出 + 常量 grep 输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件，改用源码检索分家：`grep -n "MAX_ROUNDS" src-tauri/src/bot/constants.rs` 命中 = 常量还在；不命中 = 卡片过期
-- **缺口补验**：撤参数卡后无卡：常量与生效值口径未验
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/o11-source.txt` 与界面实录）：设置页 13 个分类逐个可数（基础设置/数据管理/机器人/模型设置/记忆/技能/任务图谱/MCP 服务/本地服务/文件整理/词元统计/操作历史/日志），无「Agent 运行参数」卡；`bot-config.json` 搜 `max_rounds` / `max_function_calls` / `history_budget` / `max_tokens` / `tool_output` 0 命中；`constants.rs` 五常量 200 / 400 / 128_000 / 16_384 / 128*1024 及 `MAX_TOKENS_CAP`=32_768、滑动窗 24_000 / 6 命中；`params.rs` 恰 3 个 `key:`；三处生效值实测：机器人页「Python 默认超时（秒）」=600（留空=120，上限 600）、数据管理执行痕迹「保留天数」=30（1–365，默认 30）、记忆页自动记忆抽取「（≥30 分钟一次）」，无轮数/工具数/历史预算行；聊天输入栏 ⚡「默认 ▾」help=「推理强度：只影响当前会话的发送，不写入设置」在位。卡片步骤 3/判据 4 原「数据管理→只读参数表三行」与现行 UI 分散展示不符，已同步更正。
 
 ### ACC-O-12 · 程序：归档（可逆）与彻底删除（不可逆）两个不同图标
 

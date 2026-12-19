@@ -19,17 +19,17 @@
   5. 查 `<data_dir>/data.json` 旧数据迁移链：在数据目录里看有没有 `data.json.migrated` 留存文件。
 - **判据**：
   1. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "PRAGMA journal_mode;"` 返回 `wal`。
-  2. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "PRAGMA busy_timeout;"` 返回 `2000`。
+  2. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "PRAGMA busy_timeout;"` 新连接返回 0 属正常（busy_timeout 是连接级参数，不随库文件持久化）；应用侧取值由判据 7 的 `conn.busy_timeout(Duration::from_secs(2))` 保障（2026-12-19 实机核对）。
   3. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "PRAGMA integrity_check;"` 返回 `ok`。
   4. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "select name from sqlite_master where type='table';"` 命中 `tasks`、`bot_sessions`、`bot_messages`、`mem_items`、`exec_traces` 五张表，且行数 ≥ 21（当前源码建表口径）。
-  5. 【可观测】应用运行中数据目录里存在 WAL 边车 `<data_dir>/wmessage.db-wal` 与 `<data_dir>/wmessage.db-shm`。
+  5. 【可观测】应用运行中执行数据库命令期间数据目录里瞬时出现 WAL 边车 `<data_dir>/wmessage.db-wal` 与 `<data_dir>/wmessage.db-shm`（按命令开闭连接，空闲时被 SQLite 清理，不常驻；2026-12-19 实机轮询捕获）。
   6. 【可观测】步骤 1 改标题后 1 秒内，首页、图谱、聊天右侧栏任务池三处都显示新标题——增量落盘并广播，不是整页重载。
   7. 【可核对】`grep -n "busy_timeout" -A 3 src-tauri/src/db/mod.rs` 命中 `Duration::from_secs(2)`——busy_timeout 有意保留 2s，不调 5000ms（进程内写者已由写锁串行化）。
   8. 【可核对】`grep -n "journal_mode=WAL" src-tauri/src/db/migrations.rs` 命中；`grep -n "DB_WRITE_LOCK" src-tauri/src/db/mod.rs` 命中——单写者。
-  9. 【可核对】`grep -n "data.json.migrated" src-tauri/src/db/migrations.rs` 命中——旧 `<data_dir>/data.json` 迁进库后原文件改名留存（localStorage 迁移已删）。
+  9. 【可核对】`grep -n "json.migrated" src-tauri/src/db/migrations.rs` 命中 `file.with_extension("json.migrated")`——旧 `<data_dir>/data.json` 迁进库后改名为 `data.json.migrated` 留存（字面串只出现在 `db/tests/migrate_json.rs` 断言；localStorage 迁移已删；2026-12-19 实机核对锚点更正）。
 - **证据**：截图（改标题后三处视图）+ `sqlite3` 四条查询的终端输出 + 数据目录文件清单
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "busy_timeout" src-tauri/src/db/mod.rs`：值不是 2s = 卡片过期）
-- **缺口补验**：WAL 与 busy_timeout、单写者行级增量未专卡
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/`）：PRAGMA journal_mode=wal / integrity_check=ok / sqlite_master 28 张表含 tasks、bot_sessions、bot_messages、mem_items、exec_traces（行数 35/238/803/10/104）；改标题后 DB `updated_at=1797641040838` 落库，首页图谱速览+本周日程、图谱页节点、聊天右侧栏任务池同步显示新标题；WAL 边车在 UI 触发 DB 命令期间捕获（`wmessage.db-wal` 24 次、`wmessage.db-shm` 21 次，约 1.35s 后随连接关闭消失，空闲无常驻边车，判据 5 已按短连接口径更正）；判据 2 新连接 PRAGMA busy_timeout 返回 0（连接级参数），应用侧 2s 由 `src-tauri/src/db/mod.rs:136` 与判据 7 锚点背书；数据目录无 `data.json` / `data.json.migrated`（无旧文件可迁），判据 9 锚点更正为 `with_extension("json.migrated")`（`migrations.rs:224` + `migrate_json.rs` 测试背书）。
 
 ### ACC-P-02 · 本地 HTTP API：端点面 + token 鉴权 + SSE
 
@@ -75,7 +75,7 @@
   4. 【可核对】`grep -n "RUNTIME_SUBDIR" src-tauri/src/paths.rs` 命中且值为 runtime——runtime/ 子目录（API token 等）仍在数据目录内。
 - **证据**：截图（app_data 与 exe 目录文件清单）+ 启动日志片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——`grep -n "fn probe_dir" src-tauri/src/paths.rs`：判定逻辑不在 = 卡片过期；逻辑在但落点不对 = 应用侧回归
-- **缺口补验**：—
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/p03-*.txt`）：基线 exe 目录无数据类条目，app_data 下 `wmessage.db`、`bot.log`、`AI_Gen_Files/`、`runtime/flags/` 均在位；在 exe 目录预放 `wmessage.db`（含 decoy_marker 表）与 `AI_Gen_Files/C11-DECOY.txt` 后重启：两诱饵哈希/大小/mtime 完全不变、无 `-wal`/`-shm`/`-journal` 旁文件，exe 顶层清单无新增；应用仍落 app_data（启动 `bot.log` 记 `app_data_dir path=...` 指向 app_data，UI 首页排期块显示 app_data 库内「M270 排期实验 C11」，诱饵库无 tasks），判据 1–4 全过。Windows 安装版卸载删除数据步骤（步骤 4）未在 macOS 执行。
 
 ### ACC-P-04 · 交付给用户的产物不带「来自互联网」标记
 
@@ -182,7 +182,7 @@
   7. 【可核对】`grep -rn "frontend_event_report" src-tauri/src/` 命中——前端 window error / unhandledrejection 与 CSP 违规经该命令上报（32 签名去重）。
 - **证据**：截图（数据目录日志清单 + 设置页「日志」分类三段切换）+ `<data_dir>/bot.log` / `<data_dir>/error.log` 片段 + 轮转前后的目录清单
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡以日志文件名与格式为准；`bot.log.old.1` / `error.log.old.1` 等轮转名在白名单里，grep 不到 = 卡片过期）
-- **缺口补验**：—
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/p07-*.txt`）：四落盘日志齐全（`bot.log` / `error.log` / `api.log` / `migration.log`，另有各自 `.old`/`.old.1`）；行格式 `[ts] LEVEL | event | k=v`（既有 `llm.request` 历史行 5 条均可拆；本次未新跑 LLM 对话）；`apps.package_rejected` 与 `keyring_fallback_plaintext` 两条 WARN 在 `error.log` 与 `bot.log` 同文镜像；`bot.log` 追加探测行至 5,311,067B 后触发一次导出写入 → 新 `bot.log` 132B 单行、`bot.log.old`=旧 `bot.log`（sha256 `3634d9dd…`）、`bot.log.old.1`=旧 `bot.log.old`（`e0b84af4…`）、旧 `bot.log.old.1`（`f82512c8…`）被丢弃（只留两代）；设置→日志三段来源（错误日志/机器人审计/文件迁移）可切换且读末 200 行（LogsPanel `READ_LIMIT=200`），「复制全部」落剪贴板包按 error→bot→api→migration 排序、超 256KB 单文件尾部截断并标「[已截断，仅含尾部]」（实测 6 个大段截断、api/migration 原样）；判据 6 锚点（`LOG_ROTATE_BYTES`=5MB、`ERROR_LOG_NAME`=`error.log`）与判据 7（`frontend_event_report` 前后端接线、32 签名去重、`main.tsx` CSP 与 `globalErrorReport.ts` error/unhandledrejection 上报）在位。注：新增按钮实际文案为「复制全部」（卡片写「复制全部日志」）。
 
 ### ACC-P-08 · 全局快捷键：唤起/隐藏 + 快速新建 + 切换主题
 
@@ -525,7 +525,7 @@
   1. 【可核对】信封与装载走既有单源加载器——`grep -n "load_scheduled_jobs\|load_reminders" src-tauri/src/db/backup.rs` 命中。
   2. 【可观测】审计 `scheduled_jobs_export` 在 bot.log 可查。
 - **证据**：导出文件 + 定时页对照截图
-- **缺口补验**：实机未跑
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/p27-jobs-export.json`）：设置→数据管理→「导出定时作业与提醒」经原生保存框落盘 1807B JSON：`version`=1、`exportedAt`=1797641250523、`jobs`=3、`reminders`=[]；3 条作业（job-pygate-001 / job-retry-001 / job-slow-001）与 `scheduled_jobs` 表及定时页「定时任务 3 / 提醒 0」一致（启动时过期一次性作业 e4794184… 已由调度器按 `sched_job_stale` 清理，导出为当前库状态）；UI toast「作业导出完成：共 3 条记录」；`bot.log` 审计行 `[2026-12-19 08:47:30.533] INFO | scheduled_jobs_export | count=3 | path=...`；判据 1–2 通过。提醒表为空，`reminders=[]` 符合空表口径。
 
 ### ACC-P-28 · 数据库完整性自检与打开失败告警
 
