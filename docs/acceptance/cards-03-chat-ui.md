@@ -194,7 +194,7 @@
   5. 【可观测】折叠块恒默认收起（新消息、新会话都一样）；工具有耗时数据时标题里带「· Σ <总耗时>」。输入卡底栏不再有「🔍 执行过程详细度」控件。
 - **证据**：截图（折叠态标题 + 展开态徽章行 + 「正在跑 <工具名>」瞬间）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——折叠行与展开明细都看 `src/components/ChatPanel/MessageList.tsx` 的 ToolBadges（单档呈现，无档位分支）。
-- **缺口补验**：无实机卡：折叠行 N/M 进度与当前工具名 —— 补验点：必须让一轮里跑出 ≥2 个工具才看得到 N/M 的推进（单个工具时 N/M 恒为 1/1）。
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；夹具在 backup-b7 保护下测后还原）：场景 i09_multi 同回合两个 `run_python` 串行（15s 成功 `print('i09 slow ok')` + 10s `RuntimeError('i09 fail boom')`），trace 902（session `419c4db02bb045c3b0ab4253ffc243f8`）。四帧截图：发送后 1.5s 折叠标题「调用工具 0/2」+ 转圈「正在跑 run_python」（无失败段、无 Σ）；约 19s（工具 2 于 22:50:29.633–39.786 在跑）标题「调用工具 1/2 · Σ 15.1s · 正在跑 run_python」；终态默认收起「▸ 调用工具 2/2 · 1 失败 · Σ 25.2s」（红字 1 失败；Σ 25.2s ≈ 15091+10152ms），终稿「两次工具都已返回，结果见上方折叠块。」；点开折叠标题后徽章行 mono pill「run_python ✓」「run_python ✕」+ 逐工具入参/结果/单耗时（`run_python 15.1s` 入参 `{"code":"import time\ntime.sleep(15)\nprint('i09 slow ok')"}` 结果 `i09 slow ok`；`run_python 10.2s` 入参 `{"code":"import time\ntime.sleep(10)\nraise RuntimeError('i09 fail boom')"}` 结果「脚本退出码 1（未跑成功）」+ Traceback + `RuntimeError: i09 fail boom`），折叠块内可滚动；零失败对照（E-10 会话 `get_current_time` 2/2 成功、duration_ms=0）标题仅「▸ 调用工具 2/2」（无失败段、无 Σ）；输入卡底栏仅有「全放行 / mock-gpt / 默认」、无「执行过程详细度」（AX 查「详细度」0 命中，`InputArea.test.tsx` 钉住退役）。证据：`~/smokedata-c11-1219/artifacts/i09-*`。
 
 ### ACC-I-10 · 每条消息带头像
 

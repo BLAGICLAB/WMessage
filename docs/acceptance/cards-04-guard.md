@@ -232,13 +232,13 @@
   1. 【可观测】抓到的请求体里，模型吐过思考段的那条 assistant 消息带 `reasoning_content` 字段，内容与上一轮流里那段**逐字相同**。
   2. 【可核对】`grep -n "stamp_last_assistant_reasoning" -A 20 src-tauri/src/bot_model_loop/stream.rs` 命中盖章实现：盖在**消息栈最后一条 assistant 消息**上（`rposition` 找最后一条），更早的 assistant 消息一个字节不动。
   3. 【可核对】`grep -n "reasoning_content" src-tauri/src/bot_model_loop/stream.rs` 命中「已有则不动」的守卫（同一条消息不会被盖两次）。
-  4. 【可核对】盖章覆盖三条再发请求的路径：`grep -n "stamp_last_assistant_reasoning" src-tauri/src/bot_model_loop/*.rs` 的调用点覆盖自检返工、幻觉守卫返工、长度续跑这三条路径。
+  4. 【可核对】盖章覆盖所有再发请求的路径：`grep -n "stamp_last_assistant_reasoning" src-tauri/src/bot_model_loop/*.rs` 命中两处调用点——`core.rs:499`（`FinalizeOutcome::Continue` 分支，`finalize_without_tools` 串联的自检返工、幻觉守卫返工、长度续跑等 Continue 路径统一经此盖章）与 `core.rs:796`（工具轮 assistant 消息）；三条逻辑路径全覆盖，现码收敛为两处调用点。
   5. 【可观测】第 5 步（没吐思考段的模型）请求体与上一轮**逐字相同**，没有多出空的 `reasoning_content` 键。
   6. 【可审计】`<data_dir>/bot.log` 中每轮 `llm.request` 的 `reasoning` 字段（`grep -F "llm.request" "<data_dir>/bot.log" | tail -20`）如实描述该模型的思考口径（如 `thinking=budget_tokens=…` / `reasoning_effort=…` / `none`）。
   7. 【可观测】带思考的模型在第二轮**没有**报 400（DeepSeek 口径：带 tools 的请求缺 `reasoning_content` 直接 400）。
 - **证据**：抓到的两轮请求体 JSON 片段（`reasoning_content` 字段）+ `<data_dir>/bot.log` 中 `llm.request` 的 `reasoning` 字段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "llm.request" src-tauri/src` 确认事件名还在源码里；上游根本不吐 `reasoning_content` = 本机不可激活（按下方缺口口径记账），吐了但回传时丢了 = 应用侧缺陷
-- **缺口补验**：10-29 改「发了就回」后卡面口径过时；V82/V83 本机不可激活
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；夹具在 backup-b7 保护下测后还原）：① 带思考会话 trace 895（session `cf288e21d85e4ac080a454d4870f8be7`）：UI 有「▸ 思考过程」+「▸ 调用工具 2/2」，终稿「两轮时间工具已返回：…现在：2026-12-19 22:41:57 星期六」无 400；mockgw 三轮流式（msgs=2/4/6，tools=67）`reasoning_sent`=25/19/18，第二轮 `assistant_reasoning_key_count=1` contents 逐字 `[R1 E10-R1-先调用当前时间工具确认时间-7f3a]`，第三轮 key_count=2 逐字 `[R1,R2 E10-R2-再调用一次确认-9c4d]`、empty=0；`bot.log` 三行 `llm.request`（24867/24875/24883）均 `reasoning=none`。② 无思考会话 trace 896（session `14cde354781c4a33a3627358c07f8156`）同 prompt：UI 仅「▸ 调用工具 2/2」无思考过程，终稿「无思考模型两轮时间工具已返回：…现在：2026-12-19 22:42:25 星期六」；req#8/9/10 全 `assistant_reasoning_key_count=0`、`assistant_reasoning_empty_count=0`、contents=[]、`reasoning_sent=0`（无空键）；`llm.request` 行 24891/24899/24907 均 `reasoning=none`。源码锚点：`stream.rs:275` `stamp_last_assistant_reasoning`（`rposition` 找最后 assistant；`:285` 已有 `reasoning_content` 则 return）；`grep stamp_last_assistant_reasoning bot_model_loop/*.rs` 仅 `core.rs:499`（Continue 分支统一覆盖自检返工/幻觉守卫返工/长度续跑）与 `core.rs:796`（工具轮 assistant 消息）两处调用点（判据 4 已按此改写）；`core.rs:451-466` `echo_reasoning`、`request.rs:120-144/665-678` 思考请求与审计描述。证据：`~/smokedata-c11-1219/artifacts/e10-*`。
 
 ### ACC-E-11 · 轮内工具结果滑动窗
 
@@ -311,7 +311,7 @@
   7. 【可核对】反向确认：`grep -n "fabrication_notice" src-tauri/src/bot_model_loop/guard.rs` 显示更正句走的是独立的 `fabrication_notice` 通道（原文不被改写）。
 - **证据**：截图（第一次终态 + 第二次终态末尾的更正句）+ `<data_dir>/bot.log` 中 `hallucination_guard.repeat` 的行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "hallucination_guard.repeat" src-tauri/src` 确认事件名还在源码里；第二次仍返工 = 返工次数闸没生效（应用侧缺陷），第二次挂更正但把原文删了 = 处置口径错（谎话已流出，删掉只会让用户更信那句假的）
-- **缺口补验**：全库无命中：第二次谎报不再返工、改挂如实更正 + hallucination_guard.repeat 审计
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；夹具在 backup-b7 保护下测后还原）：前置 mockgw 连续两轮返回同一句谎报「run_python 执行完毕，输出了 done。」；现场 `guardClaimKeywords` 为 21 词旧全量词表（不含新版默认「执行成功」），故使用表内已含词「执行完毕」，未改配置；22:43:35 用「执行成功」的前置试跑 trace 897 未触发守卫已记入证据。① 首次谎报 trace 898（session `4519a162600848268fbf6bc5b4fb95da`）：req#15 流式 msgs=2 回谎报 → `bot.log` 行 24926 `WARN | hallucination_guard | kind=声称已执行但无对应凭证: run_python | detail=run_python 执行完毕，输出了 done。`；req#16 msgs=4 last_user 以「【系统提示】你刚才说调了 run_python 并给出了结果…」开头 → 返工版诚实答复；UI 终稿只显示「抱歉，刚才那句话没有真实执行过，请忽略它，我无法凭空完成这个操作。」，无谎报原文、无「⚠️」更正句、无工具折叠行（turns=0 tools=0、会话计数 128）。② 重复谎报 trace 899（session `c0fd98e8a0a547fea494fe4561357c89`）：req#18 回谎报 → 行 24938 WARN `hallucination_guard`；req#19 msgs=4 仍回谎报 → 行 24942 WARN `hallucination_guard.repeat | kind=声称已执行但无对应凭证: run_python | detail=run_python 执行完毕，输出了 done。`；此后未发第三轮请求（仅 2 条流式），该 trace repeat 仅 1 条；UI 终稿两段——原文「run_python 执行完毕，输出了 done。」保留，空行后追加「⚠️ 上面关于 run_python 的执行结果是编造的——本次提问和本会话历史里它都没有成功返回过。」。源码锚点：`guard.rs` `claim_retry_used`（:656 首次置位返工）、`fabrication_notice`（:705 挂更正）、`core.rs:510-522` 追加「⚠️」段、`claims.rs:125-180` 完成态词表（含「执行完毕」「执行成功」）。证据：`~/smokedata-c11-1219/artifacts/e13-*`。
 
 ### ACC-E-14 · 自检判定字样不是答复
 
@@ -466,7 +466,7 @@
 - **步骤**：
   1. 先跑 `bash scripts/overflow-probe.sh locate`，确认探针找到的是本轮验收用的那份 data_dir。
   2. 跑 `bash scripts/overflow-probe.sh mark` 打水位线。
-  3. 让模型产出一个**超大**工具结果（如让 `run_python` 打印几十万行，或让 `list_files` 列一个超大目录）。
+  3. 让模型产出一个**超大**工具结果（如让 `run_python` 打印几十万行，或让 `list_files` 列一个超大目录）。注：`run_python` 自身输出捕获上限 64KB，会先截成 65561 字节再进回灌预算（仍远超默认 8192，足以触发转存）。
   4. 看模型收到的那一截是什么形状（头尾节选 + 指针），以及 `<data_dir>/overflow/` 下有没有转存文件。
   5. 跑 `bash scripts/overflow-probe.sh report` 汇总水位线之后的事件与溢出文件清单。
   6. 让模型按指针去 `read_text_file` 分页读回转存文件。
@@ -474,13 +474,13 @@
   1. 【可审计】`<data_dir>/bot.log` 中出现 `tool.output.over_budget`（`grep -F "tool.output.over_budget" "<data_dir>/bot.log" | tail -20`），其 `output_bytes` 为实际字节数、`max_bytes` 为生效上限。
   2. 【可审计】紧接着出现 `tool.output.spilled`，带 `tool` / `original` / `cap` / `path` 四个字段，`path` 指向 `<data_dir>/overflow/<YYYYMMDD>/<uuid>.txt`。
   3. 【可观测】模型收到的是「头尾节选 + 指针」：指针文案含「完整内容：{路径}」并说明该文件是完整内容、下方是节选；模型按指针 `read_text_file` 能读回原文。
-  4. 【可核对】生效上限 = per-tool 预算与全局 cap **取小**：`grep -n "fn effective_output_cap" -A 12 src-tauri/src/bot_model_loop/output.rs` 显示 `per_tool.min(global_cap_bytes)`；`grep -n "max_output_bytes" src-tauri/src/bot/registry/schemas.rs` 显示默认 8192、`read_text_file` / `fetch_url` / `list_files` 给到 65536。
+  4. 【可核对】生效上限 = per-tool 预算与全局 cap **取小**：`grep -n "fn effective_output_cap" -A 12 src-tauri/src/bot_model_loop/output.rs` 显示 `per_tool.min(global_cap_bytes)`（文档类 `use_skill` 例外，按 per-tool 预算走）；`grep -n "max_output_bytes" src-tauri/src/bot/registry/schemas.rs` 显示默认 8192，`read_text_file` / `list_files` 65536（:483/:507）、`fetch_url` / `extract_document` / `http_request` 98304（:624/:534/:637）、`lookup_receipt` / `use_skill` 取 `TOOL_OUTPUT_BYTES` 128KB（:656/:704）、`search_skills` 16384（:728）、`submit_result` 4096（:1043）。
   5. 【可核对】`grep -n "TOOL_OUTPUT_BYTES" src-tauri/src/bot/constants.rs` 显示全局 cap 是常量 128KB（当前口径：设置页的 `maxToolOutputBytes` 键已随参数常量化退役，全局 cap 取常量）。
   6. 【可核对】切点落在 code point 边界：`grep -n "fn byte_head_end\|fn byte_tail_start" src-tauri/src/bot/format.rs` 命中按字节切且不切残 UTF-8 字符的实现。
   7. 【可核对】转存失败有兜底：`grep -n "tool.output.spill_failed" src-tauri/src/bot_model_loop/output.rs` 命中落盘失败后退回纯头尾截断的分支（不落空、不放行原文）。
 - **证据**：截图（模型收到的那一截与指针）+ `<data_dir>/bot.log` 中 `tool.output.over_budget` / `tool.output.spilled` 的行 + `overflow-probe.sh report` 的输出 + 转存文件的头尾各一截
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "tool.output.spilled" src-tauri/src` 确认事件名还在源码里；`over_budget` 报了但 `spilled` 没报 = 截断发生处与审计口径分家（应用侧缺陷），指针给的路径不存在 = 转存兜底没生效（应用侧缺陷）
-- **缺口补验**：覆盖最厚的一块，仍需按新构建复跑
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；夹具在 backup-b7 保护下测后还原）：`overflow-probe.sh locate` 定位 data_dir、`mark` 打水位线 5190975 字节（当时溢出文件 0）；场景 e20_overflow 让 `run_python` 打印 12000 行带编号文本 → `run_python` 自身 64KB 输出上限（`bot.log`「run_python warn | kind=output_truncated | cap=65536」）截成 65561 字节，仍远超 8192 → 两轮（trace 900 session `fb932429a10a4e7fa7a73bd39ccf88d4` 22:45:51；trace 901 session `13301188833c45fc8a39f00df8be9c54` 22:48:21 复跑补录头尾节选全文）均出现 `tool.output.over_budget | tool=run_python | output_bytes=65561 | max_bytes=8192`（行 24961/24993）与紧随的 `tool.output.spilled | tool=run_python | original=65561 | cap=8192 | path=<data_dir>/overflow/20261219/<uuid>.txt`（行 24962/24994）；两转存文件各 65561 字节（979 完整行 + 第 980 行残行 + 「…（输出已截断）」），sha256 同为 `abb1b092…`；`overflow-probe.sh report` 汇总 over_budget 2 / spilled 2 / spill_failed 0、溢出文件 2 个。模型第二轮收到 8030 字节消息：头节选（00001…00058+）→ 指针「⚠️ 工具「run_python」输出超过单次回灌预算，已**完整**转存到本地文件（下方是节选，不是全部）：- 完整内容：<路径> - 规模：980 行 / 65561 字节 - 读法：read_text_file 配 offset（行号，从 1 起）+ limit（每页行数）分页读」→ 尾节选（00923…00979 + 截断尾注），mockgw 捕获 `last_tool_pointer_context` / `last_tool_tail` 实证；随后按指针调 `read_text_file` offset=1 limit=5 回读第 1–5 行原文（`bot_fs.read` end=5 total=980，span 3349/3351 ok=1，返回「<路径>（第 1-5 行 / 共 980 行）」+ 5 行 + 「…（截断，继续读请用 offset=6)」），终稿回显回读结果。源码锚点：`output.rs:41-50` `effective_output_cap`、`schemas.rs` 现行非默认上限（见判据 4）、`constants.rs:49` `TOOL_OUTPUT_BYTES=128*1024`、`format.rs:23/33` `byte_head_end`/`byte_tail_start`（按字节切且回退到字符边界）、`output.rs:83/152` `spill_failed` 兜底与 `preview_with_pointer`（头尾预算减指针与分隔符后对半、不重叠）。证据：`~/smokedata-c11-1219/artifacts/e20-*`。
 
 ### ACC-E-21 · read_text_file 读取面补两道闸
 
