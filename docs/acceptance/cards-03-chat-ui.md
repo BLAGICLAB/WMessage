@@ -283,7 +283,7 @@
   6. 【可观测】栏底显示会话计数（「共 N 个会话」）；没有 `updatedAt` 的行不渲染时间位。
 - **证据**：截图（栏顶按钮 + 一条当前会话 + 一条历史会话 + 悬停态删除键 + 栏底计数）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——条目渲染看 `src/components/ChatPanel/SessionRail.tsx`；相对时间文案看 `src/format.ts` 的 relativeTime。
-- **缺口补验**：无实机卡：两行式条目、三重标记、aria-current —— 补验点：三重标记逐个确认（底色、竖条、实心/空心图标），只看到其中两个即判失败。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；无 MockGW；夹具在 backup-b9 保护下测后还原）：三重标记逐个确认——切换当前会话后底色 RGB 224/227/234（nm-inset）对历史行 RGB 238/241/246、当前行左缘品牌竖条 RGB 87/100/144（历史行无）、实心图标深色像素 120 对空心 28；当前会话按钮 `aria-current="page"`（Console 实测 `[["BUTTON","","true"],["BUTTON","请严格按顺序调用工具并把每次返回文本原样","page"]]`）；两行式条目时间 10px 灰字（RGB 93/105/132）左缘=标题左缘=237（图标宽 13、占位 w-[13px]）；删除键贴第二行右端（几何 del y 95–115 对第二行 98–113），隐藏态 absolute/opacity=0/pointer-events=none 不占点击区，悬停截图见第 6 行；栏底「共 124/125 个会话」；栏顶新建对话按钮占满内容宽 211、railCollapse=0 仅头部 1 个折叠钮；判据 6 后半句因 updated_at INTEGER NOT NULL（238/238 非空）无实机空值行，按源码守卫 SessionRail.tsx:93 核对。证据：`~/smokedata-c11-1219/artifacts/i13-*` 与 `docs/realmachine-c11-batch9-2026-12-20.md`。
 
 ### ACC-I-14 · 会话条目首行用满整宽
 
@@ -345,7 +345,7 @@
   5. 【可核对】重新展开后 localStorage 的 `chat-rail-open` 变回 `1`。
 - **证据**：截图（展开态 + 收起态各一张）+ DevTools Application 面板里的 `chat-rail-open`
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——折叠态读写看 `src/components/ChatPanel/useChatRail.ts`（读 `chat-rail-open !== "0"` 判展开）。
-- **缺口补验**：无实机卡：折叠态存 localStorage —— 补验点：第 3 步必须**完全退出应用**再启动（重载只验到浏览器存储），退出后仍收起才算过。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；无 MockGW；夹具在 backup-b9 保护下测后还原）：基线 localStorage 无 chat-rail-open（6 键：chat-ctx-open、wm.home.kpi.snapshot、wmessage-bubble-style、wmessage-chat-drafts、wmessage-chat-last-session、wmessage-theme）→ 默认展开；点击头部唯一折叠钮后整栏卸载、聊天主体占满宽度，按钮 aria-label 收起会话栏/展开会话栏切换（railCollapse=0、header 仅 1 个）；chat-rail-open 写 0，重载（location.reload 回首页再进聊天）仍收起且值仍 0；**完全退出应用**（pkill -x wmessage 确认无进程）后重启（PID 11341）进聊天页仍收起且 localStorage 仍 0；重新展开后变回 1；WebKit Inspector Storage→Local Storage 截图分别记录 chat-rail-open=0/1（sqlite 只读解码一致）。证据：`~/smokedata-c11-1219/artifacts/i16-*` 与 `docs/realmachine-c11-batch9-2026-12-20.md`。
 
 ### ACC-I-17 · 右侧上下文栏
 
@@ -485,7 +485,7 @@
   5. 【可观测】会话里有消息后，引导卡消失（不再与消息区并存）。
 - **证据**：截图（空会话引导卡 + 点短语后输入框有字、消息区仍空）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——引导卡与三枚短语看 `src/components/ChatPanel/MessageList.tsx` 的 STARTERS 与 EmptyState；点击只填不发看 `src/components/ChatPanel/ChatPanel.tsx` 的 `onPickStarter={setInput}`。
-- **缺口补验**：无实机卡：三枚起始短语只填入不自动发送 —— 补验点：点完短语**等 5 秒**，消息区仍为空才算过（自动发送会在回车模拟或按键时触发，本卡要看的是没有发出请求）。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；无 MockGW；夹具在 backup-b9 保护下测后还原）：点「新建对话」进入空会话（session 204ddf3ad4444601b71e80c763419d3f，0 条消息），引导卡显示 Bot 图标+「和机器人说点什么」+副说明「问我任务、进度、安排，或直接让我动手（输入 / 看可用命令）」+恰三枚短语「列出我当前的任务」「把今天的安排整理成清单」「帮我写一条周报」；点第一枚后输入框出现该句、消息区仍空，等待 5 秒后 DB bot_messages 计数 0 且 bot.log 当日 0 条 llm.request；再点第二/第三枚输入框分别被替换为对应句（不叠加，草稿仅最终「帮我写一条周报」）；切到非空会话后消息区只显示历史消息、引导卡与三枚短语消失（AX 查询 0 匹配）。证据：`~/smokedata-c11-1219/artifacts/i22-*` 与 `docs/realmachine-c11-batch9-2026-12-20.md`。
 
 ### ACC-I-23 · 一次执行 = 一个新会话
 

@@ -480,4 +480,4 @@
   4. 【可核对】`grep -n "SESSION_RAIL_W = 224" src/components/ChatPanel/chatLayout.ts` 命中栏宽（2026-11-25 更正：栏宽已从 SessionRail 里的 Tailwind 类 `w-[224px]` 收进 chatLayout 的常量 `SESSION_RAIL_W`，照原文 grep 命中 0）；同文件里 `pr-3` 落在栏上、`pr-7` 落在条目第二行。
 - **证据**：截图（会话栏带像素标注 + 超长标题截断态 + 悬停态的删除键位置）
 - **失败处置**：本卡无专属审计事件，改查源码分家——`grep -n "224px" src/components/ChatPanel/SessionRail.tsx` 无命中 = 栏宽口径已改（卡片过期）；命中但机器上量出来不是 224px = 应用侧回归，开缺陷单
-- **缺口补验**：无实机卡
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；无 MockGW；夹具在 backup-b9 保护下测后还原）：截图量取会话栏右缘 x≈490–491px 与聊天主体左缘 236.8px 之差 255px÷1.13833=224.0 逻辑px；Console 实测 rail width=224、newBtn=211；最长标题会话（20 字「请严格按顺序调用工具并把每次返回文本原样」）单行省略号截断（clientWidth 167 < scrollWidth 238、行高 45）；悬停时删除键显形在第二行右端与时间同行（y≈420–432，首行标题 y≈403–414），隐藏几何 absolute/opacity=0/pointer-events=none、del y 95–115 对第二行 98–113；源码锚点：chatLayout.ts:41 SESSION_RAIL_W = 224、SessionRail.tsx:34 pr-3 在栏上、:94 pr-7 在第二行、:89 truncate 首行标题、:111 删除键 absolute bottom-1 right-1，224px 在 SessionRail.tsx 无命中。证据：`~/smokedata-c11-1219/artifacts/k21-*` 与 `docs/realmachine-c11-batch9-2026-12-20.md`。
