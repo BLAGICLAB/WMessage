@@ -183,14 +183,14 @@
   4. 记下这几轮各发了几次请求。
 - **判据**：
   1. 【可观测】第 1 步的多个读调用在**同一轮**发出：工具调用折叠行的 N/M 进度里，这几个工具名同批出现，不是「一进一出」逐个爬。
-  2. 【可审计】`<data_dir>/bot.log` 中这一轮只出现一条 `llm.request`（合并成同一轮 = 少一次请求），而不是每个读操作各一条。
+  2. 【可审计】`<data_dir>/bot.log` 中该工具轮只出现一条 `llm.request`（这一步的多个读调用在首请求一次带回；合并成同一轮 = 少一次请求，终稿请求另计——整条 trace 2 条，对比逐调用需 4 条：3 次工具轮 + 终稿），而不是每个读操作各一条。
   3. 【可观测】第 3 步（有依赖的链）**没有被合并**：先查后改分成两轮发生。
   4. 【可核对】`grep -n "并行发起互不依赖的调用" src-tauri/src/prompts/system.rs` 命中系统提示词里的并行引导条目，其点名范围含批量读文件 / 批量 grep / 批量列目录 / 批量查任务卡 / 批量建卡 / 批量改名。
   5. 【可核对】`grep -n "check_subagent\|run_python" src-tauri/src/prompts/system.rs` 显示这两个工具**不在**并行点名的合并范围内（等子 agent / 看脚本输出是天然串行）。
   6. 【可核对】安全网未松：合并只是「同一轮发」，每个调用仍逐个过工具闸——`grep -n "execute_tool" src-tauri/src/bot/dispatch.rs` 显示执行入口在进程内逐个调用（写类工具的确认弹窗仍是一次一弹）。
 - **证据**：截图（工具调用折叠行的 N/M 进度）+ `<data_dir>/bot.log` 中该轮的 `llm.request` 条数
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "llm.request" src-tauri/src` 确认事件名还在源码里；同一轮多调用照样逐个爬 = 强模型「无牙齿」（引擎本就支持多 tool_calls），按下方缺口口径记账
-- **缺口补验**：V90 同为「无牙齿（强模型）」
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b8 保护下测后还原）：步骤 1 批量读（trace 895，session `a0146ddf7b6f48b78c079b712656cb87`）mockgw 首请求 `msgs_count=2 action=tools` 一次带回 3 个 `read_text_file`，`bot.log` 行 24864-24890 该 trace 仅 2 条 `llm.request`（msgs=2→6，3 条 `tool.call` 均 turn=0，`trace.complete turns=1 tools=3`），UI 折叠块「调用工具 3/3 · Σ 8ms」三枚 `read_text_file ✓` 同批出现（判据 1/2 实证补齐）；步骤 3 依赖链（trace 896，session `3ec90fd267f843a4a205c67a4599ea48`）`query_tasks` turn=0 → `edit_task` turn=1 分两轮，4 条 `llm.request`（工具两轮 + 自检 + 终稿），未合并（判据 3）。源码锚点：`system.rs:46` 并行引导条目、`dispatch.rs:237 execute_tool` 逐调用入口、`core.rs:838 for (id, name, args) in tool_calls` 串行循环。证据：`~/smokedata-c11-1219/artifacts/e08-*` 与 `docs/realmachine-c11-batch8-2026-12-20.md`。
 
 ### ACC-E-09 · 旧轮工具结果可召回
 
@@ -359,7 +359,7 @@
   8. 【可核对】`grep -n "RESULT_CLAIM_MARKERS" -A 12 src-tauri/src/bot/registry/claims.rs` 显示结果措辞单列一份、不进执行词表（这样「1+1 的结果是 2」这类算术句不触发）。
 - **证据**：截图（每一步的气泡终态与打回提示）+ `<data_dir>/bot.log` 中守卫拦下行的 `kind` 字段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "hallucination_guard" src-tauri/src` 确认事件名还在源码里；第 1/3 步没被拦 = 两道判据没生效（应用侧缺陷），第 2/4/5 步被拦 = 判据过宽（同样是缺陷）
-- **缺口补验**：「回声」全库无命中：结果无出处与回声调用两道判据
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b8 保护下测后还原；五段各自新建对话）：① 无出处数（trace 912，session `76504ca0db2d45a9aae1fd6df0d9a108`）`run_python` 输出 1234.56、终稿「执行完毕，输出 5050。」→ `bot.log` 行 25119 `WARN | hallucination_guard | kind=声称的结果无出处: 5050`，注入提醒后续跑终稿改为「更正：刚才的 5050 没有出处。这次工具实际输出的是 1234.56。」；② 真实数对照（trace 913）终稿「执行完毕，输出 1234.56。」无 WARN 放行；③ 回声调用（trace 914，session `ae53e4869f4947e8b2b35fab390a52bd`）`run_python` 回显句 → 终稿「已核实：季度复盘文件确实存在（2026Q3）。」→ `bot.log` 行 25159 `kind=结论无工具支撑`，注入提醒要求换能读现场的工具，终稿改为道歉句；④ 回声对照（trace 915，session `dbd031cb52f74bcf9aadb1e6732951e4`）同批 `tools=[run_python, list_files]`，list_files 返回 `b8-e15-a.txt`/`b8-e15-b.txt` 后结论放行无 WARN；⑤ 让开（trace 916，session `e475e56ed42542e994e5de8fa43dfcd0`）终稿「我执行了但被拦截跑不了，按公式推算结果 5050。」放行无 WARN。本批区间仅 2 条守卫行（两类 kind 齐全、均无 repeat）。判据 7/8 grep 实证：`claims.rs:436`、`guard.rs:498/510`、`claims.rs:572 is_echo_call`、`claims.rs:309-323 RESULT_CLAIM_MARKERS` 单列。证据：`~/smokedata-c11-1219/artifacts/e15-*` 与 `docs/realmachine-c11-batch8-2026-12-20.md`。
 
 ### ACC-E-16 · 文件声称的落盘凭证闸
 

@@ -13,7 +13,7 @@
 >
 > 口径：矩阵未验行 72 条，实机要点可摘出的 72 条；其中 **L1 全过（只缺实机）9 条**、
 > **L1 也有缺 63 条**——后者实机之前先补自动化，否则跑出来的结论没有长期约束力。
-> 另有**仅 L2 的未验行 29 条**在文末第二张表（无 L1 可先核，直接按卡面跑）。
+> 另有**仅 L2 的未验行 25 条**在文末第二张表（无 L1 可先核，直接按卡面跑）。
 
 ## K 族 · 任务页 / 看板（15 行）
 
@@ -127,7 +127,7 @@
 | 6-140 | ACC-P-34 | 占用行数字与数据目录实际体积核对 | 也缺（先补自动化） |
 | 6-141 | ACC-P-35 | 超 200 条会话首屏只渲染最近 200 条、点「加载更早」补齐更早行、通知超 500 条只显示最新 | 也缺（先补自动化） |
 
-## 仅 L2 的未验行（29 行 · 无 L1 可先核，按卡面直接跑）
+## 仅 L2 的未验行（25 行 · 无 L1 可先核，按卡面直接跑）
 
 | 功能 ID | 验收卡 | 验收层 | 缺口说明（整段） |
 |---|---|---|---|
@@ -151,13 +151,9 @@
 | 3-55 | ACC-I-23 | L2 | 无实机卡：任务卡 🤖 与定时执行统一走新会话 |
 | 3-57 | ACC-E-01 | L2 | L1 已过：src-tauri/tests/llm_integration/anthropic.rs 两条集成用例覆盖续跑≤2 轮、两段拼接、无截断兜底提示与 llm.length_continued（矩阵「自动化覆盖=(无)」已过期）；缺实机：Anthropic 撞 max_tokens 后续跑拼接 + bot.log 的 llm.length_continued（attempt≤2）从未在真机撞过 |
 | 3-59 | ACC-E-03 | L2 | 10-26 新增，全库无命中：HTTP 200 流内报错按 type 归一状态码并进重试网 |
-| 3-64 | ACC-E-08 | L2 | L1 已过：llm_integration/core.rs 的 core_multiple_tool_calls_in_one_round_costs_one_round + 系统提示词并行引导条目核对（check_subagent/run_python 不在并行点名范围内）+ dispatch 逐个调用；实机 2026-10-25 M83 PASS：同 turn 三条 read_text_file、run_python 在下一 turn、未见不该并行的合并（check_subagent 恒单发）。**判据 2 缺实证**：M83 给的是 exec_spans 的 turn 号，未给「一轮只一条 llm.request」的计数（11-15 报告只提 reasoning 参数每条在案，非计数）——缺实机：bot.log 里该轮 llm.request 计数 = 1 |
 | 3-68 | ACC-E-12 | L2 | L1 已过：侧调命中主循环不 +1 轮、短历史留 in-loop、Y/N 判定（llm_integration/selfcheck.rs 四例）+ 侧调路由阈值两例（tests/intent.rs）。L1 也缺：侧调失败回落 in-loop（闸不丢）无用例（guard.rs:128 分支全仓无测）。实机已有 M79（sidecall chars=67852 verdict=pass、主循环少占一轮）；缺实机：侧调服务失败后主循环接管判定、未配侧调模型时留在主循环内判 |
-| 3-71 | ACC-E-15 | L2 | 「回声」全库无命中：结果无出处与回声调用两道判据 |
 | 4-92 | ACC-O-02 | L2 | 两段式：模型循环成功后才记已吸收 |
 | 4-93 | ACC-O-03 | L2 | 10-29 撤墙钟后口径已变：三段修复、digest 补渲染、机器判定派发即验未验 |
-| 4-94 | ACC-O-04 | L2 | user.input_normalized 全库无卡：零宽空格/BOM/CRLF 规范化未验 |
-| 4-96 | ACC-O-06 | L2 | 配置档温度覆盖模型条目温度未验 |
 | 6-113 | ACC-P-08 | L2 | L1 已过：lib.rs 的 hotkey_mods（macOS=Super|Control，其余=Control|Alt）与三键注册在位、注册失败只 warn 不阻断启动。L1 也缺：卡面无自动化用例（只有源码常量在位），判据 1–5 全是实机。缺实机：三个全局快捷键的唤起/隐藏、快速新建进标题编辑态、切主题并重开保持、被占用时照常启动只留 warn |
 | 6-114 | ACC-P-09 | L2 | L1 已过：动效 token 与过渡对称（main.css.test.ts 28 例）+ 三态主题（theme.test.ts 5 例）+ 键盘焦点环基线（main.css.test.ts 3 例：全局 :focus-visible 兜底 / 四类 nm 交互件焦点环 / --focus-ring 浅深两套顶层定义，变异 8/8 KILLED）+ 确认弹窗对话框语义与关闭按钮（ConfirmMap.test.tsx 3 例：role=dialog + aria-modal + aria-labelledby 指向可见标题、带 aria-label=关闭 的关闭按钮（行为同拒绝）、焦点移进对话框后 Tab 可达关闭/拒绝/确认，变异 6/6 KILLED）+ 聊天页当前会话 aria-current=page（ChatPanel.test.tsx 已有用例）。L1 也缺：全应用 Tab 遍历与导航特大字号省略无用例。缺实机：三态主题与跟随系统、四页 nm 控件浅深两套观感、特大字号导航省略、Tab 焦点环的实际可见性 |
 

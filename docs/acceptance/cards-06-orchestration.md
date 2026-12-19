@@ -102,7 +102,7 @@
   6. 发一条**干净**消息（无任何脏字符），查日志里**没有** `user.input_normalized` 这一条。
   7. 另测两条**不许**被清洗的：`\u{200D}`（ZWJ，拼合 emoji 序列，如 👨‍👩‍👧）与 `\u{200C}`（ZWNJ）。
 - **判据**：
-  1. 【可审计】步骤 2/3/4/5：`<data_dir>/bot.log` 中出现 `user.input_normalized`（检索命令：`grep -F "user.input_normalized" "<data_dir>/bot.log" | tail -20`），行里带 `stripped=`（被删的不可见字符个数，整数）。
+  1. 【可审计】步骤 3（内部 ZWSP 会抵后端）：`<data_dir>/bot.log` 中出现 `user.input_normalized`（检索命令：`grep -F "user.input_normalized" "<data_dir>/bot.log" | tail -20`），行里带 `stripped=`（被删的不可见字符个数，整数；ZWSP→空格不计入 stripped，实测 `stripped=0`）；步骤 2/4/5 的 BOM/CRLF/首尾空白在聊天框到达后端前已被前端 `input.trim()` 与 textarea 归一清理（`useChatSend.ts:223`），后端无改动可记、不产生这条审计（2026-12-20 实机口径）。
   2. 【可审计】步骤 6：这条干净消息**不产生** `user.input_normalized`——有改动才记，没改动不记。
   3. 【可观测】步骤 2：BOM 不影响路由，机器人回复里认得出正文（不是把 BOM 当成正文第一个字符）。
   4. 【可观测】步骤 3：零宽空格被换成**真空格**（不是被删掉导致两个词粘连）——机器人回复里两个词是分开的。
@@ -113,7 +113,7 @@
   9. 【可核对】`grep -n "normalize_user_input" src-tauri/src/bot_chat/flow.rs` 命中调用点，且该调用位于 `TurnOrigin::User` 分支内（汇报轮不改写库里的历史）。
 - **证据**：截图（机器人回复 + 库里消息的原始字节）+ `<data_dir>/bot.log` 片段（`user.input_normalized`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`user.input_normalized` grep 不到 = 卡片过期；grep 得到但日志里没有这一条 = 应用侧回归）
-- **缺口补验**：`user.input_normalized` 全库无卡：零宽空格/BOM/CRLF 规范化未验
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b8 保护下测后还原；八段新建对话，2 段弃用试输入）：步骤 2 BOM（trace 897，session `225bb9a7cf464e71a72d171e75c4af1d`）Sent 24 字、DB 23 字无 FEFF、回复「已收到：C11B8-O04-STEP2 开头BOM正文」、无审计（前端 trim 去 BOM）；步骤 3 ZWSP（trace 899，session `24cd1d1dadf0435b9a6667edda02b0d0`）DB 21 字含 1 个 U+200B、模型 user_say 与 UI 回复为真空格「中间 断开」，`bot.log` 行 24934 `user.input_normalized stripped=0`（全日志唯一一条；DB 行因先落库仍保留 U+200B，L0 只改内存副本）；步骤 4 CRLF（trace 901，session `187968b931934208ba1c82ee4d4bfe8b`，Shift+Enter 换行）DB 28 字含 1 个 LF 无 CR，无审计（`\r\n` 直接键入时 `\r` 触发发送，试输入 trace 900 弃用）；步骤 5 首尾空格（trace 902，session `e7441d9150544319876e86f2139bb365`）Sent 24 字、DB 20 字首尾无空白、无审计；步骤 6 干净消息（trace 903）无审计；步骤 7A/7B ZWJ（trace 904）2 个 U+200D 与 ZWNJ（trace 905）1 个 U+200C 库与请求均保留，UI 家庭 emoji 合成单个、波斯文保留 ZWNJ。源码锚点：`bot_chat.rs:74 INVISIBLE_JUNK`、`input.rs:61-65` ZWSP→空格、`flow.rs:333` 审计位于 `TurnOrigin::User` 分支。证据：`~/smokedata-c11-1219/artifacts/o04-*` 与 `docs/realmachine-c11-batch8-2026-12-20.md`。
 
 ### ACC-O-05 · 子 Agent 配置档管理：列表 / 导入 / 导出 / 坏文件显形
 
@@ -161,11 +161,11 @@
   2. 【可观测】步骤 5：把模型条目改成 0.1 后，点名 `validator` 的请求体里 `temperature` **仍是 `0`**（配置档恒定压过条目）。
   3. 【可观测】步骤 2：不点名配置档时，请求体里的 `temperature` 取模型条目的值（0.9），不是配置档的值——覆盖只在点名配置档时生效。
   4. 【可核对】`grep -n "fn resolve_temperature" -A 18 src-tauri/src/bot_model_loop/shell.rs` 命中优先级（配置档 > 条目级），注释里写明「采样参数不是权限，不适用只收紧」。
-  5. 【可核对】`grep -n "temperature_override" -B 4 -A 6 src-tauri/src/bot_model_loop/shell.rs` 命中注入点；`grep -n "temperature: 0" src-tauri/src/bot_onions.rs` 命中内置 validator 档的声明。
+  5. 【可核对】`grep -n "temperature_override" -B 4 -A 6 src-tauri/src/bot_model_loop/shell.rs` 命中注入点；`grep -n "temperature: 0" src-tauri/resources/onions/validator.yaml` 命中内置 validator 档声明（由 `bot_onions.rs` 的 `include_str!` 编入；`bot_onions.rs` 内只有内联测试字面量，2026-12-20 实机口径）。
   6. 【可核对】`grep -n "fn apply_inference_params" -A 8 src-tauri/src/bot_model_loop/request.rs` 命中「有值才写请求体」——未点名配置档时不写这个键。
 - **证据**：截图（模型条目温度设置 + 两次子 agent 输出）+ 抓到的请求体片段（含 `temperature` 字段）+ grep 终端输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件，改用源码检索分家：`grep -n "resolve_temperature" src-tauri/src/bot_model_loop/shell.rs` 命中 = 覆盖逻辑还在；不命中 = 卡片过期
-- **缺口补验**：配置档温度覆盖模型条目温度未验
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b8 保护下测后还原）：模型条目 MockGW 8 自带温度 0.9（设置页 AX 读出与 bot-config 一致）。步骤 2 不点名子 agent（trace 906/907，session `36f6c5515787494b9c7b6bcfcecb369f`，`sa_75289605916b410fb1e72d2e31cbe34f` profile=research、spawn_onion 空）mockgw 子 agent 请求 `temperature=0.9`；步骤 3 点名 validator（trace 908/909，session `0bbc4ef4a32d4caf9457f8700661aa98`，`sa_00dd69d5af7448e2b938fb8b0c8d19c7` profile=coder、spawn_onion=validator，`bot_onions_bound config=validator`）子 agent 请求 `temperature=0.0`（主请求 0.9）；步骤 5 设置页把条目温度改 0.1（`config.saved` 06:52:39、重开编辑框 AX 确认 0.1）后点名 validator（trace 910/911，session `64c3aaa6444d4ec394ce7739d5325f85`，`sa_eb149c331c86455b9bd9c27d823343b4`）子 agent 请求仍 `temperature=0.0`（主请求 0.1）。`subagents` 50→53 三行 succeeded、summary 三遍。源码锚点：`shell.rs:116-127 resolve_temperature`、`shell.rs:143-147/244 temperature_override`、`request.rs:70-81 apply_inference_params`、`resources/onions/validator.yaml:14`、`subagent_runner.rs:308-313`。证据：`~/smokedata-c11-1219/artifacts/o06-*` 与 `docs/realmachine-c11-batch8-2026-12-20.md`。
 
 ### ACC-O-07 · 任务图谱 = 三维星云：节点大小 / 着色 / 完成口径 / 降级
 
