@@ -320,7 +320,7 @@
   7. 【可核对】`grep -n "fn asset_dir_matches_registration_list" src-tauri/src/bot_skills/builtin.rs` 命中——资产目录与登记清单的一致性由单测守住（只放资产不登记 = 哑资产，永远不会被物化）。
 - **证据**：截图（技能列表里无 `pptx-design`）+ 物化目录两次 `ls` 输出 + <data_dir>/bot.log 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "builtin_skill_retired" src-tauri/src` 确认事件名还在源码里；**本卡是负向卡**：看到 `pptx-design` 出现在列表里就是缺陷，不是卡片过期
-- **缺口补验**：负向卡：随包分发技能清单须为空、旧物化副本启动时清掉
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，证据 `~/smokedata-c11-1219/artifacts/t10-*.txt`）：技能列表仅见用户技能 `ppt-craft-master`、无 `pptx-design`；`<data_dir>/builtin_skills/` 仅 `.DS_Store`；手工造 `zzz-old-skill/SKILL.md` 后重启，应用启动即删除该目录（`zzz-old-skill exists: NO`），`bot.log` 记 `[2026-12-19 09:11:48.502] INFO | builtin_skill_retired | skill=zzz-old-skill`，技能列表仍只有 `ppt-craft-master`；用户 `skills/` 8 个文件路径安全哈希 `e70ef8717e0249dbb13b546429b0f7d4c4c093616963b61e541ccee67e1274f3` 未变。源码锚点：`BUILTIN_SKILLS` 空数组（`builtin.rs:35`）、`builtin_skill_retired`（`:203`）、`builtin_skill_purge_failed`（`:212`）、`fn asset_dir_matches_registration_list`（`:537`）；L1 自动化 13 例在 `src-tauri/src/bot_skills/builtin.rs`。
 
 ### ACC-T-11 · 技能启用开关
 
