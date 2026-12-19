@@ -89,7 +89,7 @@
   5. 【可审计】`"~/Library/Application Support/com.renshi.wmessage/bot.log"` 出现一行 `bot_chat_rejected`，含「已有执行实例在跑（防重入拦截）」；判据是后端回的 `busy` **标记**，不是文案 —— 文案能被别的路径复述，标记不会。
 - **证据**：截图（提示行 + 无活体指示的末条）+ `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 片段（检索命令：`grep -F "bot_chat_rejected" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）+ 自动档该用例的通过输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "busy_chat_result" src-tauri/src` 确认后端仍在返 `busy` 标记（`src-tauri/src/bot_chat/flow.rs`），前端摘气泡的分支看 `src/components/ChatPanel/useChatSessionActions.ts` 里读 busy 标记的那段判断（后端返的 busy 字段为真时先摘占位气泡再补提示）。
-- **缺口补验**：实机面待验（自动面已过：`ChatPanel.send.test.tsx`「会话锁被占：拒答不当成模型答复——只显示本地提示，不落库」+ `ChatPanel.test.tsx`「busy 拒答：乐观用户行一并摘掉（后端零落行）」两例）。实机补验点：命中 busy 时**不得**出现任何助手消息落库（`select content from bot_messages where role='assistant'` 为空）、用户行同样不入库（判据 4）、拒答文案不写进下一轮上下文、bot.log 出现 bot_chat_rejected 行。
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；夹具在 backup-b5 保护下测后还原）已验：普通用户回合前端禁用输入、任务卡执行会话有 execWatchRef 围观拦截，后端锁的实机命中走「子 agent 收尾触发的后端汇报轮」（TurnOrigin::Report 经 bot_chat_inner 持 ChatGuard，前端不标 inflight）；汇报轮期间输入框可用，同会话再发「刚才那条先别管，再帮我看看时间」立即得本地提示气泡「⏳ 模型正忙，本次未生成回复，请稍后重试」，无转圈活体指示、无「这条会话正在处理上一条消息，请稍候再发。」字样、乐观用户行被摘除；`bot.log` 唯一新增 INFO bot_chat_rejected 含「已有执行实例在跑（防重入拦截）」；DB 核对 assistant 含拒答文案=0、user 含刚才那条=0、assistant 含模型正忙=0；会话最终 3 条消息（5840/5841/5844）；自动档两例（`ChatPanel.send.test.tsx` 会话锁被占、`ChatPanel.test.tsx` busy 拒答）均 1 passed。
 
 ### ACC-I-05 · 注入块并进本轮用户消息，保住缓存前缀
 
@@ -110,7 +110,7 @@
   5. 【可审计】历史超预算被裁时 `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 出现 `chat.history_truncated`（带 `dropped` 与 `budget` 字段），裁切点是预算的 70%（常量 HISTORY_TRUNCATE_TARGET_PCT，见 `src-tauri/src/bot/constants.rs`），不是贴着预算边裁。
 - **证据**：截图（聊天页水位条的缓存读取量）+ `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 片段（检索命令：`grep -F "llm.usage" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）+ sqlite 查询输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "llm.usage" src-tauri/src` 确认事件名还在源码里；注入拼装口径看 `src-tauri/src/bot_chat/inject.rs`（并进末条 + 分隔符两个空行）。
-- **缺口补验**：V88 recency 护栏实测「无牙齿（强模型）」 —— 补验点：同一会话连续两轮，第 2 轮的注入块必须排在用户原话**前面**；强模型下若原话被挤到中间，判失败。截断滞回（70%）需把会话聊到超预算才看得到，未触发则本条只记前半段结论。
+- **缺口补验**：实机 2026-12-19（macOS arm64；本地 MockGW；OpenAI 兼容 usage 固定 prompt 1500/cached 1200/completion 40；夹具在 backup-b5 保护下测后还原）已验：V88 recency 通过——同一会话 11 轮（消息 5853-5874 共 22 行、无 system 行）每轮末条消息均为【系统背景】注入块在前、【用户发言】+空行+用户原话在最后；user 行含注入标记=0、末条 user 仅原话；mock 请求 msgs_count 2→22 逐轮 +2（11 条 `llm.request` 同步单调）；11 条 `llm.usage` 均 input_tokens=300、output_tokens=40、cache_read_tokens=1200、cache_hit_pct=80；水位条 4/8/11 轮为「Σ 6.2K 缓存 4.8K/0 · 5%」「Σ 12.3K 缓存 9.6K/0 · 5%」「Σ 16.9K 缓存 13.2K/0 · 5%」；自动档 `cargo test --lib inject` 31 passed。截断滞回（70%）因 11 轮短消息远低于预算（HISTORY_BUDGET_CHARS=128000，`chat.history_truncated` 新增 0 行）未触发，按本条注记只记前半段结论。
 
 ### ACC-I-06 · 助手气泡承载本轮全部执行态
 
