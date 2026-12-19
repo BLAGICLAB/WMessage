@@ -817,6 +817,8 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
         setTurnRollbackAnchor(null);
       } catch (e) {
         addHint(`撤回失败：${formatCommandError(e)}`);
+        // 失败也要关弹层：错误已内联在对话里，遮罩留着会挡住提示
+        setTurnRollbackAnchor(null);
         // 失败文案已在气泡内联，静默记录即可，避免再弹一次错误对话框
         handleCommandError(e, "bot_turn_rollback", { silent: true });
       } finally {

@@ -250,6 +250,39 @@ describe("ChatPanel", () => {
     expect(screen.queryByText(/撤回失败：undefined/)).toBeNull();
   });
 
+  it("撤回失败：弹层自动关闭、撤回入口恢复可再次打开", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page") {
+        return {
+          rows: [
+            { msgId: "h1", role: "user", content: "原始提问" },
+            { msgId: "h2", role: "assistant", content: "可撤回回复" },
+          ],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      }
+      if (cmd === "bot_turn_rollback") throw new Error("磁盘只读");
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("可撤回回复")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /撤回到此/ }));
+    expect(await screen.findByText("撤回到这条消息发出时？")).toBeInTheDocument();
+    await user.click(screen.getByText("只撤文件改动（对话不动）"));
+    await waitFor(() => {
+      expect(screen.getByText(/撤回失败：磁盘只读/)).toBeInTheDocument();
+    });
+    // 失败后弹层必须自动关闭：留下的遮罩会挡住内联错误并强迫用户手动取消
+    expect(screen.queryByText("撤回到这条消息发出时？")).toBeNull();
+    // 失败提示也会渲染一条助手气泡，撤回入口按原回复（首个）定位
+    const again = screen.getAllByRole("button", { name: /撤回到此/ })[0];
+    expect(again).toBeEnabled();
+    await user.click(again);
+    expect(await screen.findByText("撤回到这条消息发出时？")).toBeInTheDocument();
+  });
+
   it("本地提示不进历史库、不进模型上下文（/stop 无在途 → 提示 → 再发一条）", async () => {
     const user = userEvent.setup();
     render(<ChatPanel {...defaultProps} />);
