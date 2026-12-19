@@ -48,7 +48,7 @@
   6. 【可观测】前端 `LLM_API_ERROR` 的兜底提示**不是**「请稍后重试」，而是「请检查 API 配置与账户状态后再重试」。
 - **证据**：截图（402/400 两轮气泡文案逐字）+ `<data_dir>/bot.log` 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "llm.response" src-tauri/src` 确认事件名还在源码里；气泡甩原始 JSON = 应用侧缺陷（人话化未生效），气泡文案对但日志里还有 JSON = 审计侧漏脱敏
-- **缺口补验**：—
+- **缺口补验**：2026-12-19 实机回填（macOS arm64；本地 MockGW 免鉴权 openai 形状 mock-gpt；配置与数据夹具在 backup-b4 保护下测后还原）：402/401/403/404/429/500/400 逐码气泡与判据一致——402 为「⚠️ 大模型 API 错误 402：账户余额或额度不足：请到厂商控制台充值，或在设置页切换其他大模型（上游：账户余额不足）」且无 `insufficient_balance_error` 或原始 JSON；401/403/404/429/500 文案逐字对；400 无状态码指引、仅上游原句并截断到 160 字（气泡总长 178 = 前缀 18 + 160）；429/500 各重试 2 次共 3 请求；`bot.log` 每轮 `llm.response` 带 `code=LLM_API_ERROR`、`recoverable=true`、`status=<码>`，`grep -F insufficient_balance_error` 0 命中、`grep -F '{"type":"error"'` 0 命中；`errorHandler.ts` 的 `LLM_API_ERROR` 兜底为「请检查 API 配置与账户状态后再重试」。证据：`~/smokedata-c11-1219/artifacts/e02-*` 与 `docs/realmachine-c11-batch4-2026-12-19.md`。
 
 ### ACC-E-03 · 200 流内错误也进重试网
 
@@ -146,7 +146,7 @@
   9. 【可核对】`grep -n "claimed_executed_tools" src-tauri/src/bot/registry/claims.rs` 命中「执行措辞与工具名落在同一句」的点名判据实现；`grep -n "subagent_spawned" src-tauri/src/bot_model_loop/guard.rs` 命中「派过子 agent → 点名判据整档让开」。
 - **证据**：截图（每一步的气泡终态与打回提示）+ `<data_dir>/bot.log` 中守卫拦下行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "hallucination_guard" src-tauri/src` 确认事件名还在源码里；谎报被原样交给用户 = 守卫没生效（应用侧缺陷），第 6/7 步被误伤 = 触发层过宽（同样是缺陷）
-- **缺口补验**：点名判据、中文别名表、子 agent 保守让开、入参不参与判决四项未验
+- **缺口补验**：2026-12-19 实机回填（macOS arm64；本地 MockGW；每步新会话隔离；夹具在 backup-b4 保护下测后还原）：步骤 1 零凭证谎报被守卫打回（`hallucination_guard` kind=声称已执行但本次提问零凭证）→ 注入系统提示 → 真实调 get_current_time → 终稿只含真实回执（气泡不可见首轮谎报）；步骤 3「工具调用结果：/ - run_python：调用失败」不拦（1 请求）；步骤 4「- create_word：✅ 调用成功」被拦（kind=声称已执行但无对应凭证: create_word）→ 二轮改口交付；步骤 5「子 agent 跑完了」被拦并映射 `spawn_subagent`（kind=声称已执行但无对应凭证: spawn_subagent）→ 二轮改口交付；步骤 6「- run_python：调用失败」不拦；步骤 7 `create_task` 真实成功（tasks 行 C11B4-E06-STEP7-ARG-ORIG）+ 正文把标题改写成 ALTERED 不拦（有成功凭证，入参不参与判决）。源码锚点：`TOOL_ALIASES` 含「子 agent」「子代理」「subagent」→ `spawn_subagent`、`claimed_executed_tools` 同句点名+成功符号判据、`subagent_spawned` 让开条件。**仍缺 L2**：派过子 agent 后点名判据整档让开（现由 L1 `src-tauri/tests/llm_integration/guard.rs`「子 agent 让开」例覆盖）。证据：`~/smokedata-c11-1219/artifacts/e06-*` 与 `docs/realmachine-c11-batch4-2026-12-19.md`。
 
 ### ACC-E-07 · 易错工具的 schema 里带真实示例
 
@@ -316,7 +316,7 @@
 ### ACC-E-14 · 自检判定字样不是答复
 
 - **SPEC**：3-70
-- **层级**：L1+L2（L1 自动化：无；实机档见下）
+- **层级**：L1+L2（L1 自动化 `src-tauri/tests/llm_integration/selfcheck.rs`；实机档见下）
 - **历史卡**：M26（`docs/realmachine-mutation-test-2026-10-23.md`）
 - **前置**：可编排的 mock 网关可让模型在**自检问句悬着**时补回一个单字 Y；应用已启动；机器人总开关已打开
 - **步骤**：
@@ -334,7 +334,7 @@
   7. 【可核对】`grep -n "selfcheck_question_pending" src-tauri/src/bot_model_loop/finalize.rs` 显示出口闸的判据是「自检问句此刻仍悬着」而不是「本提问问过自检」。
 - **证据**：截图（第 1 步的裸 `Y` 交付态 + 第 3 步的续跑态 + 第 4 步的兜底说明态）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rn "MAX_LATE_VERDICT_RETRIES" src-tauri/src` 确认额度常量还在源码里；第 1 步的裸 `Y` 被劫走 = 作用域判据写错（应用侧缺陷），第 3 步的 `Y` 成了终稿 = 出口闸没生效（应用侧缺陷）
-- **缺口补验**：—
+- **缺口补验**：2026-12-19 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b4 保护下测后还原）：步骤 1 用户消息含「Y 或 N」→ mock 返回裸 `Y` 原样交付（DB 5863=`Y`，1 请求无拦截）；步骤 2/3 `create_task` 成功后自检问句悬着，mock 用 `get_current_time` 行动代答，隔轮补 `Y` 触发迟到判定 1/2 并流式显示「✅ 自检通过」，回合续跑到第 4 请求交出真实结果（DB 5865=「任务「C11B4-E14-STEP2-TASK」已创建，当前时间也已核对。以上是真实核对后的结果。」，4 次请求）；步骤 4 连续三次只回 `Y`，追问 2/2 用尽后落兜底句「（模型只回了自检判定「Y」，没有给出可读的结果）」（DB 5867，5 次请求）。源码锚点：`MAX_LATE_VERDICT_RETRIES`=2、`user_demands_yn_answer` 跳过注入锚点并匹配 y/n 或 y 或 n、出口闸以 `selfcheck_question_pending` 悬着为判据。证据：`~/smokedata-c11-1219/artifacts/e14-*` 与 `docs/realmachine-c11-batch4-2026-12-19.md`。
 
 ### ACC-E-15 · 内容轴的两道判据
 

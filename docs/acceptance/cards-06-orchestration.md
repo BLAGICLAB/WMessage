@@ -207,13 +207,13 @@
 - **历史卡**：M61（全）
 - **前置**：机器人总开关已开；已配可用模型；至少跑过一轮长对话（轮数越多缓存命中越多）
 - **步骤**：
-  1. 设置页 → 「词元统计」分区；看汇总行的两格：「累计缓存未命中」与「累计缓存命中」。
+  1. 设置页 → 「词元统计」分区；看汇总行最前面的两格：「累计缓存未命中」与「累计缓存命中」。
   2. 聊天里跑几轮（每轮把上一轮的历史带回去），看聊天页会话水位条上的数字分档。
   3. 开一次执行详情（点某个回合的「执行轨迹」），看 token 数后面的缓存读/写两档。
   4. 直接查库：读 `exec_traces` 表某几行的 `prompt_tokens` / `cache_read_tokens` / `cache_write_tokens` 三列。
   5. 查一个 OpenAI 形状的模型条目（若只有 Anthropic 形状则跳过本步，记录跳过理由）。
 - **判据**：
-  1. 【可观测】步骤 1：汇总行恰好两格并列——「累计缓存未命中」与「累计缓存命中」；缓存命中**没有**被并进「未命中」那一格。
+  1. 【可观测】步骤 1：汇总行共五格（现行 UI），前两格并列——「累计缓存未命中」与「累计缓存命中」，后三格为「峰值缓存未命中」「执行次数」「当前 / 最长连续」；缓存命中**没有**被并进「未命中」那一格。
   2. 【可观测】步骤 2：水位条上缓存读/写是**单列**，不折进输入/输出；当前 prompt 体量按「最近一轮 input + cache read」算（长会话里 input 只剩增量，cache read 是大头）。
   3. 【可观测】步骤 3：执行详情弹窗在 token 数之后附「缓存读 / 缓存写」两档，不是合并成一个总数。
   4. 【可核对】步骤 4：`exec_traces` 表存在 `cache_read_tokens` 与 `cache_write_tokens` 两列，且它们**不是** `prompt_tokens` 的一部分——某行 `prompt_tokens` 小于该次请求的总输入量时，差额正好落在缓存列上。
@@ -221,9 +221,9 @@
   6. 【可核对】`grep -n "stream_options" -B 3 -A 8 src-tauri/src/bot_model_loop/request.rs` 命中两处：请求侧带 `include_usage` 索取末块 usage；网关不认时收到 400 即降级（摘字段原样重发、该次不记用量）。
   7. 【可核对】`grep -n "llm.stream_options_unsupported" src-tauri/src/bot_model_loop/request.rs` 命中降级审计事件名（该事件在 `docs/acceptance/event-names.md` 白名单内）。
   8. 【可审计】用过 OpenAI 形状模型且网关不支持 `stream_options` 时，`<data_dir>/bot.log` 中出现 `llm.stream_options_unsupported`（检索命令：`grep -F "llm.stream_options_unsupported" "<data_dir>/bot.log" | tail -20`）。
-- **证据**：截图（词元统计汇总两格 + 水位条分档 + 执行详情缓存两档）+ `exec_traces` 三列的查询输出 + `<data_dir>/bot.log` 片段
+- **证据**：截图（词元统计汇总前两格 + 水位条分档 + 执行详情缓存两档）+ `exec_traces` 三列的查询输出 + `<data_dir>/bot.log` 片段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`llm.stream_options_unsupported` grep 不到 = 卡片过期）
-- **缺口补验**：—
+- **缺口补验**：2026-12-19 实机回填（macOS arm64；本地 MockGW 免鉴权 openai 形状 mock-gpt、contextK=2；配置与数据夹具在 backup-b4 保护下测后还原）：设置页词元统计汇总五格中前两格显示「28.3 万 累计缓存未命中」「443.2 万 累计缓存命中」，与 DB 聚合（prompt+completion=282739、cache_read+cache_write=4432023）一致，缓存未折进未命中（否则应显示 471.5 万）；同会话三轮水位条：s1 降级成功无 usage → 水位条隐藏，s2 显示「Σ 1.0K 缓存 800/0」50%，s3 显示「Σ 2.6K 缓存 2.0K/0」75%（缓存单列，最近 prompt=input+cache read=300+1200=1500/2000）；s3 点「执行轨迹」→ 执行详情显示「tokens 300/40 · 缓存 1200/0」（源 title 语义为「tokens 输入 300 / 输出 40 · 缓存读 1200 / 缓存写 0」）；`exec_traces` 911/912/913 行为 0/0/0/0、200/30/800/0、300/40/1200/0（trace 913 对应上游 prompt 1500+cached 1200 → 落库 prompt 300 与缓存 1200，差额落在缓存列）；s1 首请求带 stream_options 收 400 → 摘字段重发成功且该次不记用量，`bot.log` 出现 WARN `llm.stream_options_unsupported | status=400`，s2/s3 新回合重新探测带 usage 成功。卡片步骤 1 与判据 1 的「汇总行恰好两格」与现行五格 UI 不符，已同批更正为「五格中前两格并列」。证据：`~/smokedata-c11-1219/artifacts/o08-*` 与 `docs/realmachine-c11-batch4-2026-12-19.md`。
 
 ### ACC-O-09 · Agent 透明化：执行详情 / 通知中心 / 痕迹保留期清扫
 
