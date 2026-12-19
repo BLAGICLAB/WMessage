@@ -50,6 +50,7 @@ DOCS = [
     ROOT / "docs/realmachine-c13-smoke-test-2026-12-19.md",
     ROOT / "docs/realmachine-c11-batch1-2026-12-19.md",
     ROOT / "docs/realmachine-c11-batch2-2026-12-19.md",
+    ROOT / "docs/realmachine-c11-batch3-2026-12-19.md",
     ROOT / "docs/WORK-ITEM-REDESIGN-PLAN-2026-11-04.md",
     ROOT / "docs/ACCEPTANCE-PLAN-2026-10-30.md",
     ROOT / "docs/agent-audit-sop-zcode.md",

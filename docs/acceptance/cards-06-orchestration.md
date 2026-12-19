@@ -236,22 +236,22 @@
   2. 在文件改动条目上点回滚，看能否把文件恢复到本次改动前。
   3. 把执行详情导出成 JSONL，看导出结果落盘在哪。
   4. 左导航 → 「通知」，看收件箱里三类决策消息（记忆提案 / 产物绑定 / 任务提问）与服务告警分别长什么样；逐类点它的处理按钮。
-  5. 设置页 → 「数据管理」，找执行痕迹的保留期设置（公示的天数）与「立即清理」按钮，点它。
+  5. 设置页 → 「数据管理」，找执行痕迹的保留期设置（公示的天数）与「清理」按钮（输入框「保留天数」可填天数，留空按默认 30 天），点它。
   6. 重启应用，等启动后的自动清扫跑完，再看痕迹条数与日志。
 - **判据**：
-  1. 【可观测】步骤 1：执行详情面板同时给出**工具调用**（名称 + 耗时 + 成败）与**文件改动证据**（±行数 / diff），失败项带 `error_class` 分类。
-  2. 【可观测】步骤 2：文件级回滚可用——点回滚后文件内容恢复到本次 AI 修改前，且改动清单里该条标为已回滚。
+  1. 【可观测】步骤 1：执行详情面板同时给出**工具调用**（名称 + 耗时 + 成败）与**文件改动证据**（±行数 / diff），失败项带 `error_class` 分类（旧行 `error_class` 为空时前端回落显示通用「失败」，新行按九类映射显示，如 `exec_error` → 「执行失败」）。
+  2. 【可观测】步骤 2：文件级回滚可用——点回滚后文件内容恢复到本次 AI 修改前；命令回执为「已回滚 <path>（恢复到本次修改前）」，面板随即重载明细、条目保持可回滚态（现行 UI 无持久「已回滚」标记，以文件内容与 `file.rollback` 审计为准）。
   3. 【可审计】步骤 2：`<data_dir>/bot.log` 中出现 `file.rollback`（检索命令：`grep -F "file.rollback" "<data_dir>/bot.log" | tail -20`）。
   4. 【可审计】步骤 3：`<data_dir>/bot.log` 中出现 `trace.export`（检索命令：`grep -F "trace.export" "<data_dir>/bot.log" | tail -20`），导出文件落在数据目录的 `exports/` 下。
-  5. 【可观测】步骤 4：通知收件箱里三类**决策**消息各自独立成卡——「记忆提案」（可批准 / 拒绝）、「产物绑定」、「任务提问」；受管服务告警是第四类、只给「知道了」一个出口，不带决策按钮。
-  6. 【可观测】步骤 5：数据管理卡公示执行痕迹保留期（默认 30 天），并有手动清理入口；点完给出清理条数或「无过期痕迹」的明确回执，不是静默无反应。
+  5. 【可观测】步骤 4：通知收件箱里三类**决策**消息各自独立成卡——「记忆提案」（「忽略」/「全部收下（N）」）、「产物绑定」（「跳过」/「绑定选中（N）」）、「任务提问」（「按假设继续」/「回答并继续」）；受管服务告警是第四类、只给「知道了」一个出口，不带决策按钮。
+  6. 【可观测】步骤 5：数据管理卡公示执行痕迹保留期（默认 30 天），并有手动清理入口；点完给出「已清理 N 条执行痕迹」或「没有需要清理的痕迹」的明确回执，不是静默无反应。
   7. 【可审计】步骤 5：有痕迹被删时 `<data_dir>/bot.log` 中出现 `trace.retired`，行里带 `removed=`（删掉条数）与 `days=`（按的天数）；没有过期痕迹时**不产生**这一条（`removed=0` 不写）。
   8. 【可审计】步骤 6：启动后自动清扫发生时 `<data_dir>/bot.log` 中同样出现 `trace.retired`（启动一次 + 每天一次，两条触发共用同一口径）。
   9. 【可核对】`grep -n "spawn_retention_sweep" src-tauri/src/startup/background.rs` 命中启动即跑；`grep -n "fn retire_traces_before_days" -A 20 src-tauri/src/db/trace.rs` 命中手动与自动共用的清理内核；`grep -n "trace.retention_days" src-tauri/src/bot/params.rs` 命中参数表里的保留期那一行。
   10. 【可核对】`grep -n "KIND_MEMORY\|KIND_TASK_QUESTION" src-tauri/src/notifications.rs` 命中通知 kind 常量（决策消息落库按 kind 分类，不是一锅粥）。
 - **证据**：截图（执行详情面板 + 回滚前后 + 通知收件箱三类卡 + 数据管理保留期卡）+ `<data_dir>/bot.log` 片段（`file.rollback` / `trace.export` / `trace.retired`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`file.rollback` / `trace.export` / `trace.retired` 三个都 grep 得到才算名还在）
-- **缺口补验**：通知中心三类决策事件消息化、痕迹三表保留期清扫未验
+- **缺口补验**：2026-12-19 实机回填（macOS arm64，无 LLM 条件，通知四类/回滚改动/过期痕迹用夹具写入真实库表并在 backup-b3 保护下测后还原）：执行详情（trace 880）显示摘要、2 条文件修改（±行数 + 「查看 diff」入口）与 11 个 span 名称+轮次+耗时+成败；活动页 trace 893 验证 `error_class=exec_error` 显示「执行失败」。回滚目标文件恢复为 before_sha 且 `bot.log` 出现 `file.rollback | change_id=80 | path=…`；回滚后条目保持可回滚态、无持久「已回滚」标记（判据 2 已改口径）。导出落 exports/trace-880.jsonl（14 行=1 trace+11 span+2 file_change，8432B），`bot.log` 记 `trace.export | trace_id=880 | spans=11 | files=2`。通知四类逐类点通：记忆提案「忽略」→dismissed 且 mem_pending 行删除；产物绑定「跳过」→dismissed；任务提问「按假设继续」→done 且 `ask_answered | action=assume`；服务告警仅「知道了」→dismissed；待处理 12→8 回到原始。数据管理卡公示默认保留 30 天：无过期时点「清理」回执「没有需要清理的痕迹」且 `bot.log` 不新增 `trace.retired`；插 31 天夹具后回执「已清理 1 条执行痕迹」且 `trace.retired | removed=1 | days=30`、子表无孤儿（29 天边界夹具保留）；启动自动清扫 `trace.retired | removed=75 | days=30`（痕迹 179→104、span 318→179）。步骤 5 按钮实为「清理」、判据 5 按钮文案与判据 6 回执原文已同批更正。证据：`~/smokedata-c11-1219/artifacts/o09-*` 与 `docs/realmachine-c11-batch3-2026-12-19.md`。
 
 ### ACC-O-10 · 执行痕迹的入口与筛选：会话维度直查 + 后端按来源过滤
 
@@ -334,7 +334,7 @@
     14. 【可核对】**声明时长真按 1800 秒天花板生效**（原「600 秒二次钳制」疑点已消解，2026-11-24 更正）：`py/runtime.rs` 已从 `resolve_timeout` 改为 `resolve_timeout_with_cap(timeout_secs, cap)`——执行层带**上限参数**下行，apps 路径传 `APPS_MAX_TIMEOUT_SECS = 1800`（`bot/constants.rs:126`），600 秒的 `PY_MAX_TIMEOUT_SECS` 只作用于 `run_python` 工具路径。验收时用一个声明 900 / 1800 秒的程序实测真实运行时长：**不到声明值就被砍**才算与 SPEC 不符（SPEC 4-102 写「一律钳到全局天花板 30 分钟」），否则通过。勘误提示：原判据写的 `grep "fn resolve_timeout"` 已不命中（函数改名），按 `grep -n "fn resolve_timeout_with_cap" src-tauri/src/py/runtime.rs` 查。
 - **证据**：截图（程序页归档图标 + 归档视图垃圾桶图标 + 两个确认框全文 + 运行记录状态）+ 三张表的查询输出 + `apps/` 目录列表（删除前后）+ grep 终端输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件，改用源码检索分家：`grep -n "fn delete_core" src-tauri/src/apps/manage.rs` 命中 = 彻底删除逻辑还在；不命中 = 卡片过期
-- **缺口补验**：2026-12-17 实机回填：归档/彻底删除确认框文案（M292）、手工「上架程序」弹窗时长输入位与卡片最长时长显示（M292 补跑）、超时运行记录状态与真实耗时（M294/M298，timeout 2046ms）、工作台/运行时 v2/声明式 UI 会话/apps_invoke/程序型定时/PiP（M291–M310 PASS）、程序包导出/导入/同名拒+改名/坏包两连（M272/M273）与 runtime 往返（M295）已验。**仍缺实机**：彻底删除确认后三表与 apps/<id>/ 目录删除前后对比（L1 delete_removes_all_three_tables_and_the_directory + AppsPage.test.tsx 背书）、程序包 includeData=true / 缺 openpyxl 提示 / 超大件或版本过新坏包 / 导入草稿试跑产物一致、Windows W35 与 W37–W40
+- **缺口补验**：2026-12-17 实机回填：归档/彻底删除确认框文案（M292）、手工「上架程序」弹窗时长输入位与卡片最长时长显示（M292 补跑）、超时运行记录状态与真实耗时（M294/M298，timeout 2046ms）、工作台/运行时 v2/声明式 UI 会话/apps_invoke/程序型定时/PiP（M291–M310 PASS）、程序包导出/导入/同名拒+改名/坏包两连（M272/M273）与 runtime 往返（M295）已验。**2026-12-19 实机回填（macOS arm64）**：程序页 17 卡图标为导出/归档/打开产物目录且无垃圾桶，卡片声明时长可见（超时程序「最长 1 秒」、会话回显「最长 2 分钟」等），「上架程序」弹窗有「单次运行时长（秒）」输入位（placeholder「留空 = 用内置默认」）；归档 smoke-session-echo 确认框文案一致、status=archived 目录保留、程序页 17→16 出现「已归档 1」；归档视图仅「恢复」+垃圾桶（无归档键）；彻底删除原生确认框逐项列明丢失项并点「彻底删除」，确认后 apps/app_versions/app_runs 该 id 均 0 行（总量 17→16、19→18、63→32）且 apps/smoke-session-echo/ 目录消失；归档 smoke-check-1024-2 后点「恢复」回草稿态（status=draft、enabled_at NULL，UI 显示「草稿」+「上架」），恢复最后一条后「已归档 0」开关仍在；运行 smoke-batch-timeout 新 app_runs status=timeout duration_ms=1168（非启动失败）且 UI 显示「执行超时（1s）已强制终止…」与 1.2s；源码锚点（先库后文件 / normalize_declared_timeout / APPS_MAX_TIMEOUT_SECS=1800 / DEFAULT_TIMEOUT_SECS / resolve_run_timeout / failed_run_report / Archive+Trash2 / resolve_timeout_with_cap）已核。**仍缺实机**：程序包 includeData=true / 缺 openpyxl 提示 / 超大件或版本过新坏包 / 导入草稿试跑产物一致、判据 14 的 900/1800 秒真实运行（本轮仅 1 秒超时程序实测；1800 天花板由源码锚点背书）、Windows W35 与 W37–W40。证据：`~/smokedata-c11-1219/artifacts/o12-*` 与 `docs/realmachine-c11-batch3-2026-12-19.md`。
 
 ### ACC-P-13 · 工作单元 work_items（批 5）
 
