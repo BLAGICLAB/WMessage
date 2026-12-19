@@ -141,7 +141,7 @@
 - **步骤**：
   1. 发一句要求写文件的请求（例如「用 run_python 在产物目录写一份 说明.md 和一份 data.csv，并在回复里点名 说明.md 的绝对路径」）。
   2. 看这条助手气泡下方的区域。
-  3. 再发一句要求写文件但**不许在正文点名**的请求（例如「用 run_python 在产物目录写一份 secret.txt」，回复里不要提它）。
+  3. 再发一句要求写文件但**不许在正文点名**的请求（例如「用 run_python 在产物目录写一份 secret.txt」，回复里不要提它；此时 .txt 属交付物形态会直接挂 chip；若要验空态行，需写只有脚本等非交付物形态的产物，如 onlyscript.py）。
   4. 再发一句完全不改文件的请求（例如「回答：1+1=？」）。
   5. 点交付物条目，看右侧栏跳到哪一面。
 - **判据**：
@@ -149,11 +149,11 @@
   2. 【可观测】正文点名的交付物**不过形态过滤**：配套说明文档（.md）与表格（.csv）同样挂上，不做主 / 辅分档。
   3. 【可观测】交付物 ≤2 个时直接平铺成条目；>2 个时折叠成一行「交付物 N ▾」，点开才列条目。
   4. 【可观测】存在性探测：挂上的条目点得开（文件确实在盘上）；不存在的路径不挂。
-  5. 【可观测】空态两态分得开：第 3 步显示一行「本轮有 N 个产物未在回复中列出」（N 取 produced 总数，含被形态过滤掉的脚本），第 4 步**什么都不显示**（不留空行）。
-  6. 【可观测】点交付物条目 → 右侧栏打开、切到「交付物」子页并就地预览该文件（一次跳转，不先跳列表）；文本直接预览，二进制给「用系统默认程序打开」。
+  5. 【可观测】空态两态分得开：produced 中**交付物形态**（`FILE_EXTS` 如 .txt / .md / .csv / .png）即使正文没点名也会直接挂 chip；只有脚本等非交付物形态被过滤。仅当 `probed.items` 为空且 `produced.length > 0` 时显示一行「本轮有 N 个产物未在回复中列出」（N 取 produced 总数）；第 4 步无产物时**什么都不显示**（不留空行）。点名后若文件被删、重挂载重新 probe 缺失的 declared 被丢弃，若 produced 仍有条目则转空态行。
+  6. 【可观测】点交付物条目 → 右侧栏打开并切到「文件」tab 直接进入该文件的预览页（一次跳转，不先跳文件列表；文本与二进制都在此预览页）；文本直接预览，二进制给「用系统默认程序打开」。
 - **证据**：截图（交付物区平铺态 / 折叠态 / 空态提示 / 右侧栏预览）+ 产物目录清单
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——清单口径看 `src/lib/deliverables.ts`（正文自报 ∪ 新产生兜底 + 形态过滤），气泡渲染看 `src/components/ChatPanel/MessageList.tsx` 的 DeliverableArea。
-- **缺口补验**：**L1 已验（2026-11-25）**：正文自报 ∪ 新产生合流、形态过滤（.py 脚本不进）、存在性探测（磁盘上不存在的路径不挂）、空态提示、chip 形态、点交付物走预览（MessageList.deliverable.test.tsx 7 例）；判据的「超过 2 个交付物折叠成『交付物 N ▾』」（同文件两例：>2 折叠且折叠态不渲染清单、≤2 直接平铺无折叠按钮——2026-11-25 新增）。**仍缺**：折叠态的实际观感；实机全卡未跑——补验点：第 2 步必须同时含「正文点名的 .md」与「新产生但没点名的 .txt」，两者去向不同（前者挂条目、后者走空态提示）；存在性探测用「先让模型点名一个随后删掉的文件」复核（条目应不挂）
+- **缺口补验**：**已验（2026-12-19 第六批实机，L1+L2 全过；夹具在 backup-b6 保护下测后还原）**：八个子用例各新建会话（消息 5856-5871，traces 904-911）：① 点名 c11b6-说明.md + c11b6-data.csv → 平铺 2 chip，正文未点名的 c11b6-gen.py 不出现；② 点名 3 份报告 → 折叠「交付物 3 ▾」，点开变「交付物 3 ▴」列出三 chip；③ 点 c11b6-preview.png chip → 右栏「文件」tab 一步进入预览页（非文件列表；判据 6 旧文案「交付物子页」已按实测改为「文件」tab），显示二进制警示「⚠ 这是二进制文件（图片、PDF、Office 文档等），无法在栏内预览内容」+「用系统默认程序打开」+「← 返回文件列表」；④ 写 secret.txt + helper.py 不点名 → 实测挂起「c11b6-secret.txt」chip、仅 .py 被过滤（无空态；旧卡判据 5 预期已按实测改写）；⑤ 只写 onlyscript.py 不点名 → 无 chip、空态行「📄 本轮有 1 个产物未在回复中列出」（N=1=produced 总数）；⑥ 无文件回复「1+1=2。」→ 无交付物区无空态行；⑦ 点名存在的 c11b6-ok.md 与不存在的 c11b6-gone.md → 只挂前者（存在性探测），点开右栏文本预览（只读快照提示）；⑧ 生成并点名 c11b6-vanish.md → chip 出现，外部删除后切走再切回 → chip 消失并转空态行「本轮有 1 个产物未在回复中列出」（重挂载重新 probe，缺失 declared 被丢弃、produced 仍 1 条）。源码锚点：`deliverables.ts` mergeDeliverables / pickDeliverableShaped、`MessageList.tsx` DeliverableArea（空态条件）、`openTarget.ts` extractFilePaths、`useDeliverables.ts` probe、ChatPanel openFilePreview。证据：`~/smokedata-c11-1219/artifacts/i07-*`（`i07-ui-evidence.txt`、`i07-source-anchors.txt`）。
 
 ### ACC-I-08 · 叫停后不留活体气泡
 
@@ -237,7 +237,7 @@
   6. 【可观测】用户气泡不参与该机制（用户消息内容静态，无跳宽）。
 - **证据**：截图（同一条气泡在「工具跑着」与「工具跑完」两帧的宽度对比 + 收窄窗口后的一帧）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——测量与写回逻辑看 `src/components/ChatPanel/stickyBubbleWidth.ts`（ResizeObserver + `min(下限px, BUBBLE_MAX_W_PCT%)`）。
-- **缺口补验**：—（本行历史覆盖度为「全」；补验点：第 2 步必须有一帧明显变宽（工具名较长时最宽），否则「只增不减」验不出来——用 `read_text_file` 读长路径这类会撑宽的调用来造宽度差）。
+- **缺口补验**：**已验（2026-12-19 第六批实机，L1+L2 全过；夹具在 backup-b6 保护下测后还原）**：会话 e801a8e25ef24d6dbd31bc0164dedb57（trace 912，run_python sleep 8s；宿主截图固定 1366 px 宽，按窗口比例缩放量宽）。帧 A（运行中：「正在思考·第 1 轮 1s」+「调用工具 0/1 · 正在跑 run_python」）助手气泡逻辑宽 265.3pt；帧 B（完成后「调用工具 1/1 · Σ 8.1s」+「完成」）284.6pt（+19.3pt，只增不减）；帧 C（切到「I07 用例8」再切回）仍 284.6pt（未缩回，下限保留）；帧 D（窗口设 960x800，`computer_window_set_frame` 回报 did not settle 但 `computer_window_list` 实测 w33 bounds 960x800 已生效）助手气泡 191.2pt（较 B 缩约 32.8%，占列可用宽 228.2pt 的 83.8% ≤ 85% 上限）；用户气泡同帧仍按 85% 上限（194.0pt），不参与粘性下限。源码锚点：stickyBubbleWidth.ts 的 `min(ceil(floor)px, 85%)`（BUBBLE_MAX_W_PCT=85，constants.ts:51）、ResizeObserver、avail<=0 不写下限、avail 变化先收回下限；stickyBubbleWidth.test.tsx 7 例。证据：`~/smokedata-c11-1219/artifacts/i11-ui-evidence.txt`、`i11-source-anchors.txt`。
 
 ### ACC-I-12 · 危险操作确认单一呈现者
 

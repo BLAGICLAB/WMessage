@@ -15,10 +15,10 @@
 - **步骤**：
   1. 聊天里发一句「派一个子 agent 去查一下当前目录有哪些文件」，记下机器人回复里出现的子 agent id（形如 `sa_` 开头）。
   2. 同一轮里让机器人「再派一次同样的子 agent」（目标、档位、验收标准、模型四项与上一步相同）。
-  3. 右侧栏（或聊天内嵌区）看子 agent 行：数一数同一个目标出现了几行；读每行右侧的状态徽标文字。
+  3. 右侧栏「子 Agent」tab（或消息头「展开计划面板」→ PlanPanel「后台任务」列表）看子 agent 行：数一数同一个目标出现了几行；读每行右侧的状态徽标文字（PlanPanel 用 `SUBAGENT_STATUS` 中文徽标；点行详情 SubagentDetailPanel 显示原始英文 status，如 succeeded）。
   4. 让子 agent 跑一轮带读文件的活；跑完后在机器人回复里看它报出的子 agent id，与步骤 1 记的是否同一个。
   5. 等子 agent 走到终态，看这一行的终态徽标文字（六态之一）。
-  6. 查该子 agent 的实时余量：让机器人对它调一次 `read_own_card`，看返回体里 `budgetUsage` 那块的字段。
+  6. 查该子 agent 的实时余量：让子 agent 自调一次 `read_own_card`（该工具在 `SUBAGENT_ONLY_TOOLS`，仅子 agent 可见，主会话模型不可直接调用；可由子 agent 在任务里主动调用），看返回体里 `budgetUsage` 那块的字段。
   7. 查用量记账：让机器人查这条子 agent 行的三列 token（`prompt_tokens` / `completion_tokens` / `cache_read_tokens`），确认三列各自有值。
   8. 另起一个会话派一个**目标不同**的子 agent，确认它不会被前一个的幂等键吞掉（拿到新 id）。
 - **判据**：
@@ -26,16 +26,16 @@
   2. 【可观测】步骤 2 的回执文案与步骤 1 不同：第一次说「已派发子 agent」，第二次说「未重复派发」（文案含这六个字，不是「已派发子 agent」）。
   3. 【可观测】步骤 3：子 agent 行的状态徽标只有六种取值——`排队中` / `执行中` / `完成` / `失败` / `已取消` / `预算耗尽`；`已取消` 与 `预算耗尽` 是两个不同的徽标，不合并成「失败」。
   4. 【可观测】步骤 6：`read_own_card` 返回体里有 `budgetUsage` 块，且该块同时含工具数与轮数的「已用 / 上限」两对字段（例如 `toolCallsUsed` / `toolCallsMax` / `roundsUsed` / `roundsMax`）；返回体里**不再有**独立的静态 `budget` 键。
-  5. 【可观测】步骤 6 的上限值：工具轴上限 = 400、轮数轴上限 = 200（子 agent 与主会话同一套安全网，无独立预算——子 agent 的上限不小于主会话）。**注意**：配置档声明了 `max_turn` 时（内置 probe=6 / writereditor=8 / validator=4），实际可跑轮数被**收紧**到 `max_turn`，但 `budgetUsage.roundsMax` 仍报常量 200 —— 模型看到的余量比实际能跑的轮数多（见判据 12）。
-  6. 【可审计】`<data_dir>/bot.log` 中出现 `tool.call`（检索命令：`grep -F "tool.call" "<data_dir>/bot.log" | tail -20`），行里带子 agent 的 id 与被调工具名——工具轴计数靠它。
-  7. 【可审计】步骤 7：`<data_dir>/bot.log` 中出现 `llm.usage`（检索命令：`grep -F "llm.usage" "<data_dir>/bot.log" | tail -20`），行里带 `prompt_tokens` / `completion_tokens` / `cache_read_tokens` 三个键；同一子 agent 的三列在终态后仍有值（不是 NULL）。
+  5. 【可观测】步骤 6 的上限值：工具轴上限 = 400、轮数轴上限 = 200（子 agent 与主会话同一套安全网，无独立预算——子 agent 的上限不小于主会话）。**注意**：内置 onions（probe / writereditor / validator）的 yaml 均注明不设 `max_turn`（与主/子 agent 共用同一安全网），内置档 roundsMax=200 即生效上限；仅当自定义配置档声明了 `max_turn` 时实际可跑轮数才会被**收紧**到 `max_turn`，而 `budgetUsage.roundsMax` 仍报常量 200（该虚高口径仍登记在案，实机复现时别写成「超预算失效」）。
+  6. 【可审计】`<data_dir>/bot.log` 中出现 `tool.call`（检索命令：`grep -F "tool.call" "<data_dir>/bot.log" | tail -20`），行里带 `session_id` 与被调工具名——工具轴计数靠它。注意 `session_id` 是发起调用的会话 id：父会话派发时是父会话 id，子 agent 自己的工具调用是子会话 id（可与 subagents 表的 session_id 列对上）；不是 `sa_` 前缀的 subagent id。
+  7. 【可审计】步骤 7：`<data_dir>/bot.log` 中出现 `llm.usage`（检索命令：`grep -F "llm.usage" "<data_dir>/bot.log" | tail -20`），行里带 `input_tokens` / `output_tokens` / `cache_read_tokens` 三个键（`llm.usage` 的键名是 input/output，不是 prompt/completion；subagents 表的列名才是 `prompt_tokens` / `completion_tokens` / `cache_read_tokens`）；同一子 agent 的三列在终态后仍有值（不是 NULL）。
   8. 【可核对】`grep -n "MAX_ROUNDS\|MAX_FUNCTION_CALLS" src-tauri/src/bot/constants.rs` 命中 `200` 与 `400` 两个常量；`grep -n "SUBAGENT_MAX_GLOBAL_RUNNING\|SUBAGENT_MAX_PER_SESSION_RUNNING" src-tauri/src/bot/constants.rs` 命中并发闸（3 / 2）——安全网与并发闸都是常量，子 agent 无独立预算。
-  9. 【可核对】`grep -n "WRAP_UP_TOOLS" -A 6 src-tauri/src/bot/constants.rs` 命中收尾窗白名单，内容恰为 `write_artifact_file` / `write_file` / `edit_file` / `read_own_card` 四项；`grep -n "FUSE_SOFT_WARN_PCT\|FUSE_WRAP_UP_PCT\|WRAP_UP_ROUNDS" src-tauri/src/bot/constants.rs` 命中 90 / 95 / 3 三个数——两轴各在 90% 软告警、工具轴 95% 进窗、窗内再跑 3 轮。
+  9. 【可核对】`grep -n "WRAP_UP_TOOLS" -A 6 src-tauri/src/bot/constants.rs` 命中收尾窗白名单，内容恰为 `write_artifact_file` / `write_file` / `edit_file` / `read_own_card` / `submit_result` 五项（终局提交工具也在收尾窗里放行）；`grep -n "FUSE_SOFT_WARN_PCT\|FUSE_WRAP_UP_PCT\|WRAP_UP_ROUNDS" src-tauri/src/bot/constants.rs` 命中 90 / 95 / 3 三个数——两轴各在 90% 软告警、工具轴 95% 进窗、窗内再跑 3 轮。
   10. 【可核对】`grep -n "find_live_subagent_by_request" src-tauri/src/db/subagents.rs` 命中幂等键查询；`grep -n "已派发子 agent\|未重复派发" src-tauri/src/bot/subagent_tools.rs` 命中回执两种文案——幂等键命中时走的是第二句。
   11. 【可核对】`grep -n "SUBAGENT_CHECK_WAIT_MS_CAP" src-tauri/src/bot/constants.rs` 命中 `600_000`（等待上限 10 分钟）；`grep -n "finish_notify" src-tauri/src/bot_orchestrator.rs` 命中进程内 `Notify`——唤醒靠终态事件，不是固定心跳；`grep -rn "bot-check-heartbeat" src-tauri/src src/` 命中（等待期另有 60s 活性心跳，只刷前端活跃戳防看门狗误判，不参与唤醒）。
 - **证据**：截图（子 agent 列表同一目标只有一行 + 六态徽标 + `read_own_card` 返回体里的 `budgetUsage`）+ `<data_dir>/bot.log` 片段（`tool.call` / `llm.usage`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`tool.call` / `llm.usage` 两个都 grep 得到才算名还在）；子 agent 列表不出现行 = 前端监听问题（查 `subagent-spawned` 事件是否还在 `src/components/ChatPanel/ChatPanel.tsx` 注册）
-- **缺口补验**：10-29 全常量化后的 200 轮 / 400 工具安全网与两轴收尾窗新口径未验
+- **缺口补验**：**已验（2026-12-19 第六批实机，L1+L2 全过；夹具在 backup-b6 保护下测后还原）**：主会话 d9fa8e2c974f4ea5a387d450a5c655c1（trace 898）：同轮双 spawn_subagent 同目标 → exec_spans 3346「已派发子 agent（非阻塞）：subagentId=sa_619ed46dc7a242f38fbdc73f99310d8d status=queued…」、3347「同一目标已有在跑的子 agent，未重复派发：subagentId=sa_619ed46… status=running…」；`bot.log` `subagent_spawn_deduped`，subagents 仅 1 行（session a36d935fbff64ef7af7b5ff9233d7822，succeeded/research，prompt 600 / completion 60 / cache_read 2400）；UI 折叠条「调用工具 2/2 · Σ 6ms」，右栏「子 Agent」一行，点行详情显示原始英文 status=succeeded，PlanPanel「后台任务」绿色中文徽标「完成」，环境信息「本会话没有文件改动」。子 agent 工具链 read_text_file（夹具）→ 自调 `read_own_card`；mock 捕获回执 `budgetUsage` 四字段（roundsMax 200 / roundsUsed 1 / toolCallsMax 400 / toolCallsUsed 2）且无独立 `budget` 键。`tool.call` 带 session_id（父 d9fa… / 子 a36d…）+ 工具名；`llm.usage` 键 input_tokens/output_tokens/cache_read_tokens/cache_creation_tokens/cache_hit_pct。步骤 8 新会话 f42bedc88c88419fb20df3b08d818d34 派发新 id sa_e7563430d311462ca9b47d66f71c551d（200/20/800）未被幂等键吞。六态徽标仅自然命中「完成」，其余五态以 `SUBAGENT_STATUS` 源码/前端单测锚点核对；源码另核对 MAX_ROUNDS 200 / MAX_FUNCTION_CALLS 400、并发闸 3/2、WAIT 上限 600_000、WRAP_UP_TOOLS 五项、find_live_subagent_by_request、finish_notify/60s 心跳、内置 onions 不设 max_turn。证据：`~/smokedata-c11-1219/artifacts/o01-*`。
 
 ### ACC-O-02 · 子任务回报：成功才吸收（两段式）
 

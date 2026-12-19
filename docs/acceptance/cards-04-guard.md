@@ -247,22 +247,22 @@
 - **历史卡**：M75、V76、V77（`docs/realmachine-smoke-test-2026-10-25.md`）
 - **前置**：应用已启动；机器人总开关已打开；已配模型；工作区里有体量大的目录（一次 grep 能出几百行）
 - **步骤**：
-  1. 发一条重读请求（如「grep 工作区所有 .log 文件并列出每一行」），产出要够大。
+  1. 发一条重读请求（如「grep 工作区所有 .log 文件并列出每一行」），产出要够大。注意：单工具串行调用到第 5 轮会被轮龄降密度（AGE_SOFT_ROUNDS=5）先把大结果软压成 conv-history 指针而跳过滑动窗；需让一轮里并行多个工具调用（一次性把候选 tool 消息数推过 keep_recent=6），窗口才触发。
   2. 继续追问两三轮，让那些工具结果留在上下文里。
   3. 看 `<data_dir>/bot.log` 里有没有滑动窗生效的记录。
   4. 核对痕迹表里被裁掉那几条的 `result` 列是不是原文。
   5. 让模型复述你前面说过的一句话（用户消息），以及最近一次工具结果的内容。
 - **判据**：
   1. 【可审计】`<data_dir>/bot.log` 中出现 `loop.tool_window.applied`（`grep -F "loop.tool_window.applied" "<data_dir>/bot.log" | tail -20`），其 `keep_recent=6`、`chars` > 24000、`trimmed` ≥ 1。
-  2. 【可观测】被裁掉的那条工具结果在气泡/上下文里变成了桩子，形状是「⚠️ 已省略以控制上下文。工具 {name} 的完整结果已存档（调用 id={id}），需要时调用 lookup_receipt(tool_call_id="{id}") 调取原文。」
-  3. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "select name, length(result) from exec_spans where trace_id=<本轮 trace> order by id;"` 里被裁掉那几条的 `result` **仍是原文**（长度不被改成桩子长度）——只改 prompt，DB 零改动。
+  2. 【可观测】被裁掉的那条工具结果在气泡/上下文里变成了桩子，实测形状是「⚠️ 已省略以控制上下文。工具 {name} 的结果已存档（调用 id={id}），需要时调用 lookup_receipt(tool_call_id="{id}") 调取原文。存档原文按 16384 字节上限截断，超出部分不在存档里。」（刻意不写「完整」，并如实披露存档上限）。
+  3. 【可核对】`sqlite3 "<data_dir>/wmessage.db" "select name, length(result) from exec_spans where trace_id=<本轮 trace> order by id;"` 里被裁掉那几条的 `result` **仍是原文前缀**（长度不被改成桩子长度）——只改 prompt，DB 零改动；长结果受痕表 `SPAN_TEXT_MAX=16*1024` 字节上限截断（伴随 `trace.span_overflow` 审计），长度仍远大于桩子（实测 7820 vs 162 字）。
   4. 【可观测】模型能准确复述你前面说过的话（用户消息一个字节没被裁）。
   5. 【可观测】模型引用最近 6 条里的工具结果时内容正确，没有把被裁的旧结果当成最近一次的结果用。
   6. 【可核对】`grep -n "TOOL_WINDOW_TRIGGER_CHARS\|TOOL_WINDOW_KEEP_RECENT" src-tauri/src/bot/constants.rs` 显示阈值 24_000 与保留 6；`grep -n "apply_tool_window" -A 20 src-tauri/src/bot_model_loop/context.rs` 显示候选集只含 `role=tool` 且 content 是字符串的消息（带图片的多模态消息不在集合内）。
-  7. 【可核对】一次性：`grep -n "tool_window_applied" src-tauri/src/bot_model_loop/request.rs` 显示跨阈值但候选数 ≤ keep_recent 时**不烧掉**唯一一次裁剪机会（`trimmed > 0` 才落位）。
+  7. 【可核对】一次性：`grep -n "tool_window_applied" src-tauri/src/bot_model_loop/request.rs` 显示跨阈值但候选数 ≤ keep_recent 时**不烧掉**唯一一次裁剪机会（`trimmed > 0` 才落位）；已实机验证：跨阈值（31872>24000）但候选 5≤6 时无审计、不落位，同 trace 后续批次（候选 7）命中裁剪。
 - **证据**：截图（被裁后的桩子形态）+ `<data_dir>/bot.log` 中 `loop.tool_window.applied` 的行 + `exec_spans` 的 `result` 长度对照
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "loop.tool_window.applied" src-tauri/src` 确认事件名还在源码里；没出现该事件 = 这一轮没超 24,000 字符（换个更重的读再试），出现但库里 `result` 也被改成桩子 = 应用侧缺陷（DB 被动过）
-- **缺口补验**：F5「一次性门空消费」已修 fd43e4da，需复验
+- **缺口补验**：**已验（2026-12-19 第六批实机，L1+L2 全过；夹具在 backup-b6 保护下测后还原）**：串行会话 aada707d83254364bab5e56e200dd744（trace 902）7 次单工具调用未触发窗口——轮龄降密度 AGE_SOFT_ROUNDS=5 先在 round 5/6/7 把 a/b/c 大结果软压成 ~487 字 conv-history 指针（lens [10558,10558,10558,99,99]→[487,10558,10558,99,99]→…）；msgs=8 时 tool_total=31674>24000 但候选 3≤6 不写审计不烧机会。并行会话 1f3620e064f34e1cba808743b2e1c38e（trace 903，mock 两批并行 5+2 工具）：msgs=8 请求 tool_msgs=5 tool_total=31872 stub_count=0（候选 5≤6 跨阈值无审计）；msgs=11 请求 tool_msgs=7 tool_total=32133 stub_count=1、lens [162,10558,10558,99,99,10558,99]；`bot.log` INFO `loop.tool_window.applied` chars=42529 trimmed=1 keep_recent=6；终稿自检 msgs=12 仍 stub_count=1。桩子实测全文含「的结果已存档（调用 id=…）」「存档原文按 16384 字节上限截断，超出部分不在存档里」；exec_spans 3356-3362 中 4 条 read_text_file result_len=7820（原文前缀）、3 条 get_current_time=26，未改写成桩子；4 条 `trace.span_overflow` len=22059（`SPAN_TEXT_MAX=16*1024`）；最终助手消息 5855 完整复述用户口令并引用最近工具结果。F5「一次性门空消费」已验证不烧机会。源码锚点：constants.rs:71/76、context.rs:28/52-96、request.rs:443-463、db/trace.rs:36。证据：`~/smokedata-c11-1219/artifacts/e11-*`。
 
 ### ACC-E-12 · 长历史的工具自检走侧调通道
 
