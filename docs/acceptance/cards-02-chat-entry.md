@@ -151,12 +151,12 @@
   1. 【可观测】步骤 2：任务卡 🤖 之后主窗口切到聊天页，当前会话是这次执行新建的会话（会话栏高亮行是新的），不是步骤 1 停留的那个。
   2. 【可观测】步骤 4：⌘K 回车后切到聊天页，会话栏高亮落到被选中的那条会话上（该行带 `aria-current="page"` 与品牌色竖条）。
   3. 【可观测】步骤 5：托盘「打开聊天」后主窗口置顶并切到聊天页，但当前会话不变（空载荷只切视图，不动会话）。
-  4. 【可核对】三个入口发的是同一事件名：`grep -rn "chat-focus-session" src/` 命中 `src/lib/botRun.ts`（空载荷）、`src/components/CommandPalette.tsx` 与 `src/components/SchedulePage/SchedulePage.tsx`（带 `sessionId`）、`src/App.tsx`（监听）。
+  4. 【可核对】三个入口发的是同一事件名：`grep -rn "chat-focus-session" src/` 命中 `src/lib/botRun.ts`（空载荷 emit）、`src/components/SchedulePage/SchedulePage.tsx`（带 `sessionId` 的 emit）、`src/App.tsx`（监听 setView；另有 `jumpToSession` 带 `sessionId` 的 emit，命令面板入口现经它统一转发——`CommandPalette.tsx` 只在注释提到事件名，不再直接 emit；带 `sessionId` 的会话切换由 `useChatSessionActions.ts` 监听消费，见判据 5）。
   5. 【可核对】`grep -n "chat-focus-session" src/components/ChatPanel/useChatSessionActions.ts` 命中——带 `sessionId` 时由 ChatPanel 切会话。
-  6. 【可审计】步骤 2 的 `<data_dir>/bot.log` 中出现 `chat_execute.routed`（检索命令：`grep -F "chat_execute.routed" "<data_dir>/bot.log" | tail -20`）。
+  6. 【可审计】步骤 2 的 `<data_dir>/bot.log` 中出现 `execute_task`（origin: manual，含任务 id/title）与 `trace.start`（带 session_id 与 task_id）（检索命令：`grep -F "execute_task" "<data_dir>/bot.log" | tail -5`、`grep -F "trace.start" "<data_dir>/bot.log" | tail -5`）。注：原判据写的 `chat_execute.routed` 只在聊天消息经 intent 路由到批量执行时发出（`src-tauri/src/bot_chat/flow.rs:523`），任务卡 🤖 走 `bot_execute_task` → `exec.rs:413` 的 `execute_task` 审计，不经过它。
 - **证据**：截图（每步切到的会话栏高亮行）+ `<data_dir>/bot.log` 片段
-- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "chat_execute.routed" src-tauri/src` 确认事件名还在源码里
-- **缺口补验**：chat-focus-session 跨入口统一跳转未验
+- **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "execute_task |" src-tauri/src/bot_chat/exec.rs` 确认审计行还在源码里（原 `chat_execute.routed` 属聊天批量执行路由，不适用于任务卡 🤖 路径）；命中但 bot.log 无 `execute_task`/`trace.start` = 应用侧回归，开缺陷单
+- **缺口补验**：2026-12-20 第十三批实机回填（macOS arm64；本地 MockGW；夹具在 backup-b13 保护下测后还原，keyring.rs 临时补丁已回退）：步骤 1 停在历史会话「请严格按顺序调用工具并把每次返回文本原样」（last=88f98962…，aria=page）；步骤 2 任务页双击「冒烟作业：写一个空文件 m236-ok.txt 即可」打开浮层点「交给机器人」→ 新会话 3cb3d859b2aa452e81e5f0ac81803635「📋 任务：…」成为当前（last=3cb3d859…，非步骤 1 会话），DB bot_sessions 238→239 且新会话含 user「[任务卡执行]…」与 assistant「B13 C-07 任务执行完成：mock 已收到任务并返回结果。」；步骤 3 前台 Esc 关浮层后聊天页仍高亮新会话；步骤 4 ⌘K 搜 m261 verify7 过滤出唯一会话行，Return 后 last=80f72790d7c742b6b9fea51e4671ec98、该行 aria-current=page、品牌色竖条 2×28 rgb(95,111,148)、标题「当前会话：m261 verify7」；步骤 5 托盘「打开聊天」后视图由任务页切回聊天、当前会话保持 m261 verify7（详见 ACC-C-08）；bot.log 出现 execute_task origin=manual（id=33b3afd3…）+ trace.start（session_id=3cb3d859…、task_id=33b3afd3…、origin=manual）+ trace.complete，chat_execute.routed 全程 0 命中；判据 4 已按现码改写（命令面板经 App.jumpToSession 转发，CommandPalette.tsx 仅注释命中），判据 6 已按现码改写（execute_task + trace.start）。证据：`~/smokedata-c11-1219/artifacts/c07-*.json/txt`、`b13-c07-c08-greps.txt`、`c07-c08-results.txt`、`b13-shots/b13-06…11/14…17` 与 `docs/realmachine-c11-batch13-2026-12-20.md`。
 
 ### ACC-C-08 · 托盘菜单「打开主窗口 / 打开聊天 / 退出」
 
@@ -179,7 +179,7 @@
   6. 【可核对】`grep -n "tray_open\|tray_chat" src-tauri/src/startup/services.rs` 三项菜单 id 齐全；`grep -n "bring_main_to_front" src-tauri/src/startup/services.rs` 在 `tray_chat` 分支被调用。
 - **证据**：截图（托盘菜单展开态）+ 录屏（主窗口置顶瞬间）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "tray_chat" src-tauri/src/startup/services.rs`：菜单项不在 = 卡片过期）
-- **缺口补验**：托盘「打开聊天」推到最顶层并发空载荷事件未验
+- **缺口补验**：2026-12-20 第十三批实机回填（macOS arm64；backup-b13 保护下测后还原；keyring.rs 临时补丁已回退）：前台点击主窗口红色关闭键后 w14 `is_on_screen=false`，进程 55148 存活、菜单栏托盘图标仍在（关闭=隐藏）；托盘右键菜单经 cliclick 真实右键打开（状态项 AX 帧 1499,3 36×24），System Events AX 读得恰好 3 项且顺序「打开主窗口 / 打开聊天 / 退出」全部 enabled=true，桌面截图留展开态；先点「打开主窗口」恢复窗口并切到任务页，另开文本编辑窗口（pid 56538，frame 500,120,1000,700）盖在 wmessage 上，托盘右键点「打开聊天」后前台进程=wmessage、窗口盖回文本编辑、视图由任务页切回聊天页、当前会话保持 m261 verify7（last=80f72790d7c742b6b9fea51e4671ec98；置顶以置顶前后桌面截图 + 前台进程=wmessage 取证，未录屏）；再次点「打开聊天」窗口列表仍只有 w14（window_id 6746）且当前会话不变；托盘右键点「退出」后 pgrep 无 wmessage、bot.log 11:10:54 app_exit_cleanup api_stopped=true、菜单栏托盘 W 图标消失（原图标区域非背景像素 0）；grep services.rs:151-153 tray_open/tray_chat/tray_quit 齐、:177 bring_main_to_front 在 tray_chat 分支。证据：`~/smokedata-c11-1219/artifacts/c08-tray-menu.txt`、`c08-step-log.txt`、`c07-c08-results.txt`、`b13-c07-c08-greps.txt`、`b13-shots/b13-12…19` 与 `docs/realmachine-c11-batch13-2026-12-20.md`。
 
 ### ACC-C-09 · 聊天区不再有「选任务模式」与任务引用块
 
