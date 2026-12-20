@@ -662,6 +662,20 @@ pub(crate) fn base_url_is_safe(url: &str) -> bool {
 
 // 老版本 key 迁移
 
+/// 外科手术式剥除：只删指定的顶层字段，其余字段（含尚未迁移的明文密钥与
+/// 未知字段）原样保留——这些 key 字段是 skip_serializing 的，整份 BotConfig
+/// 序列化会把没处理的明文一起抹掉。
+fn remove_config_keys(raw: &str, keys: &[&str]) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let obj = v
+        .as_object_mut()
+        .ok_or_else(|| "bot-config.json 顶层不是 JSON 对象".to_string())?;
+    for key in keys {
+        obj.remove(*key);
+    }
+    serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+}
+
 /// 旧版本迁移：bot-config.json 里有明文 key → 迁入系统凭据存储并清掉文件里的明文。
 /// App 启动时调用一次（设置页读配置时也会兜底触发）。
 pub fn migrate_legacy_key(app: &AppHandle) -> Result<(), String> {
@@ -670,11 +684,23 @@ pub fn migrate_legacy_key(app: &AppHandle) -> Result<(), String> {
                                                            // MCP 机密迁移先于本迁移（写回外科手术式只动 mcpServers，
                                                            // 不碰 legacy 明文 key；失败中止本次写，评审 HIGH 采纳）
     migrate_mcp_server_secrets_locked(app)?;
-    let p = config_path(app);
-    if !p.exists() {
+    migrate_legacy_key_file_locked(
+        &config_path(app),
+        &|| keyring::has_api_key().unwrap_or(false),
+        &|k| keyring::write_api_key(k).is_ok(),
+    )
+}
+
+/// 文件级迁移内核（注入凭据存储访问便于单测，不碰真实 keyring）。
+fn migrate_legacy_key_file_locked(
+    path: &Path,
+    has_api_key: &dyn Fn() -> bool,
+    write_api_key: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    if !path.exists() {
         return Ok(());
     }
-    let raw = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut cfg: BotConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let Some(k) = cfg.api_key.take() else {
         return Ok(());
@@ -685,13 +711,15 @@ pub fn migrate_legacy_key(app: &AppHandle) -> Result<(), String> {
     }
     // 凭据存储里没有 key 时才写入（避免旧明文覆盖用户新存的 key）；
     // keyring 故障（Err）按「写不入」同等处理：保留文件明文，下次再试
-    if !keyring::has_api_key().unwrap_or(false) && keyring::write_api_key(&k).is_err() {
+    if !has_api_key() && !write_api_key(&k) {
         return Ok(()); // 写入失败：保留文件明文，下次再试
     }
-    let dir = db::data_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let raw = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    write_config_atomic(&p, &raw).map_err(|e| e.to_string())
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    // 只剥已安置的 apiKey：搜索 key 仍可能是明文，留给 migrate_search_keys
+    let raw = remove_config_keys(&raw, &["apiKey"])?;
+    write_config_atomic(path, &raw).map_err(|e| e.to_string())
 }
 
 /// 搜索 key 迁移（Tavily/Brave 不再明文落 bot-config.json）：
@@ -705,47 +733,11 @@ pub fn migrate_search_keys(app: &AppHandle) -> Result<(), String> {
                                                            // MCP 机密迁移先于本迁移（写回外科手术式只动 mcpServers，
                                                            // 不碰 legacy 明文 key；失败中止本次写，评审 HIGH 采纳）
     migrate_mcp_server_secrets_locked(app)?;
-    let p = config_path(app);
-    if !p.exists() {
-        return Ok(());
-    }
-    let raw = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    let mut cfg: BotConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    if cfg.tavily_key.is_none() && cfg.brave_key.is_none() && cfg.deepseek_key.is_none() {
-        return Ok(()); // 无明文残留，幂等
-    }
-    let mut changed = false;
-    let mut migrated_slots: Vec<&str> = Vec::new();
-    for (slot, field) in [
-        (KeySlot::Tavily, cfg.tavily_key.clone()),
-        (KeySlot::Brave, cfg.brave_key.clone()),
-        (KeySlot::Deepseek, cfg.deepseek_key.clone()),
-    ] {
-        let has_in_store = keyring::has_search_key(slot).unwrap_or(false);
-        let mut write = |key: &str| keyring::write_search_key(slot, key).map_err(|e| e.message());
-        let (remaining, migrated) =
-            migrate_search_key_slot(field.as_deref(), has_in_store, &mut write);
-        if migrated {
-            migrated_slots.push(slot.keyring_user());
-        }
-        let field_ref = match slot {
-            KeySlot::Tavily => &mut cfg.tavily_key,
-            KeySlot::Brave => &mut cfg.brave_key,
-            KeySlot::Deepseek => &mut cfg.deepseek_key,
-            KeySlot::Llm => unreachable!("Llm 槽位由 migrate_legacy_key 负责"),
-        };
-        if *field_ref != remaining {
-            *field_ref = remaining;
-            changed = true;
-        }
-    }
-    if !changed {
-        return Ok(());
-    }
-    let dir = db::data_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let raw = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    write_config_atomic(&p, &raw).map_err(|e| e.to_string())?;
+    let migrated_slots = migrate_search_keys_file_locked(
+        &config_path(app),
+        &|slot| keyring::has_search_key(slot).unwrap_or(false),
+        &|slot, key| keyring::write_search_key(slot, key).map_err(|e| e.message()),
+    )?;
     // 审计在写盘成功 + 放锁之后（锁内不夹外部调用；写失败不留名不副实的审计行）
     drop(_g);
     for slot in migrated_slots {
@@ -757,6 +749,50 @@ pub fn migrate_search_keys(app: &AppHandle) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// 文件级搜索 key 迁移内核（注入凭据存储访问便于单测，不碰真实 keyring）。
+fn migrate_search_keys_file_locked(
+    path: &Path,
+    has_in_store: &dyn Fn(KeySlot) -> bool,
+    write_search_key: &dyn Fn(KeySlot, &str) -> Result<(), String>,
+) -> Result<Vec<&'static str>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let cfg: BotConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if cfg.tavily_key.is_none() && cfg.brave_key.is_none() && cfg.deepseek_key.is_none() {
+        return Ok(Vec::new()); // 无明文残留，幂等
+    }
+    let mut removable: Vec<&'static str> = Vec::new();
+    let mut migrated_slots: Vec<&'static str> = Vec::new();
+    for (slot, json_key, field) in [
+        (KeySlot::Tavily, "tavilyKey", cfg.tavily_key.clone()),
+        (KeySlot::Brave, "braveKey", cfg.brave_key.clone()),
+        (KeySlot::Deepseek, "deepseekKey", cfg.deepseek_key.clone()),
+    ] {
+        let mut write = |key: &str| write_search_key(slot, key);
+        let (remaining, migrated) =
+            migrate_search_key_slot(field.as_deref(), has_in_store(slot), &mut write);
+        if migrated {
+            migrated_slots.push(slot.keyring_user());
+        }
+        // 只有明文确实已安置（或存储里已有值）才剥除；写失败保留盘上原文
+        if field.is_some() && remaining.is_none() {
+            removable.push(json_key);
+        }
+    }
+    if removable.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    // 只剥已迁移的搜索 key：同文件里未迁移的明文 apiKey 等其他字段原样保留
+    let raw = remove_config_keys(&raw, &removable)?;
+    write_config_atomic(path, &raw).map_err(|e| e.to_string())?;
+    Ok(migrated_slots)
 }
 
 /// 单 slot 迁移内核（注入 has/write 便于单测，不碰真实 keyring）：
@@ -1119,5 +1155,85 @@ mod tests {
             !raw.contains("tvly-from-caller"),
             "调用方带来的明文不许落盘：{raw}"
         );
+    }
+
+    /// 回归：老配置同时含明文 apiKey 与搜索 key 时，legacy key 迁移只能剥掉
+    /// 已安置进凭据存储的 apiKey；搜索 key 与其余字段必须原样留在盘上，
+    /// 留给 migrate_search_keys 读取迁移。
+    #[test]
+    fn legacy_key_migration_preserves_search_keys_in_mixed_legacy_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bot-config.json");
+        std::fs::write(
+            &p,
+            r#"{"apiKey":"sk-old","tavilyKey":"tvly-old","braveKey":"bsa-old","deepseekKey":"sk-ds-old","baseUrl":"https://x/v1","futureField":{"keep":true}}"#,
+        )
+        .unwrap();
+        let written = std::cell::RefCell::new(Vec::<String>::new());
+        let _g = lock_config_write();
+        migrate_legacy_key_file_locked(&p, &|| false, &|k| {
+            written.borrow_mut().push(k.to_string());
+            true
+        })
+        .unwrap();
+        assert_eq!(written.borrow().as_slice(), ["sk-old"]);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(v.get("apiKey").is_none(), "已迁移的 apiKey 必须从配置剥掉");
+        assert_eq!(
+            v["tavilyKey"], "tvly-old",
+            "搜索 key 不得被 legacy key 迁移顺手剥掉"
+        );
+        assert_eq!(v["braveKey"], "bsa-old");
+        assert_eq!(v["deepseekKey"], "sk-ds-old");
+        assert_eq!(v["baseUrl"], "https://x/v1");
+        assert_eq!(v["futureField"]["keep"], true, "未知字段同样保持原样");
+    }
+
+    /// 回归：搜索 key 迁移只清已写入凭据存储或存储里已有值的槽位；
+    /// 同文件里未迁移的明文 apiKey 与写入失败的搜索 key 槽位必须保留原文，
+    /// 不得被整份 BotConfig 序列化抹掉。
+    #[test]
+    fn search_key_migration_preserves_unmigrated_plaintext_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bot-config.json");
+        std::fs::write(
+            &p,
+            r#"{"apiKey":"sk-still-plain","tavilyKey":"tvly-old","braveKey":"bsa-keep","deepseekKey":"sk-ds-old","baseUrl":"https://x/v1"}"#,
+        )
+        .unwrap();
+        let _g = lock_config_write();
+        let migrated = migrate_search_keys_file_locked(
+            &p,
+            &|slot| matches!(slot, KeySlot::Deepseek),
+            &|slot, _| match slot {
+                KeySlot::Tavily => Ok(()),
+                KeySlot::Brave => Err("keychain locked".to_string()),
+                KeySlot::Deepseek => Ok(()),
+                KeySlot::Llm => unreachable!(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            migrated,
+            vec!["tavily_api_key"],
+            "只有实际写入成功的槽位记迁移"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(v.get("tavilyKey").is_none(), "迁移成功的槽位应剥除");
+        assert!(
+            v.get("deepseekKey").is_none(),
+            "凭据存储已有值的槽位应剥除（不覆盖）"
+        );
+        assert_eq!(
+            v["braveKey"], "bsa-keep",
+            "写入失败的槽位必须保留明文供下次重试"
+        );
+        assert_eq!(
+            v["apiKey"], "sk-still-plain",
+            "未迁移的 apiKey 不得被搜索 key 迁移顺手抹掉"
+        );
+        assert_eq!(v["baseUrl"], "https://x/v1");
     }
 }
