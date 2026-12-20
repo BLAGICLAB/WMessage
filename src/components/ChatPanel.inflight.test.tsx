@@ -709,3 +709,54 @@ describe("终态清场权与赛跑防线", () => {
     ).toBeGreaterThan(e0);
   });
 });
+
+/* 流式回放期间终稿等待预算耗尽（浏览器刷新后回灌在途回合，后端终稿尚未
+ * 落库的窗口）：视图里已挂着回放气泡，超时回退的历史只剩用户行，不得用它
+ * 把流式气泡整块冲掉。 */
+describe("终稿等待超时：回放气泡不被只有用户行的历史冲掉", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    mocks.listenMock.mockImplementation(async () => () => {});
+  });
+
+  it("10s 等待超时后流式气泡仍在、正文不消失", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const userRow = { role: "user", content: "慢流提问" };
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page")
+        return { rows: [userRow], hasMore: false, oldestOrd: 0 };
+      if (cmd === "bot_history_load") return [userRow];
+      if (cmd === "bot_stream_replay")
+        return {
+          events: [
+            {
+              seq: 1,
+              event: "bot-chat-delta",
+              payload: { text: "回放中的半截正文", sessionId: "s1", seq: 1 },
+            },
+          ],
+          lastSeq: 1,
+          truncated: false,
+          inflight: true,
+        };
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("回放中的半截正文")).toBeInTheDocument();
+    const loadsBefore = mocks.invokeMock.mock.calls.filter(
+      (c) => c[0] === "bot_history_load",
+    ).length;
+    // 跨过 10s 终稿等待预算；后端历史仍只有用户行（流式尚未落库）
+    now += 11_000;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    const loadsAfter = mocks.invokeMock.mock.calls.filter(
+      (c) => c[0] === "bot_history_load",
+    ).length;
+    expect(loadsAfter, "超时重试应已触发回退分支").toBeGreaterThan(loadsBefore);
+    expect(screen.getByText("回放中的半截正文")).toBeInTheDocument();
+  });
+});

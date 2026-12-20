@@ -114,7 +114,17 @@ export function useChatHistory(params: ChatHistoryParams) {
           );
           return;
         }
-        if (sessionIdRef.current === sid) setMessages(msgs);
+        if (sessionIdRef.current === sid) {
+          const onlyUserTail = last?.role === "user";
+          setMessages((prev) => {
+            const tail = prev[prev.length - 1];
+            // 超时回退读到的历史尾部仍是用户行：视图里可能已由回放挂上
+            // 在途气泡（后端正在流、终稿还没落库），保留它而不是用只有
+            // 用户行的历史把流式正文整块冲掉
+            if (onlyUserTail && tail?.streaming) return [...msgs, tail];
+            return msgs;
+          });
+        }
       } catch (e) {
         handleCommandError(e, "bot_history_load", { silent: true });
       }
