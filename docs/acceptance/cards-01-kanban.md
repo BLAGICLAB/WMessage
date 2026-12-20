@@ -143,7 +143,7 @@
   6. 【可核对】`grep -n "!archived" src/components/TaskTimeline/PlanBlock.tsx` 命中——拖拽把手与对勾都对归档态做了排除；`grep -n "archive-locate" src/components/ArchivePage.tsx` 命中定位态样式。
 - **证据**：截图（归档块特写含虚线边与红印章 + 悬停提示 + 归档页紫边脉冲两拍 + 清筛选前后各 1 张）
 - **失败处置**：本卡无专属审计事件，改查源码分家——`grep -n "!archived" src/components/TaskTimeline/PlanBlock.tsx` 无命中 = 归档块又可以被拖 / 可以点对勾（卡片过期或应用回归）；源码有排除但机器上仍能拖 = 开缺陷单
-- **缺口补验**：M91 报告明写未验：归档卡原位封存、虚线边与红印章、双击跳归档区定位脉冲
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b11 保护下测后还原，keyring.rs 临时补丁已回退）：DB 夹具归档卡（C11B11-K06 归档卡封存验证，2026-12-18 10:00–11:00，archived=1）在原时间区间显示：computed borderStyle=dashed 1px、opacity 0.88、filter saturate(0.32)、红章「已归档」底 rgb(217,70,62)/白字 rgb(255,255,255)；块内 done-circle/button/plan-grip 均 0，单击与拖拽（930,300→650,450）后 archived/completed_at/plan_start/plan_end 未变、块不离位（判据 1/2）；悬停提示「已归档 · 双击去归档区查看｜C11B11-K06 归档卡封存验证」（判据 3）；双击跳归档页目标卡定位：outline 2px solid rgb(139,92,246)、outline-offset 3px、animationName archive-locate-pulse、0.85s×2、cy 420（视口 893），脉冲截图两帧并定位态持续保留（判据 4）；归档页搜索 run_python 隐藏目标（仅 10 张）→ 切任务页双击归档卡回归档页搜索框空、目标可见并定位，改筛选后定位态清除（判据 5）；源码锚点 PlanBlock.tsx:72/157、ArchivePage.tsx:213、main.css:1036-1055（判据 6）。证据：`~/smokedata-c11-1219/artifacts/b11-shots/k06-01…12`、`k06-archived-block-metrics.json`、`k06-locate-metrics.json`、`k06-task-after-click-drag.txt` 与 `docs/realmachine-c11-batch11-2026-12-20.md`。
 
 ### ACC-K-07 · 任务卡：子任务进度 / 折叠 / 归属头像切换
 

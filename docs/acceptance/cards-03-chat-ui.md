@@ -324,7 +324,7 @@
   5. 【可核对】删消息与更新时间写在同一事务里：清空后库里不会出现「消息还在但时间没动」或「时间动了但消息还在」的半截状态。
 - **证据**：截图（`/clean` 前后的会话栏排序）+ sqlite 查询输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——落库侧看 `src-tauri/src/db/bot_history.rs` 的清空事务（删消息与推 `updated_at` 同一事务）；前端调用看 `src/components/ChatPanel/useChatSend.ts` 的 `/clean` 分支。
-- **缺口补验**：无实机卡：/clean 清空也算会话活动 —— 补验点：第 1 步必须先把目标会话排到列表**后面**（先让它变旧），清空后看它是否跳回最前，否则「推进」看不出来。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW 控制发送回「（mock 默认回复）」；夹具在 backup-b11 保护下测后还原，keyring.rs 临时补丁已回退）：**失败（判据 1/2 失败，开 B-19）**——控制发送：原第 123 位会话 166056740eab4d53850375ea7155d8b0 发送后 DB updated_at 1794157332042→1797731054765、消息 2→4、DB 排序第 1，但会话栏既未前移也未改相对时间；`/clean`：目标会话 5731840625924be49399ad1570450ca1（原第 116 位、updated_at=1794724167403、消息 10 条）执行后 DB updated_at=1797731192381、消息 0 条、DB 排序第 1、删除与更新时间同一事务（`bot_history.rs:702-733`；判据 3/4/5 通过），但会话栏仍停在 2026-11-15 旧位等待数分钟不变，重载页面后才排首位并显示「5 分钟前」（判据 1/2 失败）。根因：`ChatPanel` 的 sessions 状态只在挂载初始化与 execute-task 收尾重载，`useChatSend.ts` 的发送完成与 `/clean` 成功分支未更新本地 updatedAt/排序也未重载会话列表（缺陷 B-19）。证据：`~/smokedata-c11-1219/artifacts/i15-sessions-before.txt`、`i15-db-after.txt`、`artifacts/b11-shots/i15-01…05` 与 `docs/realmachine-c11-batch11-2026-12-20.md`。
 
 ### ACC-I-16 · 会话栏可折叠
 
