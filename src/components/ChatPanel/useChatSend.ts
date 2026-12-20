@@ -11,8 +11,9 @@ import { unlistenSafe } from "../../lib/useTauriListen";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
 import { newMsgId } from "../../lib/msgId";
-import type { Msg, ReasoningLevel, TaskRef } from "./types";
+import type { Msg, ReasoningLevel, Session, TaskRef } from "./types";
 import * as streamState from "./streamState";
+import { touchSession } from "./useChatSessions";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 export type ChatSendParams = {
@@ -44,6 +45,7 @@ export type ChatSendParams = {
   setMessages: Dispatch<SetStateAction<Msg[]>>;
   setOpenTrace: Dispatch<SetStateAction<{ traceId: number; sessionId: string | null; } | null>>;
   setRefs: (v: TaskRef[] | ((prev: TaskRef[]) => TaskRef[])) => void;
+  setSessions: Dispatch<SetStateAction<Session[]>>;
   stopCurrent: () => Promise<number>;
 };
 
@@ -73,6 +75,7 @@ export function useChatSend(params: ChatSendParams) {
     setMessages,
     setOpenTrace,
     setRefs,
+    setSessions,
     stopCurrent,
   } = params;
 
@@ -103,6 +106,9 @@ export function useChatSend(params: ChatSendParams) {
       // 行还在，切走再切回消息又回来了——而且失败提示不能是静默
       invoke("bot_history_clear", { sessionId: sid })
         .then(() => {
+          // 清空也是一次会话活动（后端删消息与推 updated_at 同事务）：会话栏
+          // 即时前移；列表更新按发起会话记，等待期切走也照常反映库里事实
+          setSessions((prev) => touchSession(prev, sid, Date.now()));
           // 等待期已切走：迟到的清空不得刷掉新会话的消息
           if (sessionIdRef.current === sid) setMessages([]);
         })

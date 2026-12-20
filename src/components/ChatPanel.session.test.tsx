@@ -20,6 +20,15 @@ const rail = () =>
   within(screen.getByRole("complementary", { name: "会话列表" }));
 /** 侧栏内按标题找会话行（切会话的点击目标） */
 const railSession = (title: string | RegExp) => rail().getByText(title);
+/** 侧栏会话条目自上而下的标题顺序（排除新建/删除按钮） */
+const railOrder = () =>
+  rail()
+    .getAllByTitle(/./)
+    .map((el) => el.getAttribute("title") ?? "")
+    .filter((t) => t !== "新建对话" && t !== "删除此对话");
+/** 某条会话行内的相对时间文本查询作用域 */
+const railRow = (title: string) =>
+  within(railSession(title).closest("button") as HTMLElement);
 /** 头部标题：确认「当前在看哪一段对话」 */
 const currentTitle = () => screen.getByRole("heading", { level: 2 });
 
@@ -1042,6 +1051,161 @@ describe("ChatPanel", () => {
     } finally {
       mocks.invokeMock.mockImplementation(chatDefaultInvoke);
       mocks.listenMock.mockImplementation(prevListenImpl!);
+    }
+  });
+
+  it("发送成功后会话栏即时前移并刷新相对时间", async () => {
+    const user = userEvent.setup();
+    const old = Date.now() - 3 * 3_600_000;
+    const recent = Date.now() - 5 * 60_000;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s2", title: "靠前会话", updatedAt: recent },
+            { id: "s1", title: "旧会话", updatedAt: old },
+          ];
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "a1", role: "user", content: "旧会话提问" },
+                { msgId: "a2", role: "assistant", content: "旧会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      expect(await screen.findAllByText("靠前会话")).not.toHaveLength(0);
+      expect(railOrder()).toEqual(["靠前会话", "旧会话"]);
+      expect(railRow("旧会话").getByText("3 小时前")).toBeInTheDocument();
+      await user.click(railSession("旧会话"));
+      expect(await screen.findByText("旧会话回答")).toBeInTheDocument();
+      const input = screen.getByPlaceholderText(/和机器人说点什么/);
+      await user.type(input, "新消息");
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => {
+        expect(railOrder()).toEqual(["旧会话", "靠前会话"]);
+      });
+      expect(railRow("旧会话").getByText("刚刚")).toBeInTheDocument();
+      expect(railRow("靠前会话").getByText("5 分钟前")).toBeInTheDocument();
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    }
+  });
+
+  it("/clean 成功后会话栏即时前移并刷新相对时间", async () => {
+    const user = userEvent.setup();
+    const old = Date.now() - 3 * 3_600_000;
+    const recent = Date.now() - 5 * 60_000;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s2", title: "靠前会话", updatedAt: recent },
+            { id: "s1", title: "旧会话", updatedAt: old },
+          ];
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "a1", role: "user", content: "旧会话提问" },
+                { msgId: "a2", role: "assistant", content: "旧会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      expect(await screen.findAllByText("靠前会话")).not.toHaveLength(0);
+      await user.click(railSession("旧会话"));
+      expect(await screen.findByText("旧会话回答")).toBeInTheDocument();
+      const input = screen.getByPlaceholderText(/和机器人说点什么/);
+      await user.type(input, "/clean ");
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => {
+        expect(railOrder()).toEqual(["旧会话", "靠前会话"]);
+      });
+      expect(railRow("旧会话").getByText("刚刚")).toBeInTheDocument();
+      expect(railRow("靠前会话").getByText("5 分钟前")).toBeInTheDocument();
+      expect(screen.queryByText("旧会话回答")).toBeNull();
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    }
+  });
+
+  it("发送回包前切走会话：迟到的回复只推进发起会话的活跃时间", async () => {
+    const user = userEvent.setup();
+    const old = Date.now() - 3 * 3_600_000;
+    const recent = Date.now() - 5 * 60_000;
+    let releaseChat!: (v: { text: string; taskRefs: [] }) => void;
+    const chatGate = new Promise<{ text: string; taskRefs: [] }>((r) => {
+      releaseChat = r;
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s2", title: "靠前会话", updatedAt: recent },
+            { id: "s1", title: "旧会话", updatedAt: old },
+          ];
+        if (cmd === "bot_chat") return chatGate;
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "a1", role: "user", content: "旧会话提问" },
+                { msgId: "a2", role: "assistant", content: "旧会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      expect(await screen.findAllByText("靠前会话")).not.toHaveLength(0);
+      await user.click(railSession("旧会话"));
+      expect(await screen.findByText("旧会话回答")).toBeInTheDocument();
+      const input = screen.getByPlaceholderText(/和机器人说点什么/);
+      await user.type(input, "稍后回复");
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() => {
+        expect(mocks.invokeMock).toHaveBeenCalledWith(
+          "bot_chat",
+          expect.objectContaining({ sessionId: "s1" }),
+        );
+      });
+      // 回复仍在途：切回排在前面的会话，此时列表顺序不该被抢跑
+      await user.click(railSession("靠前会话"));
+      await waitFor(() => {
+        expect(currentTitle()).toHaveTextContent("靠前会话");
+      });
+      expect(railOrder()).toEqual(["靠前会话", "旧会话"]);
+      await act(async () => {
+        releaseChat({ text: "稍后回复", taskRefs: [] });
+      });
+      await waitFor(() => {
+        expect(railOrder()).toEqual(["旧会话", "靠前会话"]);
+      });
+      expect(railRow("旧会话").getByText("刚刚")).toBeInTheDocument();
+      expect(railRow("靠前会话").getByText("5 分钟前")).toBeInTheDocument();
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
     }
   });
 });

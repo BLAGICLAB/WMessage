@@ -9,6 +9,18 @@ import type { Msg, Session, TaskRef } from "./types";
 import { EMPTY_DRAFT, readChatDrafts, writeChatDrafts, type ChatDraft } from "./chatDrafts";
 import { rememberLastSessionId } from "./lastSession";
 
+/** 会话活跃时间推进：该会话成为最新一条并置顶，其余条目相对次序不变——
+ *  与后端 bot_sessions_load 的 updated_at 倒序同口径。列表里没有它时原样返回。 */
+export function touchSession(
+  sessions: Session[],
+  sid: string,
+  at: number,
+): Session[] {
+  const target = sessions.find((s) => s.id === sid);
+  if (!target) return sessions;
+  return [{ ...target, updatedAt: at }, ...sessions.filter((s) => s.id !== sid)];
+}
+
 export function useChatSessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);

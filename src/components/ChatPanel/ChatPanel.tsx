@@ -746,6 +746,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setMessages,
     setOpenTrace,
     setRefs,
+    setSessions,
     stopCurrent,
   });
 

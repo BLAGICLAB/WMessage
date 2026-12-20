@@ -16,6 +16,7 @@ import * as streamState from "./streamState";
 import * as planStore from "./planStore";
 import * as askStore from "./askStore";
 import * as pager from "./historyPager";
+import { touchSession } from "./useChatSessions";
 
 const PAGE_SIZE = pager.PAGE_SIZE;
 import type { ConfirmOptions } from "../../lib/useConfirm";
@@ -308,6 +309,9 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
         }
         return;
       }
+      // 回合落库即会话活动（后端写消息同步推 updated_at）：会话栏即时前移
+      // 并刷新相对时间，不等下次整表重载
+      setSessions((prev) => touchSession(prev, sid, Date.now()));
       // 真源化批 3：终稿行由后端落库（聚合 thinking/tools/fileChanges/终态/
       // trace），经 bot-msg-upserted 事件回显替换占位气泡——前端不再拼终稿
       // 快照落库。事件万一丢失（发射竞态/后台窗）→ 延迟 reload 兜底：尾行
