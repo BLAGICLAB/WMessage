@@ -215,7 +215,7 @@
   5. 【可观测】操作行（复制 / 移除）仍与气泡同列，不被排到头像那一侧。
 - **证据**：截图（同一屏里用户消息与助手消息各一条，标出头像位置与 24px 尺寸）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——渲染看 `src/components/ChatPanel/MessageList.tsx` 的 MsgBubble 首段（ActorAvatar 渲染 + 行方向 class）；上限常量看 `src/components/ChatPanel/constants.ts` 的 BUBBLE_MAX_W_PCT。
-- **缺口补验**：无实机卡：头像固定 DOM 首位、左右只由行方向决定 —— 补验点：长回复场景下逐条核对「用户右 / 助手左」，有一条反了就判失败。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW b10_long 四段长回复；夹具在 backup-b10 保护下测后还原，keyring.rs 临时补丁已回退）：会话 004133a7ae3547849304de0e67a4a899 发两条 B10-I10 消息后逐行量测 18 条（9 用户+9 助手）：18/18 头像为行内 DOM 首位、24x24、rounded-full，用户行 flex-row-reverse=true 而助手行 false；头像与气泡水平不重叠、间距 8px；title 用户「晓峰」、助手「机器人」；列容器 maxWidth 85%；9 条助手操作行（复制/移除）与气泡同列，用户消息无操作行。截图同屏可见四段长回复与左右头像。证据：`~/smokedata-c11-1219/artifacts/i10-*` 与 `docs/realmachine-c11-batch10-2026-12-20.md`。
 
 ### ACC-I-11 · 机器人气泡宽度只增不减
 
@@ -302,7 +302,7 @@
   4. 【可核对】长标题在 224px 栏里未悬停时可见字数明显多于悬停态的旧行为（对照口径：整行预留会白丢 28px）。
 - **证据**：截图（同一条长标题条目，未悬停 / 悬停两帧）+ DevTools 量宽截图
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——看 `src/components/ChatPanel/SessionRail.tsx` 的两行 class：首行是 `flex min-w-0 items-center gap-1.5`，次行才带 `pr-7`。
-- **缺口补验**：无实机卡：首行不得为删除键预留整行宽度 —— 补验点：必须用**长标题**条目量（短标题看不出差别）；悬停前后各量一次首行标题元素的 clientWidth。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW；夹具在 backup-b10 保护下测后还原，keyring.rs 临时补丁已回退）：20 字长标题行（第 2 行）未悬停时首行宽 188（按钮 198、栏 rail 224），首行 paddingRight 0px 且无 pr-7，次行 pr-7=28px；真实悬停该行（成为当前并悬停）时删除键在第二行右端显形（20x20 absolute，l2 [219,146,186,15] 对 del [382,144,20,20]），首行标题宽 186、标题 text 宽 167，与当前行非悬停对照的 167 相同（可见宽度不被删除键压缩）。证据：`~/smokedata-c11-1219/artifacts/i14-*` 与 `docs/realmachine-c11-batch10-2026-12-20.md`。
 
 ### ACC-I-15 · 会话活跃时间随清空推进
 
@@ -391,7 +391,7 @@
   4. 【可核对】窗口窄于 760px 时容器宽度跟随窗口变窄（`w-full`），不被 760px 撑破，滚动条仍占满容器宽。
 - **证据**：截图（宽窗口下的消息区与输入卡）+ DevTools 量宽截图
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——看 `src/components/ChatPanel/MessageList.tsx` 的 760px 容器 class 与输入卡容器的同一上限。
-- **缺口补验**：无实机卡：760px 居中带 —— 补验点：第 2 步要量的是**内容容器**不是滚动容器（滚动容器是通栏的，那是设计如此）；量到 760px 才算过。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW b10_long 长回复；夹具在 backup-b10 保护下测后还原，keyring.rs 临时补丁已回退）：全页仅 2 个 max-w-[760px] 容器（消息带 + 输入卡，class 均 mx-auto w-full max-w-[760px]）；1480 宽窗 msg/input outerW 均 760=maxW，msg 在 clientW 995 内容盒居中（566..1326）、正文最长气泡 643px；950 窄窗（tauri.conf.json minWidth=950 无法压到 700 以下，取 950：中栏 478<700、内容容器 465<760）msg 465 跟随变窄、scrollW=clientW=465 无横向溢出；短会话无滚动条对照（Inspector 拆为独立窗口，避免停靠压缩高度制造假滚动条）scroll offsetW=clientW=478、clientH=scrollH=563，msg 与 input 均 448..926、msgGap/inGap 均 [0,0]。注：18 条消息会话有 13px 纵向滚动条，导致宽窗中心差 6px、窄窗右缘差 13px，属滚动条占宽（无滚动条对照完全对齐）。证据：`~/smokedata-c11-1219/artifacts/i18-*` 与 `docs/realmachine-c11-batch10-2026-12-20.md`。
 
 ### ACC-I-19 · 聊天头部
 
@@ -410,7 +410,7 @@
   4. 【可观测】往回翻旧消息时头部不跟着变（头部不随消息区滚动切换内容）。
 - **证据**：截图（流式进行中的头部 + 同一屏的助手气泡活体指示）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——头部结构看 `src/components/ChatPanel/ChatPanel.tsx` 的 header 块；活体指示搬进气泡是 10-18 的改动，若头部又出现指示即判失败。
-- **缺口补验**：无实机卡：标题常驻、头部不承载活体指示 —— 补验点：第 2 步必须在**流式进行中**截图（等回复结束就看不出差别了）。
+- **缺口补验**：2026-12-20 实机回填（macOS arm64；本地 MockGW b10_stream 延迟 30s 后才发 SSE；夹具在 backup-b10 保护下测后还原，keyring.rs 临时补丁已回退）：header 恒 3 个按钮（aria-controls 为 chat-session-rail / chat-plan-panel / chat-context-rail），依次切三会话 h2 文本跟随（当前会话：请只回复四个字：探活成功 → 请先用 apps_list 看一下我的程 → 请严格按顺序调用工具并把每次返回文本原样）；在 18 条消息会话发 B10-I19 后流式 30s 期间，header.innerText 不含「正在思考」/「正在回复」、header 内无 .wmsg-activity 或转圈，唯一活体指示在最后一条助手气泡内（inHead=false、inBot=true、y=573 远大于 headBottom=52），头部截图与气泡活体同屏；流式进行中往回翻旧消息（scrollTop 7598→6798）头部标题与 y 位置不变（headTop=24/headBottom=52）；完成后活体指示消失（ac=[]）；点计划钮展开 #chat-plan-panel 浮层（执行计划/后台任务/环境信息），再点收起。注：步骤 3「回到流式进行中的会话」时机上为流式期间留在该会话内上翻旧消息，跨会话标题切换在步骤 1 验证。证据：`~/smokedata-c11-1219/artifacts/i19-*` 与 `docs/realmachine-c11-batch10-2026-12-20.md`。
 
 ### ACC-I-20 · 输入卡底栏三件套
 
