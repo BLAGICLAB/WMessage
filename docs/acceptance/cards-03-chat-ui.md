@@ -503,12 +503,12 @@
   1. 【可观测】任务卡 🤖 执行后，会话列表**新增一条会话**，标题以「📋 任务：」开头（后接任务标题前 30 字）；执行不发生在当前会话里。
   2. 【可观测】点进新会话，第一条消息是应用拼装的任务块（带任务 id 与标题），随后是本轮执行的结果。
   3. 【可观测】定时任务到点执行后，会话列表**又新增一条会话**，标题以「⏰ 定时：」开头（不是复用已有会话）。
-  4. 【可核对】`sqlite3 "~/Library/Application Support/com.renshi.wmessage/wmessage.db" "select id, title, is_exec from bot_sessions order by created_at desc limit 5"` 中两条新会话的 `title` 前缀分别为「📋 任务：」与「⏰ 定时：」，`is_exec` 为 1。
+  4. 【可核对】`sqlite3 "~/Library/Application Support/com.renshi.wmessage/wmessage.db" "select id, title, is_subagent from bot_sessions order by created_at desc limit 5"` 中两条新会话的 `title` 前缀分别为「📋 任务：」与「⏰ 定时：」，`is_subagent=0`（非子 agent）。口径注记（2026-12-20 第十四批）：原判据的 `is_exec` 列已退役，现行 `bot_sessions` schema 无该列（原 SQL 实测报 `no such column: is_exec`），执行会话身份以标题前缀 + `execute_task` / `trace.start`（带 `session_id` 与 `task_id`）核对。
   5. 【可核对】一次执行只对应**一条**新会话（第 2 步与第 4 步各自只 +1 条，不多不少）。
-  6. 【可审计】`"~/Library/Application Support/com.renshi.wmessage/bot.log"` 中本轮执行有 `llm.request` 与 `llm.usage` 记录，事件归属新会话。
+  6. 【可审计】`"~/Library/Application Support/com.renshi.wmessage/bot.log"` 中本轮执行有 `llm.request` 与 `llm.usage` 记录，事件归属新会话（口径注记 2026-12-20 第十四批：`llm.request` / `llm.usage` 行内不带 `session_id`，归属靠同一 trace 区间包夹——`trace.start` 带 `session_id` / `origin=manual|scheduled` / `task_id`，到 `trace.complete` 之间夹着本轮的 `llm.request` / `llm.response` / `llm.usage`）。
 - **证据**：截图（执行后的会话列表两条新会话 + 新会话内的任务块与结果）+ sqlite 查询输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——会话创建口径看 `src-tauri/src/bot_chat/exec.rs`（标题前缀三档：📋 任务：/ ⏰ 定时：/ 📦 批量：）；前端触发看 `src/components/ChatPanel/ChatPanel.tsx` 的 `bot_execute_task` 调用。
-- **缺口补验**：无实机卡：任务卡 🤖 与定时执行统一走新会话 —— 补验点：定时任务必须**真的到点跑**（把触发时间设到最近一分钟），跑完看列表是否 +1 条「⏰ 定时：」会话；只建定时任务不触发不算验过。
+- **缺口补验**：无实机卡：任务卡 🤖 与定时执行统一走新会话 —— 补验点：定时任务必须**真的到点跑**（把触发时间设到最近一分钟），跑完看列表是否 +1 条「⏰ 定时：」会话；只建定时任务不触发不算验过。**2026-12-20 第十四批实机 PASS**：手动执行「B14 P09 确认窗测试」→ 新会话 `bd6df…`「📋 任务：B14 P09 确认窗测试」（sessions 239→240），首条任务块含 id/标题/状态 + 结果，`trace_id=896 origin=manual`；定时作业 `b86be7…`（`daily:15:48`）首跑 15:47:50（`sched_last=NULL` 立即首跑）建新会话 `704d2a…`「⏰ 定时：B14 I-23 定时执行验收」（240→241，`trace_id=897 origin=scheduled`），到点 15:48:20 又按日程触发一次（241→242，`trace_id=898`，`i23-second-run.txt`），每次触发各 +1 条；`is_exec` 已退役改按 schema/标题前缀/执行链路核对，`llm.request` / `llm.usage` 无行内 `session_id` 按 trace 区间归属；证据见 `docs/realmachine-c11-batch14-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/i23-*`。
 
 ### ACC-I-24 · 双协议（OpenAI 兼容 + Anthropic 兼容）与模型中心
 

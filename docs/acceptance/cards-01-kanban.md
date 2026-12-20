@@ -50,7 +50,7 @@
   7. 【可核对】`grep -n "SNAP_MIN = 30" src/components/TaskTimeline/week.ts` 与 `grep -n "DEFAULT_DURATION_MIN = 60" src/components/TaskTimeline/week.ts` 命中吸附与默认时长常量；`grep -n "clampWindowMin" -A 3 src/components/TaskTimeline/week.ts` 命中落点钳制区间 [480, 1050]（08:00–17:30）。
 - **证据**：截图（拖拽中态含落点提示 + 拉伸中态 + 拖回池后的网格）+ sqlite 查询输出
 - **失败处置**：本卡无专属审计事件，改查源码分家——`grep -n "SNAP_MIN" src/components/TaskTimeline/week.ts` 无命中 = 吸附规则已改（卡片过期）；常量在但机器上落点不吸附 = 应用侧回归，开缺陷单
-- **缺口补验**：拖拽写计划起止、30 分钟吸附、块可移动与底缘拉伸、拖回池清除均未专卡
+- **缺口补验**：拖拽写计划起止、30 分钟吸附、块可移动与底缘拉伸、拖回池清除均未专卡。**2026-12-20 第十四批实机 PASS**：两张未排期卡拖到周一 10:07 / 13:50 分别落 10:00–11:00（块面「1 小时」）与 14:00–15:00；首块底缘握把拉伸出现「向下拉伸改时长」（移出列）与「至 12:30」（移回列）提示，松手 10:00–12:30 起始不变；整体拖到周一 15:00–17:30 起止同时 +5h、时长 150 分钟不变；拖回任务池过程幽灵在「拖到时间轴上排期」与「松手取消」切换，松手后网格块消失、池内保留标题，sqlite 两列 NULL（`k02-sqlite.txt`）；卡片 B 两值差 60 分钟、起始分位 00；`week.ts` 命中 `SNAP_MIN = 30`、`DEFAULT_DURATION_MIN = 60`、`clampWindowMin`（常量展开 [480,1050]，`k02-greps.txt`）；证据见 `docs/realmachine-c11-batch14-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/k02-*`、`b14-shots/k02-01…09`。
 
 ### ACC-K-03 · 任务编辑浮窗：双击开、240ms 滑入滑出、跨页原位换任务
 

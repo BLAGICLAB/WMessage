@@ -71,7 +71,7 @@
   6. 【可核对】`grep -n "MAX_STREAM_RETRIES" src-tauri/src/bot_model_loop/request.rs` 显示 `pub(crate) const MAX_STREAM_RETRIES: usize = 1;`——与判据 2 的重发上限一致。
 - **证据**：截图（各轮气泡终态）+ `<data_dir>/bot.log` 中 `llm.stream_error` / `llm.stream_retry` 的行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "llm.stream_retry" src-tauri/src` 确认事件名还在源码里；`llm.stream_error` 出现但 `recoverable=false` = 应用侧缺陷（流内错误被降级成内部错误）
-- **缺口补验**：10-26 新增，全库无命中：HTTP 200 流内报错按 type 归一状态码并进重试网
+- **缺口补验**：10-26 新增，全库无命中：HTTP 200 流内报错按 type 归一状态码并进重试网。**2026-12-20 第十四批实机 PASS**：MockGW 5 场景 7 请求全 HTTP 200 流内错误（`e03-mockgw-requests.txt`）；overloaded_error（529）/rate_limit_error（429）两轮各 1 条 `llm.stream_error code=LLM_API_ERROR recoverable=true` + 1 条 `llm.stream_retry attempt=1` 后重试成功给出正常答复；authentication_error 仅 `llm.stream_error` 无 retry，气泡含「API Key 无效或未配置」且不含「不可自动重试；请反馈日志」；my_custom_error 仅 `llm.stream_error code=LLM_API_ERROR recoverable=true` 无 retry；先正文后流内错误轮 `emitted_body=true` 不重发、气泡正文只出现 1 份（`e03-dom-texts.json` partialCount=1）；`sse.rs` 归一映射与 `request.rs`/`constants.rs` `MAX_STREAM_RETRIES=1` 命中（`e03-greps.txt`、`e03-botlog.txt`）；证据见 `docs/realmachine-c11-batch14-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/e03-*`、`b14-shots/e03-01…05`。
 
 ### ACC-E-04 · 新增代码不得再走 blanket 降级
 

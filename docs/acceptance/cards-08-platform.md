@@ -216,20 +216,20 @@
 - **步骤**：
   1. 设置页 → 「基础设置」→ 主题选项，逐个选「浅色」「深色」「跟随系统」，看界面变化。
   2. 在首页、任务页、聊天页、设置页各截一张图，观察卡片/按钮/输入框的立体处理。
-  3. 把系统字号调到特大，看左导航项文字。
+  3. 把系统字号调到特大（macOS 无系统级字号调节：以应用内最大档「大」实测，并用 Inspector 临时注入更大字号模拟），看左导航项文字。
   4. 用 Tab 键在主界面走一圈，看焦点环；打开聊天页看当前会话条目；打开一个确认弹窗看其可读属性。
   5. 切到深色再看一遍第 2 步。
 - **判据**：
   1. 【可观测】主题是**三态**：浅色 / 深色 / 跟随系统；选「跟随系统」时随系统外观自动切换。
-  2. 【可观测】主界面控件走新拟态 nm 体系：卡片、按钮、输入框带同色高光 + 柔和阴影（不是纯扁平灰底）；深浅两套主题下都成立。
-  3. 【可观测】系统字号调到特大时，左导航项文字**省略**而不是换行（导航不被撑成两行高度，⌘K 提示条与角标不被挤走）。
+  2. 【可观测】主界面控件走 nm 组件类体系（U1 后材质为扁平分层：表面色 + 1px 描边 + 单层柔和阴影 / 内凹底色；不是纯扁平灰底）；深浅两套主题下都成立。（2026-12-20 第十四批口径：原判据写「新拟态……同色高光 + 柔和阴影」，2026-09-30 U1-TOKEN 批已拍板改 Linear 式扁平分层，nm 类同名重实现；实测浅色 `.nm-card` bg rgb(250,251,253) / 1px rgb(226,231,239) / shadow 0 1px 2px rgba(23,32,51,.06)，深色 rgb(27,31,41) / 1px rgb(39,45,59) / shadow 0 1px 2px rgba(0,0,0,.4)，`.nm-inset` 内凹底色，无双阴影高光）
+  3. 【可观测】系统字号调到特大时，左导航项文字**省略**而不是换行（导航不被撑成两行高度，⌘K 提示条与角标不被挤走）。macOS 实测口径（2026-12-20 第十四批）：系统无用户可调字号档，应用内最大档「大」16px 为基线；另以 Inspector 临时注入 24px/40px 模拟特大字号，24px 下「新建任务 ⌘N」溢出显示省略号、全部 14 项高仍 32 单行、kbd ⌘N/⌘K 与通知角标仍在项内（测后样式移除）；不宣称系统字号实调。
   4. 【可观测】a11y 基线：Tab 键能走到主要交互控件且有可见焦点环；聊天页当前会话条目带 `aria-current="page"`；确认弹窗有可读的对话框语义与带 `aria-label` 的关闭按钮。
   5. 【可核对】`grep -n "nm-card\|nm-btn\|nm-input\|nm-inset\|nm-outset\|nm-popover\|nm-tag" src/ui/main.css` 命中——nm 组件类集合在样式表一处定义，深浅两套自动生效。
   6. 【可核对】`grep -n "wmessage-theme" src/theme.ts` 命中——主题三态持久化在 localStorage，取值 light / dark / system。
   7. 【可核对】`grep -n "lucide-react" src/App.tsx` 命中——图标走 lucide 统一图标集，不用手绘字符图标。
 - **证据**：截图（浅色/深色/跟随系统三态 + 四个页面各一张 + 特大字号导航 + 焦点环）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无审计事件，改查 `grep -n "nm-card" src/ui/main.css`：nm 类不在 = 卡片过期）
-- **缺口补验**：a11y 判据 4 的自动化面已补齐（2026-11-25）：确认弹窗对话框语义（`role="dialog"` + `aria-modal="true"` + `aria-labelledby` 指向可见标题）、带 `aria-label="关闭"` 的关闭按钮（行为同「拒绝」，不放行）、焦点移进对话框后 Tab 依次可达关闭/拒绝/确认（`src/components/ConfirmMap/ConfirmMap.test.tsx` 三例，变异 6/6 KILLED）；键盘焦点环基线（全局 `:focus-visible` 兜底 + 四类 nm 交互件焦点环 + `--focus-ring` 浅深两套顶层定义，`src/ui/main.css.test.ts` 三例，变异 8/8 KILLED）；聊天页当前会话 `aria-current="page"` 由 `src/components/ChatPanel.test.tsx` 已有用例覆盖。**仍缺**：实机——三态主题与跟随系统切换、nm 控件浅深两套观感、特大字号导航省略、Tab 焦点环的实际可见性；另全应用 Tab 遍历与导航特大字号省略仍无自动化用例
+- **缺口补验**：a11y 判据 4 的自动化面已补齐（2026-11-25）：确认弹窗对话框语义（`role="dialog"` + `aria-modal="true"` + `aria-labelledby` 指向可见标题）、带 `aria-label="关闭"` 的关闭按钮（行为同「拒绝」，不放行）、焦点移进对话框后 Tab 依次可达关闭/拒绝/确认（`src/components/ConfirmMap/ConfirmMap.test.tsx` 三例，变异 6/6 KILLED）；键盘焦点环基线（全局 `:focus-visible` 兜底 + 四类 nm 交互件焦点环 + `--focus-ring` 浅深两套顶层定义，`src/ui/main.css.test.ts` 三例，变异 8/8 KILLED）；聊天页当前会话 `aria-current="page"` 由 `src/components/ChatPanel.test.tsx` 已有用例覆盖。**仍缺**：实机——三态主题与跟随系统切换、nm 控件浅深两套观感、特大字号导航省略、Tab 焦点环的实际可见性；另全应用 Tab 遍历与导航特大字号省略仍无自动化用例。**2026-12-20 第十四批实机 PASS**：三态主题浅色/深色/跟随系统与系统切浅自动跟随并恢复（`theme-read-*.json`、`p09-01…07`）、四页浅深截图（`p09-01…13`）、nm 类浅深计算样式量测（surface + 1px edge + 单层柔和阴影 / `.nm-inset` 内凹，`p09-measure-*.json`）、特大字号 24px/40px Inspector surrogate（新建任务省略、全部项高 32、⌘N/⌘K 与角标 inside，`p09-nav-font24-measure.json`、`p09-18-nav-font24.jpg`）、12 控件 Tab 焦点遍历与焦点环（`p09-focus-walk.json`、`p09-14/15`）、聊天页 `aria-current="page"`（`p09-aria-current.json`）、真实 `delete_task` 工具调用触发的 ConfirmMap `role="dialog"`/`aria-modal`/`aria-labelledby`/`aria-label="关闭"`（`p09-confirm-dialog.json`、`p09-16/17`）；源码 grep nm 类/wmessage-theme/lucide-react 命中（`p09-greps.txt`）。证据见 `docs/realmachine-c11-batch14-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/p09-*`。上述实机项已补齐；全应用 Tab 遍历与导航特大字号省略的自动化用例仍缺
 
 
 ### ACC-P-10 · 流式恢复链与等待闸加固（2026-10-30 批次）
