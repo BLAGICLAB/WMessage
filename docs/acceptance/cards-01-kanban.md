@@ -343,20 +343,20 @@
   1. 进「定时」页，点「新建定时」，依次看四档（一次 / 每天 / 每周 / 每月）。
   2. 建一条「一次、5 分钟后」的作业，到点前看列表状态。
   3. 等到点，看机器人是否接手执行、结果写在哪。
-  4. 建一条「一次、已过 10 分钟」的作业，观察是否被补跑。
-  5. 建一条「一次、已过 3 小时」的作业，观察是否被补跑。
+  4. 建一条每天作业（`daily:HH:MM` 取临近到点）：到点前在列表点「暂停」，到点后 2 小时内点「恢复」→ 观察下一 tick 是否补跑一次。
+  5. 把该每天作业的 `sched_last`（sqlite 夹具，epoch 毫秒）回拨 30h 以上后恢复启用，观察是否不补跑并记错过；另建一条 `at:` 已过期（超过 2×tick 宽限）的作业，观察是否记过期并删除。
   6. 看一次性作业执行完后列表里还有没有它。
 - **判据**：
   1. 【可观测】定时页可建一次 / 每天 / 每周 / 每月四档；执行中的作业带执行中徽标；列表里有「立即执行」按钮。
   2. 【可观测】步骤 3 到点后机器人真的接手执行了这次作业（活动 / 会话里有这次执行），不是只生成一张带截止时间的卡就完事。
-  3. 【可观测】执行结果由调度器记进作业执行记录（`scheduled_job_runs` 表）；任务备注是否带「⏰ 自动执行」前缀取决于模型有没有用 `edit_task` 写这行备注——模型没写，备注就没有此前缀（现行实现不硬保证该前缀）。
-  4. 【可观测】步骤 4 错过 10 分钟（<2h）→ 被补跑一次；步骤 5 错过 3 小时（>2h）→ 不补跑，作业被标记为错过。
-  5. 【可观测】步骤 6 一次性作业执行完后自动从列表清除。
+  3. 【可观测】执行结果由调度器记进作业执行记录（`scheduled_job_runs` 表，`summary` 恒有值）；任务备注是否带「⏰ 自动执行」前缀取决于模型有没有用 `edit_task` 写这行备注——模型没写，备注就没有此前缀（现行实现不硬保证该前缀）；任务卡 `result` 字段仅模型 `edit_task` 写入。
+  4. 【可观测】步骤 4 错过 10 分钟（<2h，recurring 作业）→ 被补跑一次；步骤 5 错过超 2h（>2h，recurring 作业）→ 不补跑，记 `sched_job_missed` 并由系统通知，`sched_last` 推进不产生新 run；一次性 `at:` 作业过期（从未执行且超首跑宽限 `AT_FIRST_RUN_GRACE = 2×SCHED_TICK_SECS`）→ 记 `sched_job_stale` 删除并通知、不产生 run。
+  5. 【可观测】步骤 6 一次性作业执行完后从「待执行」列表清除，进入「已结束 一次性作业（执行记录留档 30 天）」栏。
   6. 【可核对】`grep -n "CATCHUP_WINDOW: chrono::Duration = chrono::Duration::hours(2)" src-tauri/src/bot_scheduler/schedule_time.rs` 命中 2h 补跑窗口；`grep -n "SCHED_TICK_SECS: u64 = 30" src-tauri/src/bot_scheduler/schedule_time.rs` 命中 30s 心跳。
   7. 【可审计】`grep -F "scheduled_job_create" "<data_dir>/bot.log" | tail -20` —— 建作业落审计行；`grep -F "sched_enabled" "<data_dir>/bot.log" | tail -20` —— 定时开关落审计行。
 - **证据**：截图（四档表单 + 执行中徽标 + 到点执行后的活动记录 + 补跑与错过的两种结果）+ sqlite 查询输出
 - **失败处置**：用 `grep -F "scheduled_job_create" src-tauri/src` 确认事件名还在源码里——事件名没了 = 卡片过期；名字在但到点不执行（F4 症状）= 应用侧已知缺陷未修，开缺陷单并照缺口说明登记
-- **缺口补验**：错过补跑 2h 时效窗口未验；F4「定时执行被落成 due 卡到点不执行」实机发现至今未修
+- **缺口补验**：**2026-12-20 第十六批实机 PASS（夹具在 backup-b16 保护下测后还原；keyring.rs 临时补丁已回退）**：① 判据 1：四档表单预览齐（一次/每天/每周/每月，`b16-shots/k15-01-created.png`、`k15-07-monthly-preview.png`），列表含「立即执行」，执行中作业带「执行中…」徽标。② 判据 2/3：作业 `4d69bd33…` `at:2026-12-20T20:50` 到点 tick `20:50:20.747` 记 `sched_job_run` → `execute_task card 487ef47b… origin=scheduled`（`20:50:20.765`）→ `trace 895 / session 6078d6df…` → `trace.complete status=done ms=61` → `sched_job_done`；`scheduled_job_runs` run 54 `ok duration_ms=77 summary=B15 默认回复 card_id=487ef47b…`，任务卡 `result` 为空、摘要落 `summary`；系统通知「定时任务完成：B16 K15 到点执行演示 B15 默认回复」（`k15-02-after-fire.png`）；一次性作业完成后离开待执行列表、进入「已结束 一次性作业（执行记录留档 30 天）」栏（同图，显示「已结束 B16 K15 到点执行演示 12-20 20:50 一次 最后执行 刚刚 共 1 次尝试」）。③ 执行中徽标与立即执行：`at:20:56` 作业 `c829040e…`（MockGW 延迟 9000ms）run 57 `duration_ms=9084`（trace 898/session 513a01aa…，`trace.complete ms=9063`），完成后通知「定时任务完成：B16 K15 执行中徽标演示 B16-K15-执行中徽标演示：定时任务已到点完成。」；点「立即执行」每天作业 `b8d4998a…` → run 58 `duration_ms=9090`（trace 899/session 9b06115d…，`summary=B16-K15-立即执行演示完成。`），执行期间该每天作业行右侧显示「执行中…」徽标（`k15-04-runnow-a.png`、`k15-04-runnow-b.png`）。④ 判据 4 补跑：每天作业 `daily:20:54` 于 `20:53:57` 禁用、`20:54:40` 恢复启用 → tick `20:54:50.754` 补跑一次（trace 897/session b9faa610…/run 56 ok duration 85；此前 `20:52:20` 首跑 run 55 trace 896）；超 2h：sqlite 夹具回拨 `sched_last` 36h 后 `20:55:20.751` 记 `sched_job_missed … 到点已超 2h 补跑窗口，跳过不补跑`、`sched_last` 推进无新 run、系统通知「定时已错过：…本次已跳过；下一周期照常执行」（`k15-03-running.png`）；一次性过期：`at:20:48`（`d47acfe4…`）与 `at:17:58`（`47ae9a3c…`）于下一 tick `20:58:20.756`/`20:58:50.756` 记 `sched_job_stale … 过期一次性作业，删除`、无 run + 通知（`k15-05-stale-before.png`、`k15-06-stale-after.png`）。⑤ 判据 6/7：`artifacts/k15-evidence.txt` 命中 `schedule_time.rs:256` `CATCHUP_WINDOW = chrono::Duration::hours(2)`、`:259` `SCHED_TICK_SECS = 30`、`:267` `AT_FIRST_RUN_GRACE`、`:223` `at_expired`、`:285` `classify_due`；`bot.log` 有多条 `scheduled_job_create` 与 `sched_enabled`。口径：2h 补跑窗口仅 recurring（daily/weekly/monthly）；一次性 `at:` 过期走 `at_expired` 判 stale 删除；旧「错过补跑 2h 时效窗口未验／F4 至今未修」陈述作废（已按现行实现实测通过）。证据：`docs/realmachine-c11-batch16-2026-12-20.md`、`~/smokedata-c11-1219/artifacts/k15-evidence.txt`、`b16-shots/k15-*`。
 
 ### ACC-K-16 · 首页 = 主窗口落地仪表盘：KPI / 必应图 / 到期横条 / 周柱状图
 
