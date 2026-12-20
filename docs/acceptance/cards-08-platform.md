@@ -194,18 +194,18 @@
   1. 主窗口可见时按 macOS `Cmd+Ctrl+W`，观察窗口去向；再按一次，观察是否被唤起。
   2. 换个应用在前台，按 macOS `Cmd+Ctrl+N`，观察 wmessage 是否被唤起并进入标题编辑。
   3. 按 macOS `Cmd+Ctrl+T`，看主题是否切换；重开应用看主题是否保持。
-  4. 让另一个应用先占住 `Cmd+Ctrl+W`（macOS：系统设置里给别的应用绑同一个快捷键），再启动 wmessage。
+  4. 让另一个应用先占住 `Cmd+Ctrl+W`（macOS：系统设置里给别的应用绑同一个快捷键），再启动 wmessage。（2026-12-20 第十五批口径：macOS 26 实测另一应用 Carbon `RegisterEventHotKey` 先占时重复注册仍返回 status=0，无法由占位应用触发失败；改以 `DYLD_INSERT_LIBRARIES` 注入 interposer 让 `RegisterEventHotKey` 返回 `eventHotKeyExistsErr` 模拟被占用。）
 - **判据**：
   1. 【可观测】主窗口可见时按 `Cmd+Ctrl+W`：窗口隐藏（切走，不是退出——托盘图标仍在、进程未退）。
   2. 【可观测】主窗口隐藏时按 `Cmd+Ctrl+W`：主窗口被唤起并置于最前。
   3. 【可观测】按 `Cmd+Ctrl+N`：主窗口被唤起，并直接进入新建任务的标题编辑态（任务编辑浮窗打开、焦点在标题输入框），不需要再点一次「新建任务」。
   4. 【可观测】按 `Cmd+Ctrl+T`：主题切换一次（浅色 ↔ 深色），且切换结果持久化——重开应用仍是切换后的态。
-  5. 【可观测】步骤 4：快捷键被别的应用占用时，wmessage **照常启动**（不崩、不卡在启动页），只有日志里有注册失败告警。
+  5. 【可观测】步骤 4：快捷键被别的应用占用时，wmessage **照常启动**（不崩、不卡在启动页），只有日志里有注册失败告警。（2026-12-20 第十五批口径：macOS 26 另进程占键不产生注册失败，本判据以 DYLD interposer 注入 `eventHotKeyExistsErr` 验证「失败时照常启动 + 仅日志告警」的故障路径。）
   6. 【可核对】`grep -n "hotkey_mods" -A 5 src-tauri/src/startup/services.rs` 命中——macOS 用 Cmd+Ctrl，Windows/Linux 用 Ctrl+Alt。
   7. 【可核对】`grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/startup/services.rs` 三处齐全；注册失败只 `log::warn!` 不让启动失败。
 - **证据**：录屏（三次按键的前后对照）+ 截图（唤起态 / 标题编辑态 / 主题切换态）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（本卡无专属审计事件，改查 `grep -n "Code::KeyW\|Code::KeyN\|Code::KeyT" src-tauri/src/startup/services.rs`：键位不在 = 卡片过期；键位在但按了没反应 = 应用侧回归）
-- **缺口补验**：无实机卡：三个全局快捷键未验
+- **缺口补验**：无实机卡：三个全局快捷键未验。**2026-12-20 第十五批实机 PASS（夹具在 backup-b15 保护下测后还原）**：判据 1/2 按 `Cmd+Ctrl+W`（CGEvent keycode 13）→ 窗口 onscreen 0 且进程存活、再按恢复并置前（`p08-step1.txt`/`p08-shown.jpg`）；判据 3 Finder 前台按 `Cmd+Ctrl+N` → frontmost=wmessage、AX 焦点元素为 `AXTextArea`「任务标题」value「新任务」（`p08-step2.txt`/`p08-quick-add.jpg`）；判据 4 按 `Cmd+Ctrl+T` 浅→深、真实 origin localStorage `wmessage-theme=dark` 且重启后仍深色（`p08-step3-theme.txt`/`p08-theme-dark.jpg`/`p08-theme-persisted.jpg`，S0 已改回 light）；判据 5 macOS 26 实测另一应用占键重复注册仍 status=0（`occupy.log` REGISTERED、`occupy_probe` 均 status=0），改 `DYLD_INSERT_LIBRARIES=libhotkey_conflict.dylib` 拦截 `RegisterEventHotKey` 返回 `eventHotKeyExistsErr`（3 条 `[interpose] … denied`）→ wmessage 照常启动（PID 98627、window_id 7489 onscreen=1、`[memory] 嵌入引擎加载成功`），`bot.log`/`error.log` 各 3 条 `WARN | shortcut | msg=注册快捷键 W/N/T…失败（可能被其他应用占用）：Unable to register hotkey: RegisterEventHotKey failed for KeyW/KeyN/KeyT`（`p08-step4.txt`/`p08-conflict-started.jpg`）；判据 6/7 `p08-greps.txt` 命中 `services.rs:108-112 hotkey_mods`（macOS SUPER|CONTROL）、`:117 [Code::KeyW, Code::KeyN, Code::KeyT]`、`:118-124 log::warn!` 容错、`lib.rs:382-398` 三键 handler。注：判据 5 为故障注入模拟（口径见步骤 4 / 判据 5 注记），系统级按键以 `batch15/sendkey`（CGEventPost HID）发送。证据见 `docs/realmachine-c11-batch15-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/p08-*`、`b15-shots/p08-*`。
 
 ### ACC-P-09 · UI 体系：nm 组件类 + 深浅色三态 + a11y 基线
 

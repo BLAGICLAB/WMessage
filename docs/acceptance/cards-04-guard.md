@@ -25,7 +25,7 @@
   5. 【可核对】`grep -n "max_tokens" src-tauri/src/bot_anthropic.rs` 显示 Anthropic 的 `stop_reason=max_tokens` 被 `map_stop_reason` 映射为 `length`，是续跑的触发条件。
 - **证据**：截图（截断态与续跑后的最终气泡）+ `<data_dir>/bot.log` 中 `llm.length_continued` 的行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "llm.length_continued" src-tauri/src` 确认事件名还在源码里；无该行 = 本轮没撞上限（换更长的请求或更小的 `max_tokens` 再试），有该行但正文没接上 = 应用侧缺陷
-- **缺口补验**：全库无命中：Anthropic 撞 max_tokens 后续跑 ≤2 轮拼接
+- **缺口补验**：全库无命中：Anthropic 撞 max_tokens 后续跑 ≤2 轮拼接。**2026-12-20 第十五批实机 PASS（夹具在 backup-b15 保护下测后还原）**：设置页模型中心把 Anthropic 条目（vendor MockClaude，API 格式 Anthropic Messages）max_tokens 由 1024→2048 保存再改回 1024 保存（磁盘复查 1024，`e01-model-center-1024.jpg`）；正常续跑（trace 918）MockGW 2 条 `/v1/messages`：首条 `max_tokens=1024 stop_reason=max_tokens` 输出【第一段】，bot.log `llm.length_continued attempt=1 chars=29`，续跑末条 user 为「上一条回复超出长度上限被截断…」，次条 `end_turn` 输出【第二段】，气泡拼接完整无重复无兜底提示（`e01-truncated.jpg`/`e01-final.jpg`）；配额用尽（trace 919）连续 3 次 `stop_reason=max_tokens` 后 `attempt=1,2` 停止，气泡末尾出现「（回复因长度限制被截断，可以让我「继续」补完）」（`e01-exhaust.jpg`）；`e01-greps.txt` 命中 `MAX_LENGTH_CONTINUATIONS: usize = 2`（finalize.rs:31）、`map_stop_reason` 的 `max_tokens => length`（bot_anthropic.rs:431-433）。口径：mock 不产 thinking，按步骤 4 用 stop_reason=max_tokens 构造。证据见 `docs/realmachine-c11-batch15-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/e01-*`、`b15-shots/e01-*`。
 
 ### ACC-E-02 · 大模型 API 错误说人话
 
@@ -271,7 +271,7 @@
 - **历史卡**：M79、V84、V85、V86（`docs/realmachine-smoke-test-2026-10-25.md`）
 - **前置**：已配一个可用的侧调模型条目（`selfcheckModelId` 指向模型库里的一个条目）；会话历史足够长（消息栈 ≥ 40,000 字符）
 - **步骤**：
-  1. 在设置页把侧调模型配好，确认条目厂商已通过连接测试。
+  1. 把侧调模型配好，确认条目厂商已通过连接测试（现行无设置页 UI：改 `bot-config.json` 的 `selfcheckModelId` 为模型库条目 id；2026-12-20 第十五批口径）。
   2. 开一个新会话，用若干轮把消息栈堆到 40,000 字符以上（可让模型读大文件并追问）。
   3. 触发一次变更类工具成功（让模型建一张任务卡），工具成功后模型会被问一次「请仅用一个字回答：Y/N」的自检。
   4. 看这条自检是走侧调（小请求）还是占用主循环一整轮。
@@ -287,7 +287,7 @@
   7. 【可核对】`grep -n "SIDE_SELFCHECK_PROMPT" -A 4 src-tauri/src/prompts/selfcheck.rs` 显示侧调 prompt 带「用户要求：{intent}」一段（侧调看不到主对话，不带意图只会答 Y）。
 - **证据**：截图（侧调命中时的自检视觉提示）+ `<data_dir>/bot.log` 中 `tool_selfcheck.sidecall` / `tool_selfcheck.sidecall_failed` 的行
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "tool_selfcheck.sidecall" src-tauri/src` 确认事件名还在源码里；出现该事件但主循环轮数照样 +1 = 侧调没省下那一轮（应用侧缺陷）；数请求分不出谁是谁 = 变异报告已指出的锚点缺陷，改看事件序列而不是数请求
-- **缺口补验**：V86 注入面成立但行为面不敏感
+- **缺口补验**：V86 注入面成立但行为面不敏感。**2026-12-20 第十五批实机 PASS（夹具在 backup-b15 保护下测后还原）**：S1 长历史（消息栈 ~73KB）建任务卡触发自检，侧调非流式请求 `model=mock-sidecall tools=0 msgs=2` 末条 user 起「【自检】用户要求：…」返回 Y，主循环无「【自检】」流式请求且请求数未 +1，bot.log `INFO tool_selfcheck.sidecall | chars=73305 | verdict=pass`（`e12-s1-*`）；S2 侧调 503 → `WARN tool_selfcheck.sidecall_failed`，随后主循环 `msgs=9 tools=67` 注入「【自检】上一条工具调用 create_task 返回成功…」并消费判定回终稿（`e12-s2-*`）；S3 移除 `selfcheckModelId` → 无 sidecall 事件，自检留在主循环流式请求（`e12-s3-*`）；`e12-greps.txt` 命中 `SIDE_SELFCHECK_MIN_CHARS = CONTEXT_CHARS_HARD_CAP / 5`（guard.rs:44）、`side_selfcheck_routes_to_sidecall`（:52）、`SIDE_SELFCHECK_PROMPT` 带 `用户要求：{intent}`（prompts/selfcheck.rs:15）。证据见 `docs/realmachine-c11-batch15-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/e12-*`、`b15-shots/e12-*`。
 
 ### ACC-E-13 · 守卫拦下后的两种处置
 

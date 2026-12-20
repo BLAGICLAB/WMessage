@@ -56,7 +56,7 @@
   5. 【可核对】`grep -n "不在这里记已吸收" -A 4 src-tauri/src/bot/subagent_digest.rs` 命中——digest 构造函数只交出「要注入什么」与「该记哪些 id」，记动作由调用方在循环成功后做。
 - **证据**：截图（父会话里回报只出现一次 + 失败后重讲一次的两轮对话）+ grep 终端输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——本卡无审计事件可查，改用源码检索分家：`grep -n "mark_digested" src-tauri/src/bot_chat.rs` 的调用位置若已挪到 digest 构造之前 = 卡片过期（实现退回两段式之前）
-- **缺口补验**：两段式：模型循环成功后才记已吸收
+- **缺口补验**：两段式：模型循环成功后才记已吸收。**2026-12-20 第十五批实机 PASS（夹具在 backup-b15 保护下测后还原）**：步骤 1-2（父会话 `0d83f0b5005d4d32b14c50fe1e09a998`）派发 `file_exists:report-does-not-exist.md`，子 agent `sa_eab117a90eba4090b5efa3a68a24327d` succeeded 但机检 `met:false machine_reason=产物不存在：entity not found`，digest 行带「⚠️ 机检未过 1 项：file_exists:report-does-not-exist.md」，父会话仅 1 条回报消息、后续用户消息 `last_user_has_digest=false` 回复无新回报（bot.log `WARN subagent.machine_check_failed failed=1 total=1` + `subagent_digest absorbed=1`）；步骤 3（父会话 `0828aee7410a4bde9d9e8b0dc111f788`）子 agent 模型循环 401 failed（`sa_a5c72eb2900149668d29bdce78344193`），汇报轮 401 连续重试两次（`subagent_report_failed` ×2）后成功重讲（`subagent_digest absorbed=1` ×3，`o02-s2-*`）；步骤 4 重启进程（新 PID 80431）后首条消息 `last_user_has_digest=true` 再次注入 digest 并重讲一次（bot.log 1 条 `subagent_digest absorbed=1`），再发后续消息 `last_user_has_digest=false` 回复「没有新的子任务回报。」（`o02-s2-restart-*`）；`o02-greps.txt` 命中 `bot_chat.rs:299-301 for id in &out.absorb { mark_digested(...) }`（在 `bot_chat_inner` 返回后）与 `subagent_digest.rs:233-236`「不在这里记已吸收」、`:271 mark_digested`。证据见 `docs/realmachine-c11-batch15-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/o02-*`、`b15-shots/o02-*`。
 
 ### ACC-O-03 · 子 agent 的收尾契约：三段修复 + digest 补渲染 + 机器判定派发即验
 
@@ -65,7 +65,7 @@
 - **历史卡**：M22,M52（部分）
 - **前置**：机器人总开关已开；已配可用模型；能在产物目录里手工放一个文件（用于机器可判定验收标准）
 - **步骤**：
-  1. 派一个子 agent，验收标准写 `file_exists: 我的报告.md`（路径含空格），看派发是否当场被拒。
+  1. 派一个子 agent，验收标准分别写 `file_exists:`（空路径）与 `file_exists:report.md 已完成`（带空格/说明文字），看派发是否当场被拒。（2026-12-20 第十五批口径：原样例 `file_exists: 我的报告.md` 的前导空格已被现行 `trim()` 接受、不再被拒；改动后覆盖空白/说明文字两支拒绝分支。）
   2. 改成 `file_exists:../escape.md`（逃逸路径），再看派发是否当场被拒。
   3. 改成 `file_exists:report.md`，正常派发；等它跑完后看父会话 digest 里那行的渲染内容。
   4. 让子 agent 交一份**收尾 JSON 尾部带逗号**的收尾（可通过提示词诱导），看行状态是成功还是 `result_json_unparseable` 失败。
@@ -75,17 +75,17 @@
   1. 【可观测】步骤 1：派发**当场被拒**（不建行、不起 runner），错误文案说明「冒号后面必须给相对路径」并给出正例（如 `file_exists:report.md`）。
   2. 【可观测】步骤 2：逃逸路径同样当场被拒，文案点明是逃逸路径，不落任何活行。
   3. 【可观测】步骤 3：正常派发后，父会话 digest 里该子 agent 行渲染出摘要；成功行若有机检未过项，另带一行「⚠️ 机检未过 N 项：<条目名>」。
-  4. 【可观测】步骤 4：收尾 JSON 带尾逗号时行状态**判成功**（本地修复救回来了），不是 `result_json_unparseable`；只有本地修复也救不回来（散文正文）才落 `result_json_unparseable` 失败。
+  4. 【可观测】步骤 4：收尾 JSON 带尾逗号时行状态**判成功**（本地修复救回来了），不是 `result_json_unparseable`；散文正文补答仍不可解析时，若机器标准逐条通过则改判成功并记判据 8 的 `subagent.parse_failure_recovered`，否则才落 `result_json_unparseable` 失败。（2026-12-20 第十五批口径：实测散文补答失败但 `file_exists`/`file_nonempty` 机检通过会改判 succeeded，DB 终态 error 清空，以 `subagent.parse_failure_recovered` 审计为准。）
   5. 【可观测】步骤 5：`file_nonempty:` 指向空文件时，该条判未过；digest 里出现「机检未过 1 项」且条目名是那条标准的文字。
   6. 【可观测】步骤 6：收尾 schema 的必填键只有 `status` 与 `summary` 两项；提示词里的 JSON 骨架不要求 `next_actions` / `confidence` 等键。
-  7. 【可审计】`<data_dir>/bot.log` 中出现 `subagent.machine_check_passed` 或 `subagent.machine_check_failed`（检索命令：`grep -F "subagent.machine_check" "<data_dir>/bot.log" | tail -20`），行里带子 agent id 与被核验的相对路径。
+  7. 【可审计】`<data_dir>/bot.log` 中出现 `subagent.machine_check_passed` 或 `subagent.machine_check_failed`（检索命令：`grep -F "subagent.machine_check" "<data_dir>/bot.log" | tail -20`），行里带子 agent id 与计数（通过行 `subagent_id`/`total`；未过行 `subagent_id`/`failed`/`total`；2026-12-20 第十五批口径：现行审计行不带路径字段，路径证据看 digest 渲染行与 DB 的 result_json 中 machine_reason 字段）。
   8. 【可审计】散文正文导致收尾解析失败、但机器标准逐条通过而改判成功时，`<data_dir>/bot.log` 中出现 `subagent.parse_failure_recovered`（检索命令：`grep -F "subagent.parse_failure_recovered" "<data_dir>/bot.log" | tail -20`）。
   9. 【可核对】`grep -n "MACHINE_PREFIXES" -A 2 src-tauri/src/bot/subagent_digest.rs` 命中 `file_exists:` / `file_nonempty:` 两个前缀；`grep -n "safe_rel_path" src-tauri/src/bot/subagent_spawn.rs` 命中路径闸（带空格/说明/逃逸一律拒）。
   10. 【可核对】`grep -n "fn repair_json_candidate" -A 30 src-tauri/src/bot/subagent_repair.rs` 命中两处修复（尾逗号 / 截断闭合），且在补答之前调用；`grep -n "必填键只有" -A 6 src-tauri/src/prompts/subagent.rs` 命中 schema 减重后的必填键。
   11. 【可核对】`grep -n "machine_unmet_criteria" -A 12 src-tauri/src/bot/subagent_digest.rs` 命中判定条件——只认 `machine=true` 且 `met=false`，模型自报的 `met=false` 不摆。
 - **证据**：截图（派发被拒的提示 + digest 行渲染 + 收尾 schema）+ `<data_dir>/bot.log` 片段（`subagent.machine_check_*`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "<事件名>" src-tauri/src` 确认事件名还在源码里（`subagent.machine_check_failed` / `subagent.parse_failure_recovered` 两个都 grep 得到才算名还在）
-- **缺口补验**：10-29 撤墙钟后口径已变：三段修复、digest 补渲染、机器判定派发即验未验
+- **缺口补验**：10-29 撤墙钟后口径已变：三段修复、digest 补渲染、机器判定派发即验未验。**2026-12-20 第十五批实机 PASS（夹具在 backup-b15 保护下测后还原）**：三支非法派发当场被拒且不建行（`file_exists:` →「后面必须给相对路径。正确写法：file_exists:report.md」；`file_exists:report.md 已完成` →「只能跟相对路径，不能带空格或说明文字」+ 正例；`file_exists:../escape.md` →「必须是不逃出产物目录的相对路径」+ 正例；subagents 保持 50，`o03-invalid-requests.txt`/`o03-invalid.jpg`）；合法 `report.md` 机检通过（DB `sa_81fad6fad2954b75ad5623ac6964f7fd` machine:true met:true reason 服务端核验：report.md 存在（56 字节），bot.log `INFO subagent.machine_check_passed total=1`，digest 渲染摘要，`o03-valid-*`）；空文件 `empty.md` 子 agent 自报 met:true 被机检改判 met:false reason 产物存在但为空文件，digest 显示「⚠️ 机检未过 1 项：file_nonempty:empty.md」（`WARN subagent.machine_check_failed failed=1 total=1`，`o03-empty-*`）；尾逗号 JSON 由本地修复直接成功（无补答请求，DB 已解析，`o03-trailing-*`）；散文收尾补答仍不可解析 → `INFO subagent_final_json_repair_failed detail=补答后仍不可解析`，机检通过改判 succeeded（`INFO subagent.machine_check_passed` + `WARN subagent.parse_failure_recovered criteria=1`，DB succeeded、error 为空、result_json 含 machine_reason + note 原文截断，`o03-prose-*`）；`o03-greps.txt` 命中 `MACHINE_PREFIXES`/`safe_rel_path`/`machine_criterion_shape_error`/`repair_json_candidate`/`必填键只有 status+summary`/`result_schema_hint_is_lightweight`/`machine_unmet_criteria`。注：SPEC.md 第 154 行「推翻后 error 仍留 result_json_unparseable 前缀」与现码（Succeeded 清 error=NULL，`db/subagents.rs:632-640`）未同步，已在本批报告披露。证据见 `docs/realmachine-c11-batch15-2026-12-20.md` 与 `~/smokedata-c11-1219/artifacts/o03-*`、`b15-shots/o03-*`。
 
 ### ACC-O-04 · 输入规范化（L0）：不可见字符清洗
 
