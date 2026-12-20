@@ -80,7 +80,7 @@
   6. 【可观测】步骤 6：收尾 schema 的必填键只有 `status` 与 `summary` 两项；提示词里的 JSON 骨架不要求 `next_actions` / `confidence` 等键。
   7. 【可审计】`<data_dir>/bot.log` 中出现 `subagent.machine_check_passed` 或 `subagent.machine_check_failed`（检索命令：`grep -F "subagent.machine_check" "<data_dir>/bot.log" | tail -20`），行里带子 agent id 与计数（通过行 `subagent_id`/`total`；未过行 `subagent_id`/`failed`/`total`；2026-12-20 第十五批口径：现行审计行不带路径字段，路径证据看 digest 渲染行与 DB 的 result_json 中 machine_reason 字段）。
   8. 【可审计】散文正文导致收尾解析失败、但机器标准逐条通过而改判成功时，`<data_dir>/bot.log` 中出现 `subagent.parse_failure_recovered`（检索命令：`grep -F "subagent.parse_failure_recovered" "<data_dir>/bot.log" | tail -20`）。
-  9. 【可核对】`grep -n "MACHINE_PREFIXES" -A 2 src-tauri/src/bot/subagent_digest.rs` 命中 `file_exists:` / `file_nonempty:` 两个前缀；`grep -n "safe_rel_path" src-tauri/src/bot/subagent_spawn.rs` 命中路径闸（带空格/说明/逃逸一律拒）。
+  9. 【可核对】`grep -n "MACHINE_PREFIXES" -A 2 src-tauri/src/bot/subagent_digest.rs` 命中 `file_exists:` / `file_nonempty:` 两个前缀；`grep -n "safe_rel_path" src-tauri/src/bot/subagent_spawn.rs` 命中路径闸（路径中含空格/说明文字/逃逸一律拒；冒号后的前导空白经 `trim()` 归一后接受）。
   10. 【可核对】`grep -n "fn repair_json_candidate" -A 30 src-tauri/src/bot/subagent_repair.rs` 命中两处修复（尾逗号 / 截断闭合），且在补答之前调用；`grep -n "必填键只有" -A 6 src-tauri/src/prompts/subagent.rs` 命中 schema 减重后的必填键。
   11. 【可核对】`grep -n "machine_unmet_criteria" -A 12 src-tauri/src/bot/subagent_digest.rs` 命中判定条件——只认 `machine=true` 且 `met=false`，模型自报的 `met=false` 不摆。
 - **证据**：截图（派发被拒的提示 + digest 行渲染 + 收尾 schema）+ `<data_dir>/bot.log` 片段（`subagent.machine_check_*`）
