@@ -236,11 +236,29 @@ export function useChatHistory(params: ChatHistoryParams) {
     if (!enabled) return;
     (async () => {
       try {
+        // 初始化在途期间外部可能已切会话（chat-focus-session /
+        // chat-open-session）：记基线，迟到列表只合入不抢视图
+        const sidBeforeLoad = sessionIdRef.current;
         let list = await invoke<Session[]>("bot_sessions_load");
+        if (sessionIdRef.current !== sidBeforeLoad) {
+          if (list.length) {
+            setSessions((prev) => {
+              const known = new Set(list.map((s) => s.id));
+              return [...prev.filter((s) => !known.has(s.id)), ...list];
+            });
+          }
+          return;
+        }
         if (!list.length) {
           const s = await invoke<Session>("bot_session_create", {
             title: null,
           });
+          if (sessionIdRef.current !== sidBeforeLoad) {
+            setSessions((prev) =>
+              prev.some((p) => p.id === s.id) ? prev : [s, ...prev],
+            );
+            return;
+          }
           list = [s];
         }
         setSessions(list);

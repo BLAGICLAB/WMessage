@@ -883,6 +883,167 @@ describe("ChatPanel", () => {
     expect(screen.getByText("被选中的会话")).toBeInTheDocument();
     expect(rail().queryByText("新对话")).toBeNull();
   });
+
+  it("删除回包前外部切入执行会话：旧列表不覆盖并发新增会话，也不抢占当前视图", async () => {
+    const user = userEvent.setup();
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<null>((r) => {
+      releaseDelete = () => r(null);
+    });
+    const prevListenImpl = mocks.listenMock.getMockImplementation();
+    mocks.listenMock.mockImplementation(
+      async (
+        event: string,
+        cb: (e: { payload: Record<string, unknown> }) => void,
+      ) => {
+        (mocks.listeners[event] ??= []).push(cb);
+        return () => {};
+      },
+    );
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_session_delete") return deleteGate;
+        if (cmd === "bot_history_load") {
+          if (args?.sessionId === "s-exec")
+            return [{ msgId: "e1", role: "user", content: "执行会话历史" }];
+          if (args?.sessionId === "s2")
+            return [{ msgId: "b1", role: "user", content: "第二会话历史" }];
+          return [];
+        }
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "a1", role: "user", content: "第一会话历史" },
+                { msgId: "a2", role: "assistant", content: "第一会话回答" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          if (args?.sessionId === "s2")
+            return {
+              rows: [{ msgId: "b1", role: "user", content: "第二会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      expect(await screen.findByText("第一会话历史")).toBeInTheDocument();
+      const s1Row = railSession("默认会话").closest("div");
+      await user.hover(s1Row!);
+      await user.click(within(s1Row!).getByTitle("删除此对话"));
+      await waitFor(() =>
+        expect(mocks.invokeMock).toHaveBeenCalledWith("bot_session_delete", {
+          id: "s1",
+        }),
+      );
+      // 删除回包前：任务执行开始，chat-open-session 加入并切入执行会话
+      await act(async () => {
+        for (const cb of mocks.listeners["chat-open-session"] ?? []) {
+          cb({
+            payload: {
+              sessionId: "s-exec",
+              taskId: "t-exec",
+              title: "执行会话",
+            },
+          });
+        }
+      });
+      expect(await screen.findByText("执行会话历史")).toBeInTheDocument();
+      expect(currentTitle()).toHaveTextContent("执行会话");
+      await act(async () => {
+        releaseDelete();
+      });
+      await act(async () => {});
+      expect(currentTitle()).toHaveTextContent("执行会话");
+      expect(screen.getByText("执行会话历史")).toBeInTheDocument();
+      expect(screen.queryByText("第二会话历史")).toBeNull();
+      expect(railSession("执行会话")).toBeInTheDocument();
+      expect(rail().queryByText("默认会话")).toBeNull();
+      expect(mocks.invokeMock).not.toHaveBeenCalledWith("bot_history_load", {
+        sessionId: "s2",
+      });
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+      mocks.listenMock.mockImplementation(prevListenImpl!);
+    }
+  });
+
+  it("初始化列表在途时跨窗口切会话：迟到的会话列表不得把当前会话抢回默认", async () => {
+    let releaseSessions!: (list: { id: string; title: string }[]) => void;
+    const sessionsGate = new Promise<{ id: string; title: string }[]>((r) => {
+      releaseSessions = r;
+    });
+    const prevListenImpl = mocks.listenMock.getMockImplementation();
+    mocks.listenMock.mockImplementation(
+      async (
+        event: string,
+        cb: (e: { payload: Record<string, unknown> }) => void,
+      ) => {
+        (mocks.listeners[event] ??= []).push(cb);
+        return () => {};
+      },
+    );
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load") return sessionsGate;
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s2")
+            return {
+              rows: [{ msgId: "m2", role: "user", content: "聚焦会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          if (args?.sessionId === "s1")
+            return {
+              rows: [{ msgId: "m1", role: "user", content: "默认会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      await waitFor(() =>
+        expect(mocks.invokeMock).toHaveBeenCalledWith("bot_sessions_load"),
+      );
+      // 初始化会话列表仍在途：跨窗口跳转到 s2
+      await act(async () => {
+        for (const cb of mocks.listeners["chat-focus-session"] ?? []) {
+          cb({ payload: { sessionId: "s2" } });
+        }
+      });
+      expect(await screen.findByText("聚焦会话历史")).toBeInTheDocument();
+      await act(async () => {
+        releaseSessions([
+          { id: "s1", title: "默认会话" },
+          { id: "s2", title: "聚焦会话" },
+        ]);
+      });
+      await act(async () => {});
+      // 列表已合入且标题可解析，当前会话保持 s2，默认会话历史不得盖屏
+      expect(currentTitle()).toHaveTextContent("聚焦会话");
+      expect(screen.getByText("聚焦会话历史")).toBeInTheDocument();
+      expect(screen.queryByText("默认会话历史")).toBeNull();
+      expect(railSession("默认会话")).toBeInTheDocument();
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+      mocks.listenMock.mockImplementation(prevListenImpl!);
+    }
+  });
 });
 
 describe("ChatPanel 布局尺寸取自 chatLayout 推导链", () => {

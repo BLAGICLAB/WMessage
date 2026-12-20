@@ -72,6 +72,12 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
     stickBottomRef,
   } = params;
 
+  // 最新会话列表镜像：删除等回调在 await 之后读到的不能是发起时的闭包快照
+  const sessionsRef = useRef(sessions);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
   const switchSession = useCallback(
     async (sid: string) => {
       // SWITCH-1/PAR-1：busy 期允许实时切换——回复仍按发起会话落库/流式路由（在途集合），
@@ -167,8 +173,10 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       return;
     try {
       await invoke("bot_session_delete", { id: sid });
-      const rest = sessions.filter((s) => s.id !== sid);
-      setSessions(rest);
+      // 列表按函数式删行：确认/删除在途期间别的回调可能加入或改名会话，
+      // 闭包快照整表覆盖会把并发变更一起抹掉；剩余列表从最新镜像取
+      const rest = sessionsRef.current.filter((s) => s.id !== sid);
+      setSessions((prev) => prev.filter((s) => s.id !== sid));
       // DRAFT-1：被删会话的草稿/附件/任务引用/推理强度覆盖一并清掉
       // （草稿这份 Map 现在同时装文本/附件/引用，删一条即全清；防积攒、
       // 也防同 id 会话重建后误继承旧草稿）
@@ -195,43 +203,44 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       askStore.dropSession(sid);
       // 流式残迹（游标/meta/世代——不在途时才是纯残迹）一并清，防内存微漏
       streamState.dropSession(sid);
-      if (sid === sessionId) {
-        // 删的是当前会话：切到剩余第一个；没有则新建
-        if (rest.length) {
-          const targetSid = rest[0].id;
-          setSessionId(targetSid);
-          // 镜像同步落（openExecSession 同款）：await 期间守卫必须读到新会话
-          sessionIdRef.current = targetSid;
-          const rows = await invoke<
-            {
-              msgId?: string | null;
-              role: string;
-              content: string;
-              refsJson?: string | null;
-              thinking?: string | null;
-              toolsJson?: string | null;
-              fileChangesJson?: string | null;
-              traceId?: number | null;
-            }[]
-          >("bot_history_load", { sessionId: targetSid });
-          // 等待期用户已切走：丢弃过期历史，防旧会话消息刷进新视图
-          if (sessionIdRef.current !== targetSid) return;
-          // 目标会话可能正在回复：接回在途回合，别把在途内容抹掉
-          setMessages(mergeInflight(rowsToMsgs(rows, targetSid), targetSid));
-        } else {
-          // await 前记基线：创建期间用户已切走（如 chat-focus-session）则放弃
-          // 抢占视图——新建结果不强行切屏
-          const sidBefore = sessionIdRef.current;
-          const s = await invoke<Session>("bot_session_create", {
-            title: null,
-          });
-          if (sessionIdRef.current !== sidBefore) return;
-          setSessions([s]);
-          setSessionId(s.id);
-          // 镜像同步落（同 openExecSession）：监听器守卫在渲染前就要读到新会话
-          sessionIdRef.current = s.id;
-          setMessages([]);
-        }
+      // 等待期已切走（如执行会话入列并切屏）：不得用旧闭包判定「删的是当前
+      // 会话」去抢占新视图
+      if (sessionIdRef.current !== sid) return;
+      // 删的是当前会话：切到剩余第一个；没有则新建
+      if (rest.length) {
+        const targetSid = rest[0].id;
+        setSessionId(targetSid);
+        // 镜像同步落（openExecSession 同款）：await 期间守卫必须读到新会话
+        sessionIdRef.current = targetSid;
+        const rows = await invoke<
+          {
+            msgId?: string | null;
+            role: string;
+            content: string;
+            refsJson?: string | null;
+            thinking?: string | null;
+            toolsJson?: string | null;
+            fileChangesJson?: string | null;
+            traceId?: number | null;
+          }[]
+        >("bot_history_load", { sessionId: targetSid });
+        // 等待期用户已切走：丢弃过期历史，防旧会话消息刷进新视图
+        if (sessionIdRef.current !== targetSid) return;
+        // 目标会话可能正在回复：接回在途回合，别把在途内容抹掉
+        setMessages(mergeInflight(rowsToMsgs(rows, targetSid), targetSid));
+      } else {
+        // await 前记基线：创建期间用户已切走（如 chat-focus-session）则放弃
+        // 抢占视图——新建结果不强行切屏
+        const sidBefore = sessionIdRef.current;
+        const s = await invoke<Session>("bot_session_create", {
+          title: null,
+        });
+        if (sessionIdRef.current !== sidBefore) return;
+        setSessions((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+        setSessionId(s.id);
+        // 镜像同步落（同 openExecSession）：监听器守卫在渲染前就要读到新会话
+        sessionIdRef.current = s.id;
+        setMessages([]);
       }
     } catch (e) {
       handleCommandError(e, "bot_session_delete");

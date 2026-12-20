@@ -283,6 +283,83 @@ describe("ChatPanel", () => {
     expect(await screen.findByText("撤回到这条消息发出时？")).toBeInTheDocument();
   });
 
+  it("撤回回包前切走会话：不向新会话写撤回提示，弹层随切换关闭", async () => {
+    const user = userEvent.setup();
+    let releaseRollback!: (v: {
+      restored: number;
+      skippedDrift: number;
+      failed: string[];
+      droppedMessages: number;
+    }) => void;
+    const rollbackGate = new Promise<{
+      restored: number;
+      skippedDrift: number;
+      failed: string[];
+      droppedMessages: number;
+    }>((r) => {
+      releaseRollback = r;
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s1")
+            return {
+              rows: [
+                { msgId: "h1", role: "user", content: "原始提问" },
+                { msgId: "h2", role: "assistant", content: "可撤回回复" },
+              ],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          if (args?.sessionId === "s2")
+            return {
+              rows: [{ msgId: "b1", role: "user", content: "第二会话历史" }],
+              hasMore: false,
+              oldestOrd: 0,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        if (cmd === "bot_turn_rollback") return rollbackGate;
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("可撤回回复")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /撤回到此/ }));
+    expect(await screen.findByText("撤回到这条消息发出时？")).toBeInTheDocument();
+    await user.click(screen.getByText("只撤文件改动（对话不动）"));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith(
+        "bot_turn_rollback",
+        expect.objectContaining({ sessionId: "s1", anchorMsgId: "h1" }),
+      );
+    });
+    await act(async () => {
+      for (const cb of mocks.listeners["chat-focus-session"] ?? []) {
+        cb({ payload: { sessionId: "s2" } });
+      }
+    });
+    expect(await screen.findByText("第二会话历史")).toBeInTheDocument();
+    // 切走即作废撤回上下文：旧会话的弹层不得留在新会话上
+    expect(screen.queryByText("撤回到这条消息发出时？")).toBeNull();
+    await act(async () => {
+      releaseRollback({
+        restored: 1,
+        skippedDrift: 0,
+        failed: [],
+        droppedMessages: 1,
+      });
+    });
+    await act(async () => {});
+    expect(screen.queryByText(/已撤回/)).toBeNull();
+    expect(screen.getByText("第二会话历史")).toBeInTheDocument();
+  });
+
   it("本地提示不进历史库、不进模型上下文（/stop 无在途 → 提示 → 再发一条）", async () => {
     const user = userEvent.setup();
     render(<ChatPanel {...defaultProps} />);

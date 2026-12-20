@@ -755,6 +755,11 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     null,
   );
   const [turnRollbackBusy, setTurnRollbackBusy] = useState(false);
+  useEffect(() => {
+    // 切会话即作废撤回上下文：上一段对话的锚点与弹层不能带到新会话
+    // oxlint-disable-next-line react/set-state-in-effect
+    setTurnRollbackAnchor(null);
+  }, [sessionId]);
   // retryTurn 同款 ref 间接：引用稳定是 MsgBubble memo 浅比较的前提
   //（失败气泡的「重试」按钮经 MessageList 下发）
   const retryTurnRef = useRef(retryTurn);
@@ -800,6 +805,11 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
           chat,
           includeAnchorMsg,
         });
+        // 等待期已切走：旧会话的撤回结果不得写进新会话的提示流
+        if (sessionIdRef.current !== sid) {
+          setTurnRollbackAnchor(null);
+          return;
+        }
         const parts = [
           r.restored > 0 ? `恢复 ${r.restored} 个文件` : null,
           r.skippedDrift > 0
@@ -816,7 +826,9 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
         );
         setTurnRollbackAnchor(null);
       } catch (e) {
-        addHint(`撤回失败：${formatCommandError(e)}`);
+        if (sessionIdRef.current === sid) {
+          addHint(`撤回失败：${formatCommandError(e)}`);
+        }
         // 失败也要关弹层：错误已内联在对话里，遮罩留着会挡住提示
         setTurnRollbackAnchor(null);
         // 失败文案已在气泡内联，静默记录即可，避免再弹一次错误对话框

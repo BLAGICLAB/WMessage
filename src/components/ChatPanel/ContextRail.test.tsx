@@ -457,6 +457,85 @@ describe("ContextRail 文件页双子页", () => {
     expect(screen.getByText("+462")).toBeInTheDocument();
   });
 
+  it("切会话：旧会话文件清单不在新会话显示，新清单回来前保持加载态", async () => {
+    const CHANGED_S1 = "/Users/x/旧会话文件.py";
+    const CHANGED_S2 = "/Users/x/新会话文件.py";
+    let releaseS2!: (v: { items: unknown[]; detail: null }) => void;
+    const s2Gate = new Promise<{ items: unknown[]; detail: null }>((r) => {
+      releaseS2 = r;
+    });
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: { sessionId?: string }) => {
+        if (cmd === "bot_session_file_changes") {
+          if (args?.sessionId === "s1")
+            return {
+              items: [
+                {
+                  path: CHANGED_S1,
+                  kind: "modify",
+                  added: 5,
+                  deleted: 1,
+                  changes: 1,
+                  mode: "session",
+                  drifted: false,
+                  note: null,
+                },
+              ],
+              detail: null,
+            };
+          if (args?.sessionId === "s2") return s2Gate;
+        }
+        return null;
+      },
+    );
+    const railProps = {
+      tasks: [task],
+      onUpdateTask: vi.fn(),
+      onRefTask: vi.fn(),
+      refIds: [],
+      subagents: [],
+      onOpenSubagent: vi.fn(),
+      onCancelSubagent: vi.fn(),
+      tab: "files" as const,
+      onTabChange: vi.fn(),
+      fileSubTab: "changes" as const,
+    };
+    const { rerender } = render(<ContextRail {...railProps} sessionId="s1" />);
+    expect(await screen.findByText("旧会话文件.py")).toBeInTheDocument();
+    rerender(<ContextRail {...railProps} sessionId="s2" />);
+    // 新会话清单尚未回来：旧会话条目不得继续挂在新会话视图里
+    expect(screen.queryByText("旧会话文件.py")).toBeNull();
+    expect(screen.getByText("读取改动中…")).toBeInTheDocument();
+    await waitFor(
+      () =>
+        expect(mocks.invokeMock).toHaveBeenCalledWith(
+          "bot_session_file_changes",
+          { sessionId: "s2" },
+        ),
+      { timeout: 2000 },
+    );
+    expect(screen.queryByText("旧会话文件.py")).toBeNull();
+    await act(async () => {
+      releaseS2({
+        items: [
+          {
+            path: CHANGED_S2,
+            kind: "modify",
+            added: 3,
+            deleted: 0,
+            changes: 1,
+            mode: "session",
+            drifted: false,
+            note: null,
+          },
+        ],
+        detail: null,
+      });
+    });
+    expect(await screen.findByText("新会话文件.py")).toBeInTheDocument();
+    expect(screen.queryByText("旧会话文件.py")).toBeNull();
+  });
+
   it("交付物页是会话级清单：正文点名的挂上，用户消息里的引用不算", async () => {
     mockFiles();
     renderRail({

@@ -140,6 +140,8 @@ const TABS: { key: Tab; label: string; icon: ReactNode }[] = [
 /** `sessionMessages` 的缺省值：模块级常量。每次渲染新建数组会破引用相等，
  *  会话级交付物清单的 memo 会跟着每帧失效。 */
 const NO_SESSION_MESSAGES: { role: string; content: string }[] = [];
+/** 会话归属不匹配时的空清单：模块级常量保住引用稳定（memo/effect 依赖） */
+const NO_FILE_ITEMS: SessionFileChangeItem[] = [];
 
 function EmptyHint({ children }: { children: ReactNode }) {
   return <p className="px-1.5 py-2 text-[11px] text-[var(--t5)]">{children}</p>;
@@ -254,11 +256,19 @@ export function ContextRail({
 
   // ── 文件改动工作面（清单 + 详情）────────────────────────────────────
   // 清单口径在后端（累计 ±）；前端只负责取数与呈现，不自己累加。
-  const [fileItems, setFileItems] = useState<SessionFileChangeItem[]>([]);
-  const [fileListError, setFileListError] = useState<string | null>(null);
-  const [fileListLoading, setFileListLoading] = useState(false);
+  const [loadedFileItems, setFileItems] = useState<SessionFileChangeItem[]>([]);
+  const [loadedFileListError, setFileListError] = useState<string | null>(null);
+  const [loadedFileListLoading, setFileListLoading] = useState(false);
   /** 清单已经取回的是哪个会话（null = 还没取过）：判断「这个路径改没改」要用 */
   const [listLoadedFor, setListLoadedFor] = useState<string | null>(null);
+  // 清单与错误按会话归属过滤：切会话后旧清单在新清单回来前既不得挂在
+  // 改动页，也不得混进交付物清单；未取回按加载态呈现
+  const listIsForCurrentSession =
+    sessionId !== null && listLoadedFor === sessionId;
+  const fileItems = listIsForCurrentSession ? loadedFileItems : NO_FILE_ITEMS;
+  const fileListError = listIsForCurrentSession ? loadedFileListError : null;
+  const fileListLoading =
+    loadedFileListLoading || (sessionId !== null && !listIsForCurrentSession);
   const [fileDetail, setFileDetail] = useState<SessionFileDiff | null>(null);
   const [fileDetailError, setFileDetailError] = useState<string | null>(null);
   const [fileDetailLoading, setFileDetailLoading] = useState(false);
