@@ -679,6 +679,36 @@ describe("ChatPanel", () => {
     });
   });
 
+  it("回复中输入 /stop 回车：调 bot_stop（输入框不得在回复中被禁用）", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load") return [{ id: "s1", title: "默认会话" }];
+      if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
+      if (cmd === "bot_chat") return new Promise(() => {});
+      if (cmd === "bot_stop") return null;
+      return null;
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_sessions_load");
+    });
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "你好");
+    await user.keyboard("{Enter}");
+    await screen.findByTitle("停止当前回复");
+    const busyInput = screen.getByPlaceholderText(/回复中…/);
+    expect(busyInput).not.toBeDisabled();
+    await user.type(busyInput, "/stop ");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_stop", {
+        sessionId: "s1",
+      });
+    });
+  });
+
   it("停止后回显置位条数：bot_stop 返回几条就显示「已停 N 条」", async () => {
     const user = userEvent.setup();
     mocks.invokeMock.mockImplementation(async (cmd: string) => {

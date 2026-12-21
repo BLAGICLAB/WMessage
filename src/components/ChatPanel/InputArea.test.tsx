@@ -94,6 +94,13 @@ describe("InputArea 发送/停止键在输入卡内", () => {
     const stop = screen.getByTitle("停止当前回复");
     expect(stop.closest(".nm-card")).not.toBeNull();
   });
+
+  it("回复中输入框保持可编辑：占位文案承诺的 /stop 入口必须能打字", () => {
+    renderInput({ viewedBusy: true });
+    const ta = screen.getByPlaceholderText(/回复中…/);
+    expect(ta).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加文件或图片" })).toBeDisabled();
+  });
 });
 
 // 底栏其余芯片全是 shrink-0：空间不足时只有模型 chip 收缩（标签多截一点），

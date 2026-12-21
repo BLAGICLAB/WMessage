@@ -77,7 +77,7 @@ type InputAreaProps = {
   /** 停止当前回复 */
   onStop: () => void;
   viewedBusy: boolean;
-  /** 机器人总开关关闭：输入卡整体禁用（见解构处注释） */
+  /** 机器人总开关关闭：输入框/附件/发送禁用 + 提示（见解构处注释） */
   botDisabled?: boolean;
   /** 🛡 授权模式：窄命令 bot_set_perm_mode 落盘，改的是全局档位（不是会话级） */
   perm: {
@@ -146,6 +146,8 @@ export function InputArea({
 }: InputAreaProps) {
   // 禁用面只罩「对外交互」三件（打字 / 附件 / 发送）；🛡🧠⚡ 下拉是本地 UI
   // 不对外，照常可点——禁用面扩大只会让用户以为整个页面都坏了。
+  // 回复中只禁附件：输入框必须保持可编辑，/stop 才打得出（占位文案与
+  // useChatSend 的 busy 提示都把它当停止入口，非 /stop 发送由 send 拦下并提示）。
   const controlsDisabled = viewedBusy || botDisabled;
   // 底栏放不下时逐级图标化：推理强度 → 授权 → 模型，模型名信息量最大、最后才让。
   // 图标态宽度是 chatLayout 里的常量，全图标行宽即聊天中栏的最小宽度——单行、
@@ -307,7 +309,7 @@ export function InputArea({
         <textarea
           ref={taRef}
           value={input}
-          disabled={controlsDisabled}
+          disabled={botDisabled}
           onChange={(e) => {
             setInput(e.target.value);
             setSlashIdx(0);
