@@ -127,6 +127,17 @@ describe("TaskEditorOverlay", () => {
     // 全选态下输入直接覆盖旧值
     expect(title.value).toBe("abc");
   });
+
+  it("浮窗几何：宽 300px、贴窗口上下，左缘 = 导航栏宽 + 4px（NAV_W + NAV_GAP）", () => {
+    setup();
+    const win = screen.getByLabelText("任务详情").parentElement!;
+    expect(win.className).toContain("w-[300px]");
+    // Tailwind spacing 3 档（0.75rem）：卡面「上下各留 3px」按档位记，实机量测见批次报告
+    expect(win.className).toContain("inset-y-3");
+    expect(NAV_GAP).toBe(4);
+    expect(win.style.left).toBe(`${NAV_W + NAV_GAP}px`);
+    expect(win.style.left).toBe("188px");
+  });
 });
 
 describe("TaskEditorOverlay 的入场过渡口径", () => {

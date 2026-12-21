@@ -526,4 +526,24 @@ describe("TaskDetailPanel 关闭拨杆", () => {
     fireEvent.change(input, { target: { value: "" } });
     expect(onUpdate).toHaveBeenCalledWith({ due: undefined });
   });
+
+  it("截止时间纯日期形态：面板回填显示当天 23:59", () => {
+    setup({ due: "2026-11-20" });
+    const input = screen.getByLabelText("截止时间") as HTMLInputElement;
+    expect(input.value).toBe("2026-11-20T23:59");
+  });
+
+  it("截止时间：半截/越界输入（validity.badInput）不写库也不静默清空", () => {
+    const { onUpdate } = setup({ due: "2026-10-09T18:00" });
+    const input = screen.getByLabelText("截止时间") as HTMLInputElement;
+    Object.defineProperty(input, "validity", {
+      configurable: true,
+      get: () => ({ badInput: true, valid: false }),
+    });
+    for (const raw of ["2026-10", "2026-02-31", "25:00"]) {
+      fireEvent.change(input, { target: { value: raw } });
+    }
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(input.value).toBe("2026-10-09T18:00");
+  });
 });

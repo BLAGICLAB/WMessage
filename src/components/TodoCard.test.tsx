@@ -1,8 +1,17 @@
 import { describe, it, expect, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { TodoCard, TodoCardView } from "./TodoCard";
+import type { CardDrag } from "./TodoCard/types";
 import type { Task } from "../types";
 
 // —— Tauri mocks ——
@@ -773,5 +782,146 @@ describe("TodoCardView 子任务", () => {
     expect(notice).toContain("b.pdf");
     // 卡不删：还有文件没处理完
     expect(onDelete).not.toHaveBeenCalled();
+  });
+});
+
+function StatefulTodoCard({
+  initial,
+  archived = false,
+  trashed = false,
+  drag,
+}: {
+  initial: Task;
+  archived?: boolean;
+  trashed?: boolean;
+  drag?: CardDrag;
+}) {
+  const [task, setTask] = useState(initial);
+  return (
+    <TodoCardView
+      task={task}
+      onUpdate={(_, patch) => setTask((t) => ({ ...t, ...patch }))}
+      onDelete={vi.fn()}
+      archived={archived}
+      trashed={trashed}
+      drag={drag}
+    />
+  );
+}
+
+describe("TodoCardView 折叠往返 / 封存只读 / 归属头像切换", () => {
+  it("折叠往返：收起后子任务清单隐藏，再展开内容原样还在", async () => {
+    const user = userEvent.setup();
+    const t: Task = {
+      ...baseTask,
+      subtasks: [
+        { id: "s1", text: "折叠子任务甲", done: false },
+        { id: "s2", text: "折叠子任务乙", done: true },
+      ],
+    };
+    render(<StatefulTodoCard initial={t} />);
+    expect(screen.getByText("折叠子任务甲")).toBeInTheDocument();
+    const fold = screen.getByRole("button", { name: "收起" });
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    await user.click(fold);
+    expect(screen.queryByText("折叠子任务甲")).not.toBeInTheDocument();
+    expect(screen.queryByText("折叠子任务乙")).not.toBeInTheDocument();
+    const expand = screen.getByRole("button", { name: "展开" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    await user.click(expand);
+    expect(screen.getByText("折叠子任务甲")).toBeInTheDocument();
+    expect(screen.getByText("折叠子任务乙")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "收起" }),
+    ).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("归档/回收站卡只读：点标题不弹编辑也不写库，不渲染拖拽手柄（普通卡对照有手柄）", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    const drag: CardDrag = {
+      attributes: {} as CardDrag["attributes"],
+      listeners: { onPointerDown: vi.fn() },
+      setNodeRef: vi.fn(),
+      isDragging: false,
+    };
+    for (const flags of [{ archived: true }, { trashed: true }]) {
+      const { unmount } = render(
+        <TodoCardView
+          task={baseTask}
+          onUpdate={onUpdate}
+          onDelete={vi.fn()}
+          drag={drag}
+          {...flags}
+        />,
+      );
+      await user.click(screen.getByText(baseTask.title));
+      expect(
+        screen.queryByDisplayValue(baseTask.title),
+      ).not.toBeInTheDocument();
+      expect(onUpdate).not.toHaveBeenCalled();
+      expect(screen.queryByTitle("拖拽移动")).not.toBeInTheDocument();
+      unmount();
+    }
+    render(
+      <TodoCardView
+        task={baseTask}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        drag={drag}
+      />,
+    );
+    expect(screen.getByTitle("拖拽移动")).toBeInTheDocument();
+  });
+
+  it("归属头像切换：botAssigned 在场是机器人头像，点完成后清 botAssigned 回到用户头像（两种图形可区分）", async () => {
+    const user = userEvent.setup();
+    render(<StatefulTodoCard initial={{ ...baseTask, botAssigned: true }} />);
+    expect(screen.getByAltText("Bot")).toBeInTheDocument();
+    expect(screen.queryByTitle("Test")).not.toBeInTheDocument();
+    await user.click(screen.getByTitle("标记完成"));
+    await waitFor(() => {
+      expect(screen.queryByAltText("Bot")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTitle("Test")).toBeInTheDocument();
+  });
+});
+
+describe("TodoCardView 截止时间输入（L1）", () => {
+  it("纯日期形态回填 23:59：编辑框显示当天 23:59 截止", async () => {
+    const user = userEvent.setup();
+    render(
+      <TodoCardView
+        task={{ ...baseTask, due: "2026-11-20" }}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByText("截止 2026-11-20"));
+    const input = screen.getByDisplayValue(
+      "2026-11-20T23:59",
+    ) as HTMLInputElement;
+    expect(input.type).toBe("datetime-local");
+  });
+
+  it("半截/越界输入（validity.badInput）不写库，已有截止保持", () => {
+    const onUpdate = vi.fn();
+    render(
+      <TodoCardView
+        task={dueTask}
+        onUpdate={onUpdate}
+        onDelete={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("截止 2026-08-18 15:30"));
+    const input = screen.getByDisplayValue(
+      "2026-08-18T15:30",
+    ) as HTMLInputElement;
+    Object.defineProperty(input, "validity", {
+      configurable: true,
+      get: () => ({ badInput: true, valid: false }),
+    });
+    fireEvent.change(input, { target: { value: "2026-10" } });
+    expect(onUpdate).not.toHaveBeenCalled();
   });
 });

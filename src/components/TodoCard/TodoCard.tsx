@@ -599,11 +599,14 @@ export function TodoCardView({
                     task.due
                       ? task.due.includes("T")
                         ? task.due.slice(0, 16)
-                        : `${task.due}T09:00`
+                        : `${task.due}T23:59`
                       : ""
                   }
                   onChange={(e) => {
                     const v = e.target.value;
+                    // 原生 datetime-local 对半截/越界输入（"2026-10" / "2026-02-31" / "25:00"）
+                    // 给出 value="" 且 validity.badInput=true——这是非法输入，不是清空
+                    if (e.target.validity?.badInput) return;
                     if (v === "") {
                       onUpdate(task.id, { due: undefined });
                     } else if (isValidDateTimeLocal(v)) {

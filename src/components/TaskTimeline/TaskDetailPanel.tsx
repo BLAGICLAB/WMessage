@@ -132,7 +132,7 @@ export function TaskDetailPanel({
     task.due && parsePlanDT(task.due)
       ? task.due
       : task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due)
-        ? `${task.due}T09:00`
+        ? `${task.due}T23:59`
         : "";
 
   const setPlan = (start: { day: Date; min: number } | null, duration = dur) => {
@@ -600,6 +600,9 @@ export function TaskDetailPanel({
         value={dueVal}
         onChange={(e) => {
           const v = e.target.value;
+          // 原生 datetime-local 对半截/越界输入（"2026-10" / "2026-02-31" / "25:00"）
+          // 给出 value="" 且 validity.badInput=true——这是非法输入，不是清空
+          if (e.target.validity?.badInput) return;
           // 与任务卡的截止输入同一守卫：打字过程中的半截值（"2026-10"）不入库，
           // 否则 due_notify 解析失败是「视为无截止」——静默不发通知
           if (v === "") onUpdate({ due: undefined });

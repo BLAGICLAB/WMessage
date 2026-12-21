@@ -44,6 +44,18 @@ describe("TaskTimelinePage", () => {
     expect(screen.getByLabelText("任务池")).toBeInTheDocument();
   });
 
+  it("列头恰为周一…周日 7 列：不存在旧版「待办 / 今日 / 完成」三列看板", () => {
+    const { container } = render(<TaskTimelinePage tasks={TASKS} />);
+    for (const w of ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]) {
+      expect(screen.getByText(w)).toBeInTheDocument();
+    }
+    expect(container.querySelectorAll("[data-day]")).toHaveLength(7);
+    expect(screen.queryByText("待办")).toBeNull();
+    expect(screen.queryByText("今日")).toBeNull();
+    expect(screen.queryByText("完成")).toBeNull();
+    expect(container.querySelector(".kanban, [data-kanban]")).toBeNull();
+  });
+
   it("池列出全部未完成（含已排期），done/软删/归档不上池", () => {
     render(<TaskTimelinePage tasks={TASKS} />);
     const pool = within(screen.getByLabelText("任务池"));
@@ -483,6 +495,96 @@ describe("TaskTimelinePage", () => {
     );
     expect(ghost.style.left).toBe("");
     expect(ghost.style.top).toBe("");
+  });
+
+  it("横向拖卡：网格不出现换列插入位，松手按落点跨天落位（判据 4『仍在原列』为旧三列看板口径，现码支持跨天拖拽）", () => {
+    const onUpdate = vi.fn();
+    const { container } = render(
+      <TaskTimelinePage
+        tasks={TASKS}
+        onUpdate={onUpdate}
+        onSetColumn={vi.fn()}
+      />,
+    );
+    const cols = Array.from(container.querySelectorAll<HTMLElement>("[data-day]"));
+    cols.forEach((col, i) => {
+      const left = 100 + i * 100;
+      vi.spyOn(col, "getBoundingClientRect").mockReturnValue({
+        left,
+        right: left + 100,
+        top: 0,
+        bottom: 600,
+        width: 100,
+        height: 600,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+    const blk = screen
+      .getAllByText("已排期任务己")
+      .map((el) => el.closest(".plan-blk"))
+      .find(Boolean) as HTMLElement;
+    // 周一列 14:00 起；按下后横移到周二列同一高度（y=420 → 15:00）
+    fireEvent.pointerDown(blk, { button: 0, clientX: 150, clientY: 420 });
+    fireEvent.pointerMove(window, { clientX: 250, clientY: 420 });
+    expect(
+      container.querySelector(
+        ".insert-slot, [data-insert-slot], .drop-insert, .kanban-drop-line",
+      ),
+    ).toBeNull();
+    expect(screen.queryByText(/插入/)).toBeNull();
+    const ghost = document.querySelector(".drag-ghost") as HTMLElement;
+    expect(ghost.textContent).toContain("二 15:00 – 16:00");
+    fireEvent.pointerUp(window, { clientX: 250, clientY: 420 });
+    expect(onUpdate).toHaveBeenCalledWith("t6", {
+      planStart: dt(day(1), "15:00"),
+      planEnd: dt(day(1), "16:00"),
+    });
+  });
+
+  it("浮窗触发口径：计划块位移 ≤4px 按点击处理（不重排也不开浮窗），超过 4px 才进入拖拽", () => {
+    const onUpdate = vi.fn();
+    const onOpenTask = vi.fn();
+    const { container } = render(
+      <TaskTimelinePage
+        tasks={TASKS}
+        onUpdate={onUpdate}
+        onSetColumn={vi.fn()}
+        onOpenTask={onOpenTask}
+      />,
+    );
+    const cols = container.querySelectorAll<HTMLElement>("[data-day]");
+    vi.spyOn(cols[0], "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      right: 200,
+      top: 0,
+      bottom: 600,
+      width: 100,
+      height: 600,
+      x: 100,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const blk = screen
+      .getAllByText("已排期任务己")
+      .map((el) => el.closest(".plan-blk"))
+      .find(Boolean) as HTMLElement;
+    // 位移 3px（≤4px）：按点击处理，不重排也不开浮窗
+    fireEvent.pointerDown(blk, { button: 0, clientX: 150, clientY: 420 });
+    fireEvent.pointerMove(window, { clientX: 153, clientY: 420 });
+    fireEvent.pointerUp(window, { clientX: 153, clientY: 420 });
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(onOpenTask).not.toHaveBeenCalled();
+    // 位移 6px（>4px）：进入拖拽，松手按落点重排
+    fireEvent.pointerDown(blk, { button: 0, clientX: 150, clientY: 420 });
+    fireEvent.pointerMove(window, { clientX: 156, clientY: 420 });
+    fireEvent.pointerUp(window, { clientX: 156, clientY: 420 });
+    expect(onUpdate).toHaveBeenCalledWith("t6", {
+      planStart: dt(day(0), "15:00"),
+      planEnd: dt(day(0), "16:00"),
+    });
+    expect(onOpenTask).not.toHaveBeenCalled();
   });
 
   it("拖拽中卸载组件：window 拖拽监听被清理（pointermove 不再触发处理，不抛错）", () => {

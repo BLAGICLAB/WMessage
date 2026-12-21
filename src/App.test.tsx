@@ -1137,5 +1137,77 @@ describe("App", () => {
         ),
       ).toHaveLength(0);
     });
+
+    it("编辑已有卡：只回滚本次改动的标题与备注，未改动字段不进回滚补丁", async () => {
+      const user = userEvent.setup();
+      const handlers: Record<string, (e: unknown) => Promise<void>> = {};
+      mocks.listenMock.mockImplementation(
+        async (event: string, cb: (e: unknown) => Promise<void>) => {
+          handlers[event] = cb;
+          return () => {};
+        },
+      );
+      let db: Task[] = [
+        {
+          id: FIXTURE.id,
+          title: FIXTURE_TITLE,
+          note: "原备注",
+          tags: ["设计"],
+          column: "todo",
+          order: 0,
+          updatedAt: 1,
+        },
+      ];
+      mocks.invokeMock.mockImplementation(
+        async (cmd: string, args?: unknown) => {
+          if (cmd === "db_load") return db;
+          if (cmd === "task_patch") {
+            const { id, patch } = args as { id: string; patch: Partial<Task> };
+            const row = { ...db.find((t) => t.id === id)!, ...patch, id } as Task;
+            db = db.map((t) => (t.id === id ? row : t));
+            return row;
+          }
+          return defaultInvokeImpl(cmd);
+        },
+      );
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText(FIXTURE_TITLE)).toBeInTheDocument();
+      });
+      await act(async () => {
+        await handlers["edit-task"]({ payload: { id: FIXTURE.id } });
+      });
+      expect(await screen.findByLabelText("任务详情")).toBeInTheDocument();
+      // 改标题与备注（失焦提交落库）
+      const title = screen.getByLabelText("任务标题");
+      await user.clear(title);
+      await user.type(title, "改过的标题");
+      await user.tab();
+      const note = screen.getByPlaceholderText("补充说明…");
+      await user.clear(note);
+      await user.type(note, "改过的备注");
+      await user.tab();
+      await waitFor(() => {
+        const patches = patchCalls().map(
+          (c) => (c[1] as { patch: Record<string, unknown> }).patch,
+        );
+        expect(patches.some((p) => p.title === "改过的标题")).toBe(true);
+        expect(patches.some((p) => p.note === "改过的备注")).toBe(true);
+      });
+      // 拨杆关掉 → 不保存关闭 → 只回滚被动过的 title/note，未改动字段不进补丁
+      fireEvent.click(screen.getByRole("switch"));
+      fireEvent.click(screen.getByText("不保存关闭"));
+      await waitFor(() => {
+        const calls = patchCalls();
+        const last = calls[calls.length - 1][1] as {
+          id: string;
+          patch: Record<string, unknown>;
+        };
+        expect(last.id).toBe(FIXTURE.id);
+        expect(Object.keys(last.patch).sort()).toEqual(["note", "title"]);
+        expect(last.patch.title).toBe(FIXTURE_TITLE);
+        expect(last.patch.note).toBe("原备注");
+      });
+    });
   });
 });
