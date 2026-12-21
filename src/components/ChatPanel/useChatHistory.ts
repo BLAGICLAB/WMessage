@@ -166,16 +166,21 @@ export function useChatHistory(params: ChatHistoryParams) {
           }
           return;
         }
-        // 后端在跑。本地游标与回放窗口**连续**（本地一直跟着这一轮）→ 按
-        // seq 增量补，重叠段被去重闸挡掉；**不连续**（游标属于上一轮 / 缓冲
-        // 头部被裁）→ 本地状态对不上这一轮，清干净整轮重建——上一轮的残文
-        // 混进这一轮比缺一段更糟。本地没有游标（= 0）时无可混的旧文，缓冲
+        // 后端在跑。回放窗口装的是**本轮**缓冲的全部事件（开轮清空缓冲，
+        // 序号跨轮连续）：本地游标落在窗口覆盖范围内（窗口头不晚于
+        // local+1、窗口尾不早于 local）就接得上，按 seq 增量补、重叠段
+        // 被去重闸挡掉。**不连续**（窗口头晚于 local+1 = 中间有洞；窗口尾
+        // 早于 local = 游标是序号重置前的旧值）才清干净整轮重建——上一轮
+        // 的残文混进这一轮比缺一段更糟。不能拿 truncated 判定：它对
+        // afterSeq=0 只表示「本轮序号不是从 1 起」（上一轮占了号），窗口
+        // 里并没有缺这一轮的东西；当成不连续会清掉已回放的正文并整轮重
+        // 灌，同一段文字叠两遍。本地没有游标（= 0）时无可混的旧文，缓冲
         // 有多少灌多少（缺头是缓冲裁剪所致，终态以库为准收口）。
         const local = streamState.seqOf(sid);
         const first = r.events[0]?.seq;
         const continuous =
           local === 0 ||
-          (!r.truncated && first !== undefined && first <= local + 1);
+          (first !== undefined && first <= local + 1 && r.lastSeq >= local);
         if (!continuous) {
           streamState.setMeta(sid, {});
           streamState.resetCursor(sid);
@@ -233,15 +238,33 @@ export function useChatHistory(params: ChatHistoryParams) {
     },
     [enabled, loadFinalText, sessionIdRef, setMessages, streamHandlersRef],
   );
-  const resumeAllInflight = useCallback(async () => {
-    try {
-      const runs = await streamState.fetchInflightRuns();
-      // 各会话的回灌互不依赖（各自的 meta 与游标），并行即可
-      await Promise.all(runs.map((r) => resumeInflight(r.sessionId)));
-    } catch {
-      // 问不到在途列表就当没有（后端老版本没有这个命令时同理）
-    }
-  }, [resumeInflight]);
+  const resumeAllInflight = useCallback(
+    async (skipSid?: string) => {
+      try {
+        const runs = await streamState.fetchInflightRuns();
+        // 各会话的回灌互不依赖（各自的 meta 与游标），并行即可；
+        // 调用方已单独接过的那一个跳过——同一会话回两遍时第二次拿到同一
+        // 窗口，按不连续重建就会把已回放的正文再灌一遍
+        await Promise.all(
+          runs
+            .filter((r) => r.sessionId !== skipSid)
+            .map((r) => resumeInflight(r.sessionId)),
+        );
+      } catch {
+        // 问不到在途列表就当没有（后端老版本没有这个命令时同理）
+      }
+    },
+    [resumeInflight],
+  );
+  // 总开关关闭：清掉已加载的会话条目与消息。主树常挂载（设置页是叠层，回来
+  // 不重新挂载），运行中关开关时不清的话，会话栏还列着旧会话、点一行还能加载
+  // 历史——「会话不加载」只在冷挂载时成立。sessionId 保留：草稿按会话落盘，
+  // 关着也要看得见（输入框禁用但有内容）。
+  useEffect(() => {
+    if (enabled) return;
+    setSessions((prev) => (prev.length ? [] : prev));
+    setMessages((prev) => (prev.length ? [] : prev));
+  }, [enabled, setMessages, setSessions]);
   useEffect(() => {
     if (!enabled) return;
     (async () => {
@@ -313,7 +336,7 @@ export function useChatHistory(params: ChatHistoryParams) {
         // 历史到位后再回灌：回放出来的气泡要接在历史后面（顺序反了会被历史盖掉）
         void resumeInflight(cur.id);
         // 后端在跑的其他会话也接回来（并行回复的半截内容别丢）
-        void resumeAllInflight();
+        void resumeAllInflight(cur.id);
       } catch (e) {
         handleCommandError(e, "chat init", { silent: true });
       }

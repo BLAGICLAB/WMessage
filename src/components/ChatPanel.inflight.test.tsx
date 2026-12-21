@@ -308,6 +308,181 @@ describe("在途回合（切走再切回不丢消息）", () => {
     expect(streamState.isInflight("s2")).toBe(true);
   });
 
+  // webview 重载（⌘R）后的整轮还原：重挂载时 streamState 为空，历史里只有用户行，
+  // 在途回放先把已流出的正文逐字补齐；终态后终稿落库覆盖回放气泡，同一段正文
+  // 只出现一次（残缺视图整段写回库的老问题不复现）。
+  it("webview 重载整轮还原：回放逐字补齐，终稿覆盖后同一段正文只出现一次", async () => {
+    const fire: Record<
+      string,
+      Array<(e: { payload: Record<string, unknown> }) => void>
+    > = {};
+    mocks.listenMock.mockImplementation(async (event: string, cb: unknown) => {
+      (fire[event] ??= []).push(
+        cb as (e: { payload: Record<string, unknown> }) => void,
+      );
+      return () => {};
+    });
+    const userRow = {
+      msgId: "m1",
+      role: "user",
+      content: "慢流提问",
+      refsJson: null,
+      thinking: null,
+      toolsJson: null,
+    };
+    const finalRow = {
+      msgId: "m2",
+      role: "assistant",
+      content: "【01】【02】【03】",
+      refsJson: null,
+      thinking: null,
+      toolsJson: null,
+      turnStatus: "completed",
+    };
+    let finished = false;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load") return [{ id: "s1", title: "会话一" }];
+      if (cmd === "bot_history_load")
+        return finished ? [userRow, finalRow] : [userRow];
+      if (cmd === "bot_history_load_page")
+        return {
+          rows: finished ? [userRow, finalRow] : [userRow],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      if (cmd === "bot_inflight_list")
+        return [{ sessionId: "s1", startedAt: 1, lastSeq: 3, eventCount: 3 }];
+      if (cmd === "bot_stream_replay")
+        return finished
+          ? { events: [], lastSeq: 3, truncated: false, inflight: false }
+          : {
+              events: [
+                {
+                  seq: 1,
+                  event: "bot-chat-delta",
+                  payload: { text: "【01】", sessionId: "s1", seq: 1 },
+                },
+                {
+                  seq: 2,
+                  event: "bot-chat-delta",
+                  payload: { text: "【02】", sessionId: "s1", seq: 2 },
+                },
+                {
+                  seq: 3,
+                  event: "bot-chat-delta",
+                  payload: { text: "【03】", sessionId: "s1", seq: 3 },
+                },
+              ],
+              lastSeq: 3,
+              truncated: false,
+              inflight: true,
+            };
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    const bodyText = () => document.body.textContent ?? "";
+    const countOf = (text: string) =>
+      bodyText().split(text).length - 1;
+    // 回放补齐：三段按序逐字出现，各只一次
+    await waitFor(() => {
+      expect(bodyText()).toContain("【01】【02】【03】");
+    });
+    expect(countOf("【01】")).toBe(1);
+    expect(countOf("【02】")).toBe(1);
+    expect(countOf("【03】")).toBe(1);
+    expect(bodyText().indexOf("【01】")).toBeLessThan(
+      bodyText().indexOf("【02】"),
+    );
+    expect(bodyText().indexOf("【02】")).toBeLessThan(
+      bodyText().indexOf("【03】"),
+    );
+
+    // 终态：后端落终稿行，前端重拉最终文本覆盖回放气泡
+    const loadsBefore = mocks.invokeMock.mock.calls.filter(
+      (c) => c[0] === "bot_history_load",
+    ).length;
+    finished = true;
+    await act(async () => {
+      for (const cb of fire["bot-turn-status"] ?? []) {
+        cb({ payload: { status: "completed", sessionId: "s1" } });
+      }
+    });
+    await waitFor(() => {
+      expect(streamState.isInflight("s1")).toBe(false);
+      expect(
+        mocks.invokeMock.mock.calls.filter((c) => c[0] === "bot_history_load")
+          .length,
+      ).toBeGreaterThan(loadsBefore);
+    });
+    // 终稿到位后仍逐字一致，同一段正文每片只出现一次
+    await waitFor(() => {
+      expect(bodyText()).toContain("【01】【02】【03】");
+    });
+    expect(countOf("【01】")).toBe(1);
+    expect(countOf("【02】")).toBe(1);
+    expect(countOf("【03】")).toBe(1);
+    expect(bodyText().indexOf("【01】")).toBeLessThan(
+      bodyText().indexOf("【02】"),
+    );
+    expect(bodyText().indexOf("【02】")).toBeLessThan(
+      bodyText().indexOf("【03】"),
+    );
+  });
+
+  // 序号按会话跨轮连续（上一轮占过号）：本轮首个事件 seq 不从 1 起，回放
+  // 对 afterSeq=0 会报 truncated。重挂载时「当前会话回灌」与「在途列表全量
+  // 回灌」都会够到同一会话——第二次拿到这份窗口时不得当成「对不上」整轮
+  // 重建，否则回放正文被再灌一遍（同一段文字叠两遍）。
+  it("重挂载接回在途：回放窗口序号不从 1 起（truncated）→ 同轮正文只补一遍", async () => {
+    let replays = 0;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load") return [{ id: "s1", title: "会话一" }];
+      if (cmd === "bot_inflight_list") {
+        // 迟一拍返回：让当前会话的首轮回灌先跑完，模拟真实竞态
+        await new Promise((r) => setTimeout(r, 0));
+        return [{ sessionId: "s1", startedAt: 1, lastSeq: 6, eventCount: 3 }];
+      }
+      if (cmd === "bot_stream_replay") {
+        replays += 1;
+        return {
+          events: [
+            {
+              seq: 4,
+              event: "bot-chat-delta",
+              payload: { text: "【04】", sessionId: "s1", seq: 4 },
+            },
+            {
+              seq: 5,
+              event: "bot-chat-delta",
+              payload: { text: "【05】", sessionId: "s1", seq: 5 },
+            },
+            {
+              seq: 6,
+              event: "bot-chat-delta",
+              payload: { text: "【06】", sessionId: "s1", seq: 6 },
+            },
+          ],
+          lastSeq: 6,
+          truncated: true,
+          inflight: true,
+        };
+      }
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await waitFor(() =>
+      expect(streamState.metaOf("s1")?.text).toBe("【04】【05】【06】"),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(replays, "当前会话只该回灌一次").toBe(1);
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText.split("【04】").length - 1).toBe(1);
+    expect(bodyText.split("【05】").length - 1).toBe(1);
+    expect(bodyText.split("【06】").length - 1).toBe(1);
+  });
+
   it("回合开始不再前端落库：用户行落库权归后端（真源化批 2）", async () => {
     const user = userEvent.setup();
     useDb();
@@ -451,6 +626,75 @@ describe("后端发起轮：终态清场与回灌重建", () => {
       expect(streamState.metaOf("s1")?.text).toBe("新一轮开头");
     });
     expect(streamState.metaOf("s1")?.text).not.toContain("上一轮");
+  });
+
+  // 回放报 truncated 只说明窗口最老序号不是 1（序号跨轮连续，本轮从上一轮
+  // 的号往后接着发），不代表本地游标与窗口之间有洞：游标紧邻窗口头时接得上，
+  // 清掉重建会把已流出但窗口里没有的头部正文丢掉。
+  it("二次回灌：窗口 truncated 但本地游标落在窗口内 → 不整轮重建，已流出正文不丢", async () => {
+    const user = userEvent.setup();
+    let s1Replays = 0;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "会话一" },
+            { id: "s2", title: "会话二" },
+          ];
+        if (cmd === "bot_stream_replay") {
+          if ((args as { sessionId?: string })?.sessionId !== "s1")
+            return { events: [], lastSeq: 0, truncated: false, inflight: false };
+          s1Replays += 1;
+          if (s1Replays === 1)
+            return {
+              events: [
+                {
+                  seq: 1,
+                  event: "bot-chat-delta",
+                  payload: { text: "【01】", sessionId: "s1", seq: 1 },
+                },
+                {
+                  seq: 2,
+                  event: "bot-chat-delta",
+                  payload: { text: "【02】", sessionId: "s1", seq: 2 },
+                },
+              ],
+              lastSeq: 2,
+              truncated: false,
+              inflight: true,
+            };
+          return {
+            events: [
+              {
+                seq: 3,
+                event: "bot-chat-delta",
+                payload: { text: "【03】", sessionId: "s1", seq: 3 },
+              },
+            ],
+            lastSeq: 3,
+            truncated: true,
+            inflight: true,
+          };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findByText("【01】【02】");
+    await user.click(railSession("会话二"));
+    await waitFor(() => expect(currentTitle()).toHaveTextContent("会话二"));
+    await user.click(railSession("会话一"));
+    await waitFor(() => expect(currentTitle()).toHaveTextContent("会话一"));
+    await waitFor(() =>
+      expect(streamState.metaOf("s1")?.text).toBe("【01】【02】【03】"),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText.split("【01】").length - 1).toBe(1);
+    expect(bodyText.split("【02】").length - 1).toBe(1);
+    expect(bodyText.split("【03】").length - 1).toBe(1);
   });
 
   it("切会话卡在合并窗里：旧会话的增量不打进新会话的视图", async () => {

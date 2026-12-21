@@ -88,6 +88,8 @@ beforeEach(() => {
   // 流式在途态在模块 store 里（跨面板挂载存活），跨用例共享——不复位会让
   // 上一例的「在途」改写这一例的渲染
   streamState.resetAll();
+  // 聊天视图态（会话栏/右侧栏开合）与草稿落 localStorage，跨用例共享
+  localStorage.clear();
 });
 
 describe("App", () => {

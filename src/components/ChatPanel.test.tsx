@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChatPanel } from "./ChatPanel";
+import { SESSION_RAIL_W } from "./ChatPanel/chatLayout";
 import * as streamState from "./ChatPanel/streamState";
 import { stubScrollNoop } from "../test/scrollNoop";
 
@@ -709,6 +710,163 @@ describe("ChatPanel", () => {
       );
     });
     expect(currentTitle()).toHaveTextContent("另一个");
+  });
+
+  it("会话条目两行式（图标+标题 / 相对时间五档）且栏底有会话计数", async () => {
+    const now = new Date(2026, 11, 21, 12, 0, 0).getTime();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const pad2 = (n: number) => String(n).padStart(2, "0");
+      const oldDate = new Date(now - 8 * 86400_000);
+      const oldDateText = `${oldDate.getFullYear()}-${pad2(oldDate.getMonth() + 1)}-${pad2(oldDate.getDate())}`;
+      const sessions = [
+        { id: "s1", title: "刚聊完", updatedAt: now - 10_000 },
+        { id: "s2", title: "五分钟前聊的", updatedAt: now - 5 * 60_000 },
+        { id: "s3", title: "三小时前聊的", updatedAt: now - 3 * 3600_000 },
+        { id: "s4", title: "两天前聊的", updatedAt: now - 2 * 86400_000 },
+        { id: "s5", title: "八天前聊的", updatedAt: now - 8 * 86400_000 },
+      ];
+      mocks.invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === "bot_sessions_load") return sessions;
+        return defaultInvoke(cmd);
+      });
+      render(<ChatPanel {...defaultProps} />);
+      await screen.findAllByText("刚聊完");
+      const expected: Array<[string, string]> = [
+        ["刚聊完", "刚刚"],
+        ["五分钟前聊的", "5 分钟前"],
+        ["三小时前聊的", "3 小时前"],
+        ["两天前聊的", "2 天前"],
+        ["八天前聊的", oldDateText],
+      ];
+      for (const [title, time] of expected) {
+        const btn = railSession(title).closest("button") as HTMLElement;
+        const lines = btn.querySelectorAll(":scope > span");
+        expect(lines).toHaveLength(2);
+        // 首行：图标 + 标题
+        expect(lines[0].querySelector("svg")).not.toBeNull();
+        expect(lines[0].textContent).toContain(title);
+        // 次行：相对时间（在标题正下方，不挤在首行行尾）
+        const timeEl = within(btn).getByText(time);
+        expect(lines[1].contains(timeEl)).toBe(true);
+        expect(lines[0].contains(timeEl)).toBe(false);
+      }
+      // 超 7 天落日期形态，其余四档不带年份
+      expect(oldDateText).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      // 栏底会话计数不是空白
+      const aside = screen.getByRole("complementary", { name: "会话列表" });
+      expect(aside.lastElementChild?.textContent).toBe("共 5 个会话");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("当前会话三重标记：nm-inset 底色、品牌色竖条、实心图标，行带 aria-current", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load")
+        return [
+          { id: "s1", title: "默认会话", updatedAt: Date.now() },
+          { id: "s2", title: "另一个", updatedAt: Date.now() },
+        ];
+      return defaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    const activeBtn = railSession("默认会话").closest("button") as HTMLElement;
+    const idleBtn = railSession("另一个").closest("button") as HTMLElement;
+    expect(activeBtn).toHaveAttribute("aria-current", "page");
+    expect(activeBtn.className).toContain("nm-inset");
+    expect(activeBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+      "fill-current",
+    );
+    const activeBar = activeBtn.parentElement?.querySelector(
+      "span.absolute",
+    ) as HTMLElement;
+    expect(activeBar.className).toContain("bg-[var(--brand)]");
+    expect(idleBtn).not.toHaveAttribute("aria-current");
+    expect(idleBtn.className).not.toContain("nm-inset");
+    expect(idleBtn.querySelector("svg")?.getAttribute("class") ?? "").not.toContain(
+      "fill-current",
+    );
+    const idleBar = idleBtn.parentElement?.querySelector(
+      "span.absolute",
+    ) as HTMLElement;
+    expect(idleBar.className).toContain("bg-transparent");
+
+    // 切换后三重标记跟着当前行走
+    await user.click(railSession("另一个"));
+    await waitFor(() => {
+      expect(
+        (railSession("另一个").closest("button") as HTMLElement).getAttribute(
+          "aria-current",
+        ),
+      ).toBe("page");
+    });
+    const nowActive = railSession("另一个").closest("button") as HTMLElement;
+    expect(nowActive.className).toContain("nm-inset");
+    expect(
+      nowActive.querySelector("svg")?.getAttribute("class") ?? "",
+    ).toContain("fill-current");
+    expect(
+      nowActive.parentElement?.querySelector("span.absolute")?.className,
+    ).toContain("bg-[var(--brand)]");
+    const nowIdle = railSession("默认会话").closest("button") as HTMLElement;
+    expect(nowIdle).not.toHaveAttribute("aria-current");
+    expect(nowIdle.className).not.toContain("nm-inset");
+    expect(
+      nowIdle.querySelector("svg")?.getAttribute("class") ?? "",
+    ).not.toContain("fill-current");
+  });
+
+  it("会话栏常驻 224px；折叠钮只在聊天头部一个；chat-rail-open 状态跨重挂载保持", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load")
+        return [{ id: "s1", title: "默认会话", updatedAt: Date.now() }];
+      return defaultInvoke(cmd);
+    });
+    const view = render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    // 默认展开常驻（不是药丸或点击展开的下拉）
+    const aside = screen.getByRole("complementary", { name: "会话列表" });
+    expect(SESSION_RAIL_W).toBe(224);
+    expect(aside.style.width).toBe("224px");
+    expect(localStorage.getItem("chat-rail-open")).toBeNull();
+    expect(screen.queryByRole("button", { name: "展开会话栏" })).toBeNull();
+    // 折叠入口只在聊天头部左侧一个，会话栏内没有第二个
+    expect(screen.getAllByRole("button", { name: "收起会话栏" })).toHaveLength(1);
+    expect(within(aside).queryByRole("button", { name: /会话栏/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "收起会话栏" }));
+    expect(
+      screen.queryByRole("complementary", { name: "会话列表" }),
+    ).toBeNull();
+    expect(localStorage.getItem("chat-rail-open")).toBe("0");
+    expect(screen.queryByRole("button", { name: "新建对话" })).toBeNull();
+
+    // 模拟重开应用：卸载重挂仍保持收起态
+    view.unmount();
+    render(<ChatPanel {...defaultProps} />);
+    expect(
+      screen.queryByRole("complementary", { name: "会话列表" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "展开会话栏" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(localStorage.getItem("chat-rail-open")).toBe("0");
+
+    // 展开：状态写回 "1"，栏内控件、条目与底部计数恢复
+    await user.click(screen.getByRole("button", { name: "展开会话栏" }));
+    const restored = await screen.findByRole("complementary", {
+      name: "会话列表",
+    });
+    expect(localStorage.getItem("chat-rail-open")).toBe("1");
+    expect(
+      within(restored).getByRole("button", { name: "新建对话" }),
+    ).toBeInTheDocument();
+    expect(within(restored).getByText("共 1 个会话")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "收起会话栏" })).toHaveLength(1);
   });
 
   it("bot-msg-upserted：同 id 对账就地替换，陌生 id 触发整段 reload（真源化投影）", async () => {

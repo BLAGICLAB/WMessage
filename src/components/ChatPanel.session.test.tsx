@@ -1254,3 +1254,88 @@ describe("ChatPanel 布局尺寸取自 chatLayout 推导链", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("机器人总开关（SPEC 2-31）", () => {
+  const forbiddenWhenOff = [
+    "bot_sessions_load",
+    "bot_history_load",
+    "bot_history_load_page",
+    "bot_chat",
+    "bot_history_save",
+    "bot_history_clear",
+    "bot_session_create",
+  ];
+
+  it("关闭期间不发会话/历史/发送/写库命令（库条数不增的 L1 侧证）", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    render(<ChatPanel {...defaultProps} enabled={false} />);
+    const ta = screen.getByPlaceholderText(
+      "机器人已关闭，到设置页开启后才能对话",
+    );
+    expect(ta).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await user.click(
+      screen.getByRole("button", { name: "添加文件或图片" }),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(
+      mocks.invokeMock.mock.calls.filter((c) =>
+        forbiddenWhenOff.includes(c[0] as string),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("重新打开开关：会话与历史立刻恢复加载，输入可用并能发送", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    const { rerender } = render(<ChatPanel {...defaultProps} enabled={false} />);
+    expect(
+      screen.getByPlaceholderText("机器人已关闭，到设置页开启后才能对话"),
+    ).toBeDisabled();
+    expect(
+      mocks.invokeMock.mock.calls.filter((c) => c[0] === "bot_sessions_load"),
+    ).toHaveLength(0);
+    rerender(<ChatPanel {...defaultProps} enabled={true} />);
+    const input = await screen.findByPlaceholderText(/和机器人说点什么/);
+    expect(input).toBeEnabled();
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_sessions_load");
+    });
+    expect(screen.getAllByText("默认会话").length).toBeGreaterThan(0);
+    await user.type(input, "恢复了");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith(
+        "bot_chat",
+        expect.objectContaining({ content: "恢复了" }),
+      );
+    });
+  });
+
+  // 主树常挂载（设置页是叠层，回来不重新挂载）：运行中关掉开关后，之前已加载
+  // 的会话列表与消息还留在 state 里——会话栏继续列条目、点一行还能加载历史。
+  // 关闭即清空；草稿按会话落盘，输入框禁用但要仍看得见。
+  it("运行中关掉开关：已加载的会话条目与消息清空，草稿仍可辨认，重开即恢复", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    const { rerender } = render(<ChatPanel {...defaultProps} enabled={true} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "关开关前的草稿");
+    rerender(<ChatPanel {...defaultProps} enabled={false} />);
+    await waitFor(() => {
+      expect(screen.queryByText("默认会话")).not.toBeInTheDocument();
+    });
+    const ta = screen.getByPlaceholderText(
+      "机器人已关闭，到设置页开启后才能对话",
+    );
+    expect(ta).toBeDisabled();
+    expect(ta).toHaveValue("关开关前的草稿");
+    rerender(<ChatPanel {...defaultProps} enabled={true} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    expect(await screen.findByDisplayValue("关开关前的草稿")).toBeEnabled();
+  });
+});
