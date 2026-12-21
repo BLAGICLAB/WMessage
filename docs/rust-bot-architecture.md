@@ -407,8 +407,8 @@ src-tauri/src/
 │   │                     按模型族/协议的 ReasoningWire（OpenAI effort/GLM thinking/
 │   │                     Anthropic budget），resolve 装配 + describe 审计展示
 │   └── audit.rs         audit_log
-├── bot/tools.rs (101)      工具实现门面：26 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
-│   ├── bot/tools/task.rs (1228)   任务面：查询族（view/过滤/渲染/query）+ 管理族（增删改/子任务/绑文件）
+├── bot/tools.rs (102)      工具实现门面：26 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
+│   ├── bot/tools/task.rs (1238)   任务面：查询族（view/过滤/渲染/query）+ 管理族（增删改/子任务/绑文件）
 │   ├── bot/tools/doc.rs (892)     文档面：提取文档 / Word·Excel·PPT·PDF 生成 / 联网搜索 / 抓页 / 自由 Python
 │   ├── bot/tools/service.rs (270) 受管服务面：start/stop/list 长驻进程 + 集成测试钩子
 │   ├── bot/tools/common.rs (153)  公共杂项面：时间工具 / files 参数解析与安全校验 / 审计补充 kv / 改库广播
@@ -417,7 +417,7 @@ src-tauri/src/
 │   ├── bot/tools/http.rs (669)     专用 HTTP 工具面：http_request（方法/请求体/自定义头/下载落产物目录；
 │   │                                目的地闸每跳都判、凭据引用真值不过模型、args_preview 裁 method+host）
 │   ├── bot/tools/plan.rs (164)      计划面：update_plan 整表替换写会话内计划状态 + 广播 bot-plan 事件
-│   ├── bot/tools/task_files_arg_tests.rs (180)     files 参数解析与安全校验单测
+│   ├── bot/tools/task_files_arg_tests.rs (241)     files 参数解析与安全校验单测
 │   ├── bot/tools/query_tasks_tests.rs (153)        查询族纯函数单测
 │   ├── bot/tools/n3_toolpolish_tests.rs (79)       N3 工具升级纯函数单测
 │   ├── bot/tools/tool_extract_document_tests.rs (64) 文档提取输出格式化单测
