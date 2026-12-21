@@ -504,7 +504,7 @@
   7. 【可核对】`grep -n "fn render_read_slice" -A 30 src-tauri/src/bot_fs/read.rs` 命中两道闸的实现：单行按**字符**数截断（整字保留不切残字），页按**渲染字节**累计到 56KB 收页，且首行必放行。
 - **证据**：截图（工具结果里的截断标注与页尾提示）+ `<data_dir>/bot.log` 中 `bot_fs.read` 的 `end` / `total` 字段
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -rnF "bot_fs.read" src-tauri/src` 确认事件名还在源码里；超长行原样穿过（无标注）= 单行闸没生效（应用侧缺陷），中文页仍是 500 行 = 字节预算闸没生效（应用侧缺陷）
-- **缺口补验**：10-29 新增：单行 2000 字符截断闸、默认页 56KB 收页未验
+- **缺口补验**：10-29 新增：单行 2000 字符截断闸、默认页 56KB 收页未验。**2026-12-21 第十九批实机 PASS**（macOS arm64；夹具 `/private/tmp/b19-e21/` 三文件，S0 测后还原）：长行 `longline.json`（单行 4013 字符）`bot_fs.read offset=1 end=1 total=1`、MockGW 模型实收 `last_tool_len=2143` 末尾带「…[本行超 2000 字符已截断]」；中文 chinese.txt（500 行 88000 字节）`bot_fs.read end=317 total=500`、模型实收页头「第 1-317 行 / 共 500 行」+ 页尾「…（截断，继续读请用 offset=318；本页达 56KB 字节预算）」，行数 317 明显少于 500；全空行 empty.txt（2500 空行）`bot_fs.read end=2000 total=2500`、模型实收页头「第 1-2000 行 / 共 2500 行」+ 页尾「…（截断，继续读请用 offset=2001)」且无 56KB 提示；三条日志均带 path/offset/end/total；常量 2000/56×1024/2000 与 `render_read_slice`/`read_page_notice` 源码 grep 命中。L1 缺口（2000 行硬顶与 offset 提示）已由 `eb79a25f` 补齐（`bot_fs/tests.rs` 新增 3 例）。**取证口径披露**：`bot_model_loop/core.rs:1095-1098` 落盘/前端结果裁前 2000 字符、`MessageList.tsx:495-503` 预览裁前 800 字符，故标注与页尾在 UI 工具块/DB 不可见，本批判据 1/2 以 MockGW 模型实收（`last_tool_len`/`last_tool_head`/`last_tool_tail`）+ `bot.log` 为主证据（`batch19/e21-evidence.json`、`artifacts/b19-e21-files.txt`、`artifacts/b19-greps.txt`、`b19-shots/e21-01…03`）。证据：`docs/realmachine-c11-batch19-2026-12-21.md`
 
 ### ACC-E-22 · 工具清单 70 个（主对话可见 67）（2026-12-19 更正：原卡 69 过期，注册表实列 70）
 

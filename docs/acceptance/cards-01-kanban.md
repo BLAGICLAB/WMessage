@@ -120,7 +120,7 @@
   6. 【可核对】`grep -n "export function titleRows" -A 6 src/components/TaskTimeline/week.ts` 显示 1/2/4/6 四档阈值；`grep -n "function stackSize" -A 4 src/components/TaskTimeline/PlanBlock.tsx` 显示 16/12/10 三档；`grep -n "fmtHours" -A 4 src/components/TaskTimeline/week.ts` 显示 90 → 1.5 的口径。
 - **证据**：截图（四个时长档各 1 张 + 双卡半区 1 张 + 三卡塌缩 1 张）
 - **失败处置**：本卡无专属审计事件，改查源码分家——`grep -n "titleRows" src/components/TaskTimeline/week.ts` 无命中 = 分档口径已改（卡片过期）；常量在但机器上不塌缩或行数不对 = 应用侧回归，开缺陷单
-- **缺口补验**：**L1 已验（2026-11-25）**：titleRows 四档 1/2/4/6、fmtHours 去尾零、重叠分栏（week.test.ts「titleRows：矮块 1 行…」「fmtHours：分钟 → 小时去尾零」「两段重叠 → 同簇两栏」）；塌缩块三档尺寸 16/12/10（PlanBlock.test.ts 5 例——stackSize 原是模块内部函数，本轮导出并补例，变异 3/3 KILLED）；**仍缺**：双击塌缩块开自己的浮窗无用例；实机四个时长档的标题行数与三卡塌缩观感未跑
+- **缺口补验**：**L1 已验（2026-11-25）**：titleRows 四档 1/2/4/6、fmtHours 去尾零、重叠分栏（week.test.ts「titleRows：矮块 1 行…」「fmtHours：分钟 → 小时去尾零」「两段重叠 → 同簇两栏」）；塌缩块三档尺寸 16/12/10（PlanBlock.test.ts 5 例——stackSize 原是模块内部函数，本轮导出并补例，变异 3/3 KILLED）；**仍缺**：双击塌缩块开自己的浮窗无用例；实机四个时长档的标题行数与三卡塌缩观感未跑。**2026-12-21 第十九批实机 PASS**（macOS arm64；夹具 `batch19/apply_db_fixtures.py` 直插 9 张 `a19b…` 任务，S0 测后还原）：周一四档 `.plan-blk-title[data-rows]`=1（薄卡 1 行）/2/4/6、90 分钟时间行「1.5 小时」且 30 分钟无时间行；周二 2 小时双卡 `plan-blk narrow` 各宽 57px（全栏 119px）标题仍在；周三三卡 `plan-blk plan-stack s-lg`（120 分钟→16 档、宽 37）无标题无时间行仅头像与对勾（s-md/s-sm 两档仍由本文件 L1 5 例覆盖）；双击塌缩簇 0021/0022/0023 分别打开「周三三卡甲/乙/丙」各自详情浮窗；L1 缺口「双击各自回传自己任务 id」已由 `eb79a25f` 补齐（TaskTimelinePage.test.tsx 新增塌缩簇双击用例）。证据：`docs/realmachine-c11-batch19-2026-12-21.md` / `artifacts/b19-k05-dom.json`、`artifacts/b19-greps.txt` / `b19-shots/k05-01…04`
 
 ### ACC-K-06 · 已归档卡原位封存：虚线边 + 红印章 + 双击跳归档区定位
 
