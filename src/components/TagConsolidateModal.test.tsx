@@ -94,6 +94,21 @@ describe("标签整理弹窗：新建主标签", () => {
     expect(tagsConsolidateMerge).toHaveBeenCalledWith("买菜", ["购菜"]);
   });
 
+  it("新主标签名填占位值时拦下并提示，且不会发出合并请求", async () => {
+    const user = userEvent.setup();
+    render(<TagConsolidateModal onClose={() => {}} />);
+    await screen.findByText(/个待合并簇/);
+
+    await user.selectOptions(screen.getByRole("combobox"), "__new__");
+    await user.type(screen.getByLabelText("新主标签名"), "__new__");
+    const submit = screen.getByRole("button", { name: /合并 1 个簇/ });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("新主标签名不能是占位值")).toBeTruthy();
+
+    await user.click(submit);
+    expect(tagsConsolidateMerge).not.toHaveBeenCalled();
+  });
+
   it("新主标签名超长时拦下并提示（上限与后端一致）", async () => {
     const user = userEvent.setup();
     render(<TagConsolidateModal onClose={() => {}} />);

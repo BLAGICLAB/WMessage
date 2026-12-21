@@ -71,8 +71,9 @@ use doc::{
 };
 #[cfg(test)]
 use task::{
-    apply_plan_args, due_param_denied, keyword_hit, locate_subtask, parse_limit, parse_view,
-    plan_status_text, render_task_line, resolve_task_key, tag_keep, view_keep, TaskView,
+    apply_plan_args, due_param_denied, keyword_hit, locate_subtask, merge_link_file_binding,
+    parse_limit, parse_view, plan_status_text, render_task_line, resolve_task_key, tag_keep,
+    view_keep, TaskView,
 };
 
 #[cfg(test)]

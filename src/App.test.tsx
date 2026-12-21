@@ -70,6 +70,11 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(async () => {}),
 }));
 
+// Three.js 画布在 jsdom 无 WebGL2 上下文：App 级图谱用例只验证 GraphPage 壳
+vi.mock("./components/GraphPage/GraphCanvas", () => ({
+  default: () => <div data-testid="graph-canvas" />,
+}));
+
 // alert：vitest 用 spy 替身，避免 jsdom 弹原生弹框卡住测试
 const alertMock = vi.fn();
 beforeEach(() => {
@@ -542,6 +547,8 @@ describe("App", () => {
         column: "todo",
         order: 0,
         updatedAt: 1,
+        planStart: "2026-12-21T09:00",
+        planEnd: "2026-12-21T10:00",
       },
     ];
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
@@ -552,7 +559,8 @@ describe("App", () => {
     // 启动默认在首页：切到任务页再操作池块
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
     // 池块单击纯拖拽（防误触）→ 双击池项开详情面板
-    await user.dblClick(await screen.findByText("定时任务"));
+    // （带排期的卡同时出现在周网格与池里，取首个入口即可）
+    await user.dblClick((await screen.findAllByText("定时任务"))[0]);
     await user.click(await screen.findByTitle("删除任务"));
     // TP-2：软删走 task_patch 定向补丁
     await waitFor(() => {
@@ -566,6 +574,8 @@ describe("App", () => {
       };
       expect(args.id).toBe("s1");
       expect(args.patch.deletedAt).toBeTruthy();
+      // 软删只写 deletedAt：排期（planStart/planEnd）原样留在库里，恢复时回原时间格
+      expect(Object.keys(args.patch)).toEqual(["deletedAt"]);
     });
   });
 
@@ -613,6 +623,14 @@ describe("App", () => {
     await waitFor(() => {
       expect(patchedIds().sort()).toEqual(["c1", "c2", "m1"]);
     });
+    // 三张卡都带 deletedAt 软删进回收站（不是硬删）
+    const deletePatches = mocks.invokeMock.mock.calls
+      .filter((c) => c[0] === "task_patch")
+      .map((c) => (c[1] as { patch: Record<string, unknown> }).patch);
+    for (const patch of deletePatches) {
+      expect(patch.deletedAt).toBeTruthy();
+      expect(Object.keys(patch)).toEqual(["deletedAt"]);
+    }
   });
 
   it("删除母卡询问子卡：选「仅删母卡」→ 子卡不动", async () => {
@@ -660,7 +678,79 @@ describe("App", () => {
       expect(child?.title).toBe("待生成");
       const motherRow = tasks.find((t) => t.id === "m1");
       expect(motherRow?.subtasks?.[0]?.taskId).toBe(child?.id);
+      // 母卡自身没有出身（parent_id 为空）；只有生成卡指回母卡
+      expect(motherRow?.parentId ?? null).toBeNull();
     });
+    // 原行换成 ↗ 标记（生成卡可跳转）
+    await waitFor(() => {
+      expect(screen.getByTitle("打开生成的任务卡")).toBeInTheDocument();
+    });
+  });
+
+  it("子任务行 ↗ 打开生成卡浮窗；生成卡彻底删除后点 ↗ 静默不动", async () => {
+    const user = userEvent.setup();
+    const handlers: Record<string, (e: unknown) => Promise<void>> = {};
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: (e: unknown) => Promise<void>) => {
+        handlers[event] = cb;
+        return () => {};
+      },
+    );
+    const mother: Task = {
+      id: "m1",
+      title: "母卡",
+      column: "todo",
+      order: 0,
+      updatedAt: 1,
+      subtasks: [{ id: "s1", text: "子任务甲", done: false, taskId: "c1" }],
+    };
+    const child: Task = {
+      id: "c1",
+      title: "生成卡甲的标题",
+      column: "todo",
+      order: 1,
+      updatedAt: 1,
+      parentId: "m1",
+    };
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_load") return [mother, child];
+      return defaultInvokeImpl(cmd);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(handlers["tasks-updated"]).toBeDefined();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "任务" }));
+    await user.dblClick(await screen.findByText("母卡"));
+    await user.click(await screen.findByTitle("打开生成的任务卡"));
+    // 浮窗标题是生成卡的标题
+    const titleInput = (await screen.findByLabelText(
+      "任务标题",
+    )) as HTMLTextAreaElement;
+    expect(titleInput.value).toBe("生成卡甲的标题");
+
+    // 生成卡被彻底删除（后端行级删除广播，source=main）
+    await act(async () => {
+      await handlers["tasks-updated"]({
+        payload: { upserts: [], deletes: ["c1"], source: "main" },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("任务详情")).toBeNull();
+    });
+
+    // 母卡行仍留着指向已删卡的 taskId；再点 ↗ 静默不动（不弹错、不跳到别的卡）
+    alertMock.mockClear();
+    mocks.messageMock.mockClear();
+    await user.dblClick(await screen.findByText("母卡"));
+    await user.click(await screen.findByTitle("打开生成的任务卡"));
+    // 浮窗仍是母卡（未切走），无报错弹窗
+    const stillMother = (await screen.findByLabelText(
+      "任务标题",
+    )) as HTMLTextAreaElement;
+    expect(stillMother.value).toBe("母卡");
+    expect(alertMock).not.toHaveBeenCalled();
+    expect(mocks.messageMock).not.toHaveBeenCalled();
   });
 
   it("子任务行 ×：删行 + 子卡解除关联保留（parentId 清空，卡不删）", async () => {
@@ -1208,6 +1298,141 @@ describe("App", () => {
         expect(last.patch.title).toBe(FIXTURE_TITLE);
         expect(last.patch.note).toBe("原备注");
       });
+    });
+  });
+
+  // 标签合并/撤销广播 tasks-updated(source=main)：归档页标签与图谱图例当场刷新
+  // （后端 tags_consolidate_merge / rollback 落库后广播，主窗只合并 UI 不回写）
+  it("标签合并 tasks-updated(source=main)：归档页标签与图谱标签同步刷新，撤销还原", async () => {
+    const user = userEvent.setup();
+    const handlers: Record<string, (e: unknown) => Promise<void>> = {};
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: (e: unknown) => Promise<void>) => {
+        handlers[event] = cb;
+        return () => {};
+      },
+    );
+    const archivedTask: Task = {
+      id: "a1",
+      title: "带标签归档卡",
+      column: "done",
+      archived: true,
+      order: 0,
+      updatedAt: 1,
+      tags: ["集成测试", "测试"],
+    };
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_load") return [archivedTask];
+      if (cmd === "people_list") return [{ id: "", name: "我", isSelf: true }];
+      if (cmd === "tag_similar_pairs") return [];
+      return defaultInvokeImpl(cmd);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(handlers["tasks-updated"]).toBeDefined();
+      expect(mocks.invokeMock).toHaveBeenCalledWith("db_load");
+    });
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: "归档" }));
+    expect(
+      await screen.findByRole("button", { name: /# 集成测试/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /# 测试/ })).toBeInTheDocument();
+
+    mocks.invokeMock.mockClear();
+    const merged: Task = { ...archivedTask, tags: ["测试"], updatedAt: 2 };
+    await act(async () => {
+      await handlers["tasks-updated"]({
+        payload: { upserts: [merged], deletes: [], source: "main" },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /# 集成测试/ }),
+      ).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: /# 测试/ })).toBeInTheDocument();
+    expect(
+      mocks.invokeMock.mock.calls.filter(
+        (c) => c[0] === "db_upsert" || c[0] === "db_delete",
+      ),
+    ).toHaveLength(0);
+
+    // 图谱拿全量 tasks：图例默认按标签，合并后立即只剩「测试」
+    await user.click(within(nav).getByRole("button", { name: "图谱" }));
+    await screen.findByTestId("graph-stats");
+    await waitFor(() => {
+      const legend = screen.getByTestId("graph-legend");
+      expect(within(legend).getByText("测试")).toBeInTheDocument();
+      expect(within(legend).queryByText("集成测试")).toBeNull();
+    });
+
+    // 撤销合并（tags_consolidate_rollback 广播原标签）→ 图谱图例还原
+    const rolledBack: Task = { ...archivedTask, updatedAt: 3 };
+    await act(async () => {
+      await handlers["tasks-updated"]({
+        payload: { upserts: [rolledBack], deletes: [], source: "main" },
+      });
+    });
+    await waitFor(() => {
+      const legend = screen.getByTestId("graph-legend");
+      expect(within(legend).getByText("集成测试")).toBeInTheDocument();
+      expect(within(legend).getByText("测试")).toBeInTheDocument();
+    });
+
+    // 切回归档页：标签 chip 也同步还原
+    await user.click(within(nav).getByRole("button", { name: "归档" }));
+    expect(
+      await screen.findByRole("button", { name: /# 集成测试/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /# 测试/ })).toBeInTheDocument();
+  });
+
+  // 多人汇总：任务页默认只显示自己的任务（visibleTasks 过滤 ownerId）；
+  // 图谱拿全量 tasks（含外来任务节点与归属成员）
+  it("多人汇总：任务页只显自己的任务，图谱节点含外来任务", async () => {
+    const user = userEvent.setup();
+    const own: Task = {
+      id: "own1",
+      title: "我的任务",
+      column: "todo",
+      order: 0,
+      updatedAt: 1,
+    };
+    const foreign: Task = {
+      id: "foreign1",
+      title: "他人任务",
+      column: "todo",
+      order: 1,
+      updatedAt: 1,
+      ownerId: "p-1",
+    };
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_load") return [own, foreign];
+      if (cmd === "people_list")
+        return [
+          { id: "", name: "我", isSelf: true },
+          { id: "p-1", name: "张三", isSelf: false },
+        ];
+      if (cmd === "tag_similar_pairs") return [];
+      return defaultInvokeImpl(cmd);
+    });
+    render(<App />);
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: "任务" }));
+    expect(await screen.findByText("我的任务")).toBeInTheDocument();
+    expect(screen.queryByText("他人任务")).toBeNull();
+
+    await user.click(within(nav).getByRole("button", { name: "图谱" }));
+    const stats = await screen.findByTestId("graph-stats");
+    await waitFor(() => {
+      expect(stats.textContent).toContain("2 任务");
+      expect(stats.textContent).toContain("2 成员");
+    });
+    fireEvent.click(screen.getByText("按成员"));
+    await waitFor(() => {
+      const legend = screen.getByTestId("graph-legend");
+      expect(within(legend).getByText("张三")).toBeInTheDocument();
     });
   });
 });

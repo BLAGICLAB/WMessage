@@ -1103,6 +1103,22 @@ pub(crate) fn resolve_task_key<'a>(
     }
 }
 
+/// bot 普通对话分支的绑定合并内核：在卡上既有绑定之上追加单个路径，
+/// 沿用统一只增不减语义（已有条目原样保留，满员溢出计入 overflow）。
+pub(crate) fn merge_link_file_binding(
+    task: &mut crate::db::Task,
+    path: &str,
+    is_dir: bool,
+) -> (usize, usize) {
+    crate::db::upsert_files_to_task(
+        task,
+        vec![crate::db::TaskFile {
+            path: path.to_string(),
+            is_dir,
+        }],
+    )
+}
+
 pub(crate) async fn tool_link_file_to_task(
     app: &AppHandle,
     args: &str,
@@ -1194,13 +1210,7 @@ pub(crate) async fn tool_link_file_to_task(
         .unwrap_or(false);
     let mut next = target.clone();
     let type_label = if is_dir { "文件夹" } else { "文件" };
-    let (applied, overflow) = crate::db::upsert_files_to_task(
-        &mut next,
-        vec![crate::db::TaskFile {
-            path: path.clone(),
-            is_dir,
-        }],
-    );
+    let (applied, overflow) = merge_link_file_binding(&mut next, &path, is_dir);
     if applied == 0 {
         return ToolResult::denied(format!(
             "该路径已绑定在任务「{}」上，无需重复绑定",

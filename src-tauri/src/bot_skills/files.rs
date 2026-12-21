@@ -32,13 +32,13 @@ fn link_kind_contributes_path(kind: &str) -> bool {
 ///
 /// **失败语义（修 ）**：blocking 任务失败 → `Err`（audit + 可辨识内部错误），
 /// **不再静默塌成空集** —— 空集会让之后所有合法 delete 被误判「未绑定」直到进程重启。
-async fn collect_openable_paths(
-    app: &AppHandle,
+async fn collect_openable_paths<R: tauri::Runtime>(
+    app: &AppHandle<R>,
 ) -> Result<std::collections::HashSet<String>, CommandError> {
     // db_load 已是 async；先只收 raw 路径
     let mut raw: Vec<String> = Vec::new();
 
-    if let Ok(tasks) = crate::db::db_load(app.clone()).await {
+    if let Ok(tasks) = crate::db::db_load_for(app).await {
         for t in tasks {
             for f in t.effective_files() {
                 raw.push(f.path);
@@ -114,8 +114,8 @@ fn canonical_string(p: &std::path::Path) -> Option<String> {
 /// allowlist 内，并返回 canonical 字符串——调用方用它去 delete，保证
 /// 「操作的路径 = 刚校验的路径」H1 同用）。
 /// 失败 → audit log + Err，不产生任何副作用。
-fn recheck_canonical(
-    app: &AppHandle,
+fn recheck_canonical<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     op: &str,
     path: &str,
     set: &std::collections::HashSet<String>,
@@ -469,8 +469,8 @@ pub async fn pick_files_dialog(
 /// 删除是破坏性的：同一条路径可以同时被两张卡（或一张卡 + 一个工作区链接）
 /// 引用，绑集是全局的所以单看白名单无法区分「谁拥有它」，删 A 卡的文件会把
 /// B 卡的引用一起变成死链。
-async fn other_holders(
-    app: &AppHandle,
+async fn other_holders<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     path: &str,
     owner_task_id: &str,
 ) -> Result<Vec<String>, CommandError> {
@@ -483,7 +483,7 @@ async fn other_holders(
     })?;
     // 读不到卡表 = 判不出归属，必须 fail-closed：放行等于把「无法确认独占」
     // 当成「确认独占」，正好毁掉这道闸的意义
-    let tasks = crate::db::db_load(app.clone())
+    let tasks = crate::db::db_load_for(app)
         .await
         .map_err(|e| CommandError::Internal(format!("检查文件占用失败：{e}")))?;
     let mut holders: Vec<String> = Vec::new();
@@ -527,8 +527,8 @@ async fn other_holders(
 /// 白名单会把别人的引用一起变成死链）。不传 `taskId` 时退化为旧口径（绑集
 /// 命中即放行）。
 #[tauri::command]
-pub async fn delete_bound_file(
-    app: AppHandle,
+pub async fn delete_bound_file<R: tauri::Runtime>(
+    app: AppHandle<R>,
     path: String,
     task_id: Option<String>,
 ) -> CommandResult<()> {
@@ -928,5 +928,138 @@ mod probe_tests {
         assert!(!r.exists, "不存在的路径不是错误，是一条判定结果");
         assert!(!r.is_dir);
         assert_eq!(r.size, 0);
+    }
+}
+
+/// 删除被别的卡/工作区引用的绑定文件：拒绝并指名持有者，文件留在原处。
+/// 用 mock runtime（cargo test 数据目录隔离到每进程 temp）落真实任务卡与
+/// 工作区行，走 other_holders / delete_bound_file 真实路径。
+#[cfg(test)]
+mod holder_tests {
+    use super::*;
+    use crate::db::{Task, TaskFile, TaskStatus};
+
+    static HOLDER_DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn card(id: &str, title: &str, path: &str, deleted: bool) -> Task {
+        Task {
+            plan_start: None,
+            plan_end: None,
+            parent_id: None,
+            id: id.into(),
+            title: title.into(),
+            due: None,
+            note: None,
+            tags: None,
+            files: Some(vec![TaskFile {
+                path: path.to_string(),
+                is_dir: false,
+            }]),
+            column: TaskStatus::Todo,
+            subtasks: None,
+            completed_at: None,
+            archived: None,
+            deleted_at: if deleted { Some(1) } else { None },
+            collapsed: None,
+            order: None,
+            updated_at: Some(1),
+            bot_assigned: None,
+            assignee: None,
+            result: None,
+            depends_on: None,
+            model: None,
+            owner_id: None,
+            created_at: None,
+            expected_updated_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_bound_file_refusal_names_task_and_workspace_holders() {
+        let _g = HOLDER_DB_LOCK.lock().await;
+        let app = Box::leak(Box::new(tauri::test::mock_app()));
+        let handle = app.handle().clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared-refusal.txt");
+        std::fs::write(&shared, b"payload").unwrap();
+        let canon = std::fs::canonicalize(&shared)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let owner_id = format!("holder-owner-{suffix}");
+        let other_id = format!("holder-other-{suffix}");
+        let deleted_id = format!("holder-deleted-{suffix}");
+        let ws_id = format!("holder-ws-{suffix}");
+        let owner = card(&owner_id, "本卡", &canon, false);
+        let other = card(&other_id, "另一张卡", &canon, false);
+        let deleted = card(&deleted_id, "回收站里的卡", &canon, true);
+        let ws = crate::db::WorkspaceItem {
+            id: ws_id.clone(),
+            title: "共享工作区".into(),
+            collapsed: None,
+            links: vec![crate::db::WorkspaceLink {
+                id: format!("link-{suffix}"),
+                display_name: "共享文件".into(),
+                target_uri: canon.clone(),
+                kind: "file".into(),
+            }],
+            order: None,
+            updated_at: Some(1),
+        };
+        crate::db::lock::with_write_conn(&handle, move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            crate::db::upsert_tasks(&tx, &[owner, other, deleted]).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            crate::db::upsert_workspace(conn, &[ws]).map_err(|e| e.to_string())
+        })
+        .await
+        .expect("种子任务卡与工作区落库");
+
+        let holders = other_holders(&handle, &canon, &owner_id)
+            .await
+            .expect("查询持有者");
+        assert_eq!(
+            holders,
+            vec![
+                "任务「另一张卡」".to_string(),
+                "工作区「共享工作区」".to_string()
+            ],
+            "只指名真实持有者：跳过本卡与软删卡，任务与工作区都要报出"
+        );
+
+        let err = delete_bound_file(handle.clone(), canon.clone(), Some(owner_id.clone()))
+            .await
+            .expect_err("文件仍被引用时必须拒绝删除");
+        match err {
+            crate::error::CommandError::InvalidArgument { reason, .. } => {
+                assert!(reason.contains("该文件仍被"), "拒绝原因：{reason}");
+                assert!(reason.contains("任务「另一张卡」"), "拒绝原因：{reason}");
+                assert!(
+                    reason.contains("工作区「共享工作区」"),
+                    "拒绝原因：{reason}"
+                );
+                assert!(
+                    reason.contains("请先在那些位置解除绑定"),
+                    "拒绝原因：{reason}"
+                );
+            }
+            other => panic!("应为 InvalidArgument，实得 {other:?}"),
+        }
+        assert!(shared.exists(), "被拒的文件必须仍在原处");
+
+        let cleanup_ids = [owner_id, other_id, deleted_id];
+        let ws_cleanup = ws_id;
+        let _ = crate::db::lock::with_write_conn(&handle, move |conn| {
+            for id in &cleanup_ids {
+                conn.execute("DELETE FROM tasks WHERE id = ?1", [id])
+                    .map_err(|e| e.to_string())?;
+            }
+            conn.execute("DELETE FROM workspace_items WHERE id = ?1", [ws_cleanup])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .await;
     }
 }

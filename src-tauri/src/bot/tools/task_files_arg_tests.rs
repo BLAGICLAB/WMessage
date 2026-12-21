@@ -101,6 +101,67 @@ fn sanitize_task_files_whitelists_dirs_and_corrects_isdir() {
     assert!(kept.is_empty() && dropped == 1);
 }
 
+/// bot 渠道只增不减：已有 3 个绑定的卡经普通对话分支合并新文件后，
+/// 原绑定必须原样保留并追加新条目；满员时溢出忽略、既有绑定不得被覆盖。
+#[test]
+fn bot_link_file_binding_preserves_existing_files() {
+    let tf = |path: &str, is_dir: bool| crate::db::TaskFile {
+        path: path.to_string(),
+        is_dir,
+    };
+    let mk = |files: Vec<crate::db::TaskFile>| crate::db::Task {
+        plan_start: None,
+        plan_end: None,
+        parent_id: None,
+        id: "bind-additive".to_string(),
+        title: "已有三绑定".to_string(),
+        due: None,
+        note: None,
+        tags: None,
+        files: Some(files),
+        column: TaskStatus::Todo,
+        subtasks: None,
+        completed_at: None,
+        archived: None,
+        deleted_at: None,
+        collapsed: None,
+        order: None,
+        updated_at: Some(1),
+        bot_assigned: None,
+        assignee: None,
+        result: None,
+        depends_on: None,
+        model: None,
+        owner_id: None,
+        created_at: None,
+        expected_updated_at: None,
+    };
+    let original = vec![
+        tf("/tmp/a.pdf", false),
+        tf("/tmp/b.pdf", false),
+        tf("/tmp/归档", true),
+    ];
+    let mut t = mk(original.clone());
+    let (applied, overflow) = merge_link_file_binding(&mut t, "/gen/bot-out.docx", false);
+    assert_eq!((applied, overflow), (1, 0), "追加 1 条生效");
+    let files = t.effective_files();
+    assert_eq!(files.len(), 4, "原有 3 条必须都在 + 新增 1 条");
+    assert_eq!(files[..3], original[..], "既有绑定与顺序不得被覆盖");
+    assert_eq!(
+        files[3],
+        tf("/gen/bot-out.docx", false),
+        "bot 新绑定追加在尾部"
+    );
+
+    // 满员（10 条）再追加 → 溢出忽略，原有 10 条原样保留
+    let full: Vec<crate::db::TaskFile> =
+        (0..10).map(|i| tf(&format!("/f/{i}.txt"), false)).collect();
+    let mut t2 = mk(full.clone());
+    let (applied, overflow) = merge_link_file_binding(&mut t2, "/gen/overflow.docx", false);
+    assert_eq!((applied, overflow), (0, 1), "满员追加计入溢出");
+    assert_eq!(t2.effective_files(), full, "溢出时既有绑定不得变动");
+}
+
 /// 绑定目标解析：taskId 直查、title 精确匹配唯一卡、0 张拒（不得新建）、
 /// 多张同名拒（改用 taskId）、回收站卡不可达
 #[test]

@@ -220,18 +220,10 @@ fn render(p: &Pending, now: DateTime<Local>) -> (String, String) {
     }
 }
 
-/// 单轮扫描：读库 → 合并状态算计划 → 发通知 → 落盘
-async fn run_round(app: &AppHandle) {
-    let all = match crate::db::db_load(app.clone()).await {
-        Ok(t) => t,
-        Err(e) => {
-            // 读库失败跳过本轮（不清状态：否则瞬时故障会丢去重记录，恢复后轰炸）
-            eprintln!("[due_notify] 读取任务失败，跳过本轮：{e}");
-            return;
-        }
-    };
-    let active: Vec<(String, String, String)> = all
-        .iter()
+/// 活跃待提醒任务过滤（纯函数）：软删/归档/已完成/无截止的卡一律不进入
+/// 通知计划——回收站里的卡既不能触发提醒，也不得被定时器读到。
+fn active_due_tasks(all: &[crate::db::Task]) -> Vec<(String, String, String)> {
+    all.iter()
         .filter(|t| {
             t.deleted_at.is_none()
                 && t.archived != Some(true)
@@ -244,7 +236,20 @@ async fn run_round(app: &AppHandle) {
                 .filter(|s| !s.is_empty())
                 .map(|d| (t.id.clone(), t.title.clone(), d.to_string()))
         })
-        .collect();
+        .collect()
+}
+
+/// 单轮扫描：读库 → 合并状态算计划 → 发通知 → 落盘
+async fn run_round(app: &AppHandle) {
+    let all = match crate::db::db_load(app.clone()).await {
+        Ok(t) => t,
+        Err(e) => {
+            // 读库失败跳过本轮（不清状态：否则瞬时故障会丢去重记录，恢复后轰炸）
+            eprintln!("[due_notify] 读取任务失败，跳过本轮：{e}");
+            return;
+        }
+    };
+    let active = active_due_tasks(&all);
     let now = Local::now();
     // 持锁段：状态加载 → 合并 → 组装待发清单（MutexGuard 非 Send，不跨 await；
     // 锁中毒按项目惯例 into_inner 继续，不让通知循环 panic 退出）
@@ -528,5 +533,105 @@ mod due_notify_tests {
         // 剩余 54 分钟 → 分钟档
         let (_, b) = render(&p, dt(2026, 9, 5, 17, 6));
         assert_eq!(b, "「O2文案测试」还有 54 分钟截止（09-05 18:00）");
+    }
+
+    fn task_row(
+        id: &str,
+        column: crate::db::TaskStatus,
+        due: Option<&str>,
+        archived: Option<bool>,
+        deleted: bool,
+    ) -> crate::db::Task {
+        crate::db::Task {
+            plan_start: None,
+            plan_end: None,
+            parent_id: None,
+            id: id.into(),
+            title: format!("卡-{id}"),
+            due: due.map(str::to_string),
+            note: None,
+            tags: None,
+            files: None,
+            column,
+            subtasks: None,
+            completed_at: None,
+            archived,
+            deleted_at: if deleted { Some(1) } else { None },
+            collapsed: None,
+            order: None,
+            updated_at: Some(1),
+            bot_assigned: None,
+            assignee: None,
+            result: None,
+            depends_on: None,
+            model: None,
+            owner_id: None,
+            created_at: None,
+            expected_updated_at: None,
+        }
+    }
+
+    /// 软删卡不被定时器读到：回收站/归档/已完成/无截止的卡不进入提醒计划
+    #[test]
+    fn active_due_tasks_excludes_deleted_archived_done_and_undated() {
+        use crate::db::TaskStatus;
+        let all = vec![
+            task_row(
+                "doing",
+                TaskStatus::Doing,
+                Some("2026-09-05T18:00"),
+                None,
+                false,
+            ),
+            task_row(
+                "todo",
+                TaskStatus::Todo,
+                Some("2026-09-06"),
+                Some(false),
+                false,
+            ),
+            task_row(
+                "deleted",
+                TaskStatus::Todo,
+                Some("2026-09-05T18:00"),
+                None,
+                true,
+            ),
+            task_row(
+                "archived",
+                TaskStatus::Done,
+                Some("2026-09-05T18:00"),
+                Some(true),
+                false,
+            ),
+            task_row(
+                "done",
+                TaskStatus::Done,
+                Some("2026-09-05T18:00"),
+                None,
+                false,
+            ),
+            task_row("undated", TaskStatus::Todo, None, None, false),
+            task_row("blank", TaskStatus::Todo, Some("   "), None, false),
+        ];
+        let active = active_due_tasks(&all);
+        let ids: Vec<&str> = active.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["doing", "todo"], "只保留活跃且带截止的卡");
+
+        let mut state = HashMap::new();
+        let pending = plan_round(&mut state, &active, dt(2026, 9, 5, 18, 30));
+        assert!(
+            pending
+                .iter()
+                .any(|p| p.id == "doing" && p.kind == NotifyKind::T0),
+            "活跃卡的截止提醒照常触发"
+        );
+        for excluded in ["deleted", "archived", "done", "undated", "blank"] {
+            assert!(
+                pending.iter().all(|p| p.id != excluded),
+                "软删/归档/已完成/无截止卡不得产生提醒：{excluded}"
+            );
+            assert!(!state.contains_key(excluded));
+        }
     }
 }

@@ -780,8 +780,87 @@ describe("TodoCardView 子任务", () => {
     expect(deleteCalls).toHaveLength(2);
     expect(notice).toContain("已移入回收站 1/2");
     expect(notice).toContain("b.pdf");
+    // 拒绝提示指名持有者（不静默跳过、不只报「失败」）
+    expect(notice).toContain("另一张卡");
+    expect(notice).toContain("引用");
     // 卡不删：还有文件没处理完
     expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("彻底删除带绑定文件：弹三选项弹窗（全部删除 / 保留文件删除 / 取消）", async () => {
+    const user = userEvent.setup();
+    render(
+      <TodoCard
+        task={{
+          ...baseTask,
+          files: [{ path: "/tmp/a.pdf", isDir: false }],
+        }}
+        trashed
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByText("彻底删除"));
+    expect(screen.getByText("彻底删除任务卡")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /全部删除/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /保留文件删除/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+  });
+
+  it("彻底删除选「保留文件删除」：只删任务卡，不调 delete_bound_file", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockClear();
+    const onDelete = vi.fn();
+    render(
+      <TodoCard
+        task={{
+          ...baseTask,
+          files: [{ path: "/tmp/a.pdf", isDir: false }],
+        }}
+        trashed
+        onUpdate={vi.fn()}
+        onDelete={onDelete}
+      />,
+    );
+    await user.click(screen.getByText("彻底删除"));
+    await user.click(
+      await screen.findByRole("button", { name: /保留文件删除/ }),
+    );
+    expect(onDelete).toHaveBeenCalledWith("t1");
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(
+      invokeMock.mock.calls.filter((c) => c[0] === "delete_bound_file"),
+    ).toHaveLength(0);
+    expect(screen.queryByText("彻底删除任务卡")).not.toBeInTheDocument();
+  });
+
+  it("彻底删除选「取消」：关闭弹窗，不删卡也不删文件", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockClear();
+    const onDelete = vi.fn();
+    render(
+      <TodoCard
+        task={{
+          ...baseTask,
+          files: [{ path: "/tmp/a.pdf", isDir: false }],
+        }}
+        trashed
+        onUpdate={vi.fn()}
+        onDelete={onDelete}
+      />,
+    );
+    await user.click(screen.getByText("彻底删除"));
+    await screen.findByText("彻底删除任务卡");
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByText("彻底删除任务卡")).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(
+      invokeMock.mock.calls.filter((c) => c[0] === "delete_bound_file"),
+    ).toHaveLength(0);
   });
 });
 
