@@ -107,7 +107,6 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   const askCards = useAskCards(sessionId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickBottomRef = useRef(true);
-  const lastScrollTopRef = useRef(0);
   const lastSessionRef = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const {
@@ -651,7 +650,6 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     const el = scrollRef.current;
     if (!el) return;
     const onScroll = () => {
-      lastScrollTopRef.current = el.scrollTop;
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       stickBottomRef.current = gap <= STICK_BOTTOM_PX;
     };
@@ -669,9 +667,8 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
       visible = nowVisible;
       if (typeof el.scrollTo !== "function") return;
       if (becameVisible) {
-        // 刚从隐藏态回来：滚动口被清零，按贴底意图复位
-        if (stickBottomRef.current) el.scrollTo({ top: el.scrollHeight });
-        else el.scrollTop = lastScrollTopRef.current;
+        // 刚从隐藏态回来：滚动口被清零，视口必须复位到底部（不恢复离底位置）
+        el.scrollTo({ top: el.scrollHeight });
         return;
       }
       if (stickBottomRef.current) el.scrollTo({ top: el.scrollHeight });

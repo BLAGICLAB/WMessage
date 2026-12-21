@@ -276,6 +276,40 @@ describe("聊天窗滚动（流式期）", () => {
     }
   });
 
+  it("上翻历史后切走再切回聊天页：视口也回到底部（不恢复旧位置）", async () => {
+    const observers: Array<(entries: unknown[]) => void> = [];
+    class FakeResizeObserver {
+      constructor(cb: (entries: unknown[]) => void) {
+        observers.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    (
+      globalThis as unknown as { ResizeObserver?: unknown }
+    ).ResizeObserver = FakeResizeObserver;
+    try {
+      const user = userEvent.setup();
+      const { list } = await startStreaming(user);
+      stubGeometry(list);
+      // 用户往上翻历史：离底超过 32px，贴底意图关掉
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      const scrollTo = vi.spyOn(Element.prototype, "scrollTo");
+      scrollTo.mockClear();
+      // 聊天页切走（display:none → 没有滚动口）再切回
+      stubGeometry(list, { height: 0, view: 0 });
+      observers.forEach((cb) => cb([]));
+      stubGeometry(list);
+      observers.forEach((cb) => cb([]));
+      expect(scrollTo).toHaveBeenCalledWith({ top: 1000 });
+      scrollTo.mockRestore();
+    } finally {
+      delete (globalThis as unknown as { ResizeObserver?: unknown })
+        .ResizeObserver;
+    }
+  });
+
   it("切换到另一个会话后视口立即复位到底部", async () => {
     const user = userEvent.setup();
     mocks.invokeMock.mockImplementation(
