@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { emit } from "@tauri-apps/api/event";
@@ -148,6 +149,27 @@ describe("TaskDetailPanel", () => {
     expect(h.onSetColumn).toHaveBeenCalledWith("todo");
     await user.click(screen.getByTitle("删除任务"));
     expect(h.onDelete).toHaveBeenCalled();
+  });
+
+  it("子任务区标题行显示进度 · 已完成/总数，勾选一条后递增", async () => {
+    const user = userEvent.setup();
+    function Wrapper() {
+      const [task, setTask] = useState<Task>(base);
+      return (
+        <TaskDetailPanel
+          task={task}
+          onUpdate={(patch) => setTask((prev) => ({ ...prev, ...patch }))}
+          onSetColumn={vi.fn()}
+          onDelete={vi.fn()}
+          onClose={vi.fn()}
+          onDiscard={vi.fn()}
+        />
+      );
+    }
+    render(<Wrapper />);
+    expect(screen.getByText("子任务 · 1/2")).toBeInTheDocument();
+    await user.click(screen.getByText("子任务甲"));
+    expect(screen.getByText("子任务 · 2/2")).toBeInTheDocument();
   });
 
   it("子任务勾选切换 + 回车添加", async () => {

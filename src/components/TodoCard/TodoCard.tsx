@@ -359,6 +359,11 @@ export function TodoCardView({
 
           {/* 子任务清单：文本完整显示不截断、点击文本内联编辑、
           行间分割线淡化为半透明 --edge，避免抢眼 */}
+          {(archived || trashed) && subtasks.length > 0 && (
+            <div className="mt-2 text-xs text-[var(--t5)]">
+              子任务 · {doneCount}/{subtasks.length}
+            </div>
+          )}
           {subtasks.length > 0 && (
             <div className="mt-2 flex flex-col divide-y divide-[color-mix(in_srgb,var(--edge),transparent_55%)]">
               {subtasks.map((s) => (

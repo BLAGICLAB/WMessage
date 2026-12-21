@@ -297,6 +297,8 @@ export function TaskDetailPanel({
   };
 
   // 标题自适应高度：内容全部可见（换行展示，不截断）；Enter 提交语义不变
+  const subtasks = task.subtasks ?? [];
+  const doneSubtaskCount = subtasks.filter((s) => s.done).length;
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     const el = titleRef.current;
@@ -493,9 +495,12 @@ export function TaskDetailPanel({
 
       <div className="mt-3 mb-1.5 text-[11px] font-medium tracking-wide text-[var(--t5)]">
         子任务
+        {subtasks.length > 0
+          ? ` · ${doneSubtaskCount}/${subtasks.length}`
+          : ""}
       </div>
       <div className="flex flex-col">
-        {(task.subtasks ?? []).map((s) => (
+        {subtasks.map((s) => (
           <SubtaskRow
             key={s.id}
             sub={s}

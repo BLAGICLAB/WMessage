@@ -904,6 +904,21 @@ describe("TodoCardView 截止时间输入（L1）", () => {
     expect(input.type).toBe("datetime-local");
   });
 
+  it("归档/回收站卡显示只读子任务进度「子任务 · 1/2」且无添加按钮", () => {
+    const t: Task = {
+      ...baseTask,
+      subtasks: [
+        { id: "s1", text: "一步", done: true },
+        { id: "s2", text: "二步", done: false },
+      ],
+    };
+    render(
+      <TodoCardView task={t} archived onUpdate={vi.fn()} onDelete={vi.fn()} />,
+    );
+    expect(screen.getByText("子任务 · 1/2")).toBeInTheDocument();
+    expect(screen.queryByText(/添加子任务/)).not.toBeInTheDocument();
+  });
+
   it("半截/越界输入（validity.badInput）不写库，已有截止保持", () => {
     const onUpdate = vi.fn();
     render(
