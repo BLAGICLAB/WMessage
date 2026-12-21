@@ -537,8 +537,8 @@ use edit::{
 };
 #[cfg(test)]
 use read::{
-    format_skip_note, glob_match, is_generated_name, read_with_ino_check, render_context_hits,
-    render_read_slice, walk, InodeCheckOutcome,
+    format_skip_note, glob_match, is_generated_name, read_page_limit, read_page_notice,
+    read_with_ino_check, render_context_hits, render_read_slice, walk, InodeCheckOutcome,
 };
 
 #[cfg(test)]

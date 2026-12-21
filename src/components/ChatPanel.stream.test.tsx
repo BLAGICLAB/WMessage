@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { chatDefaultInvoke } from "../test/chatTestMocks";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChatPanel } from "./ChatPanel";
 import * as streamState from "./ChatPanel/streamState";
@@ -194,6 +194,122 @@ describe("ChatPanel", () => {
     // 判据：不得多出第二个「正在思考」气泡——回合已终，不会再有终态事件
     // 来收它，活体指示会一直转到用户以为还在跑
     expect(screen.queryByText("正在思考")).not.toBeInTheDocument();
+  });
+
+  it("叫停后切走再切回：原气泡仍为终态，已流出的正文保留", async () => {
+    const user = userEvent.setup();
+    const handlers: Record<
+      string,
+      (e: { payload: Record<string, unknown> }) => void
+    > = {};
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: (e: { payload: unknown }) => void) => {
+        handlers[event] = cb as (e: { payload: Record<string, unknown> }) => void;
+        return () => {};
+      },
+    );
+    const finalRow = {
+      msgId: "a1",
+      role: "assistant",
+      content: "已经说了一半\n\n⏹ 已停止",
+      refsJson: null,
+      thinking: null,
+      toolsJson: null,
+      turnStatus: "interrupted",
+      fileChangesJson: null,
+      traceId: null,
+    };
+    const userRow = {
+      msgId: "u1",
+      role: "user",
+      content: "写个长回答",
+      refsJson: null,
+      thinking: null,
+      toolsJson: null,
+      turnStatus: null,
+      fileChangesJson: null,
+      traceId: null,
+    };
+    let stopped = false;
+    let settleChat:
+      | ((v: { text: string; taskRefs: unknown[] }) => void)
+      | null = null;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个" },
+          ];
+        if (cmd === "bot_stop") return 1;
+        if (cmd === "bot_history_load") {
+          return stopped && args?.sessionId === "s1"
+            ? [userRow, finalRow]
+            : [];
+        }
+        if (cmd === "bot_history_load_page") {
+          if (stopped && args?.sessionId === "s1")
+            return { rows: [userRow, finalRow], hasMore: false, oldestOrd: 2 };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        if (cmd === "bot_chat")
+          return new Promise((resolve) => {
+            settleChat = resolve as typeof settleChat;
+          });
+        return null;
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "写个长回答");
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      handlers["bot-chat-delta"]?.({
+        payload: { text: "已经说了一半", sessionId: "s1" },
+      });
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(await screen.findByText("已经说了一半")).toBeInTheDocument();
+    await user.click(screen.getByTitle("停止当前回复"));
+    stopped = true;
+    await act(async () => {
+      handlers["bot-turn-status"]?.({
+        payload: { status: "interrupted", detail: "", sessionId: "s1" },
+      });
+      handlers["bot-msg-upserted"]?.({
+        payload: { sessionId: "s1", ...finalRow },
+      });
+      settleChat?.({
+        text: finalRow.content,
+        taskRefs: [],
+      });
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("正在思考")).not.toBeInTheDocument(),
+    );
+    const rail = within(
+      screen.getByRole("complementary", { name: "会话列表" }),
+    );
+    await user.click(rail.getByText("另一个"));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "另一个",
+      ),
+    );
+    await user.click(rail.getByText("默认会话"));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "默认会话",
+      ),
+    );
+    const list = screen.getByTestId("chat-scroll");
+    await waitFor(() =>
+      expect(list.textContent).toContain("已经说了一半"),
+    );
+    expect(screen.queryByText("正在思考")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("停止当前回复")).toBeNull();
   });
 
   it("后端主动起的一轮（子任务收尾汇报）：无预置气泡时增量照样开出活体气泡", async () => {

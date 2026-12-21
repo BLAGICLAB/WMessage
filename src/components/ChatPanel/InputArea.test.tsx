@@ -1,7 +1,7 @@
 // 输入卡底栏的渲染契约：思考模式选项文案、发送/停止键在卡内、
 // 放不下时逐级图标化（推理强度 → 授权 → 模型，单行不换行、无 ⋯ 菜单）。
 
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InputArea } from "./InputArea";
 
@@ -257,5 +257,90 @@ describe("InputArea 底栏逐级图标化", () => {
     fireCardWidth(300);
     expect(screen.queryByTitle(/执行过程详细度/)).toBeNull();
     expect(screen.queryByTitle("更多输入选项")).toBeNull();
+  });
+});
+
+describe("InputArea 授权模式与模型下拉文案", () => {
+  it("授权模式下拉由严到宽，两档都带完整语义", () => {
+    renderInput({
+      perm: {
+        mode: "ask",
+        menuOpen: true,
+        setMenuOpen: vi.fn(),
+        onSelect: vi.fn(),
+      },
+    });
+    const options = screen.getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "弹授权白名单内静默放行，白名单外弹授权窗",
+      "全放行全部放行（覆盖已存在文件仍确认，仍记审计）",
+    ]);
+  });
+
+  it("模型下拉按协议分组并标注组头与条目悬停说明", () => {
+    renderInput({
+      model: {
+        models: [
+          { id: "o1", label: "GPT-4o", model: "gpt-4o", provider: "openai" },
+          {
+            id: "a1",
+            label: "Claude 4",
+            model: "claude-4",
+            provider: "anthropic",
+          },
+        ],
+        provider: "openai",
+        activeId: "o1",
+        label: "GPT-4o",
+        menuOpen: true,
+        setMenuOpen: vi.fn(),
+        onSwitch: vi.fn(),
+      },
+    });
+    const openaiHead = screen.getByText("OpenAI 兼容");
+    const anthropicHead = screen.getByText("Anthropic 兼容");
+    expect(openaiHead).toBeInTheDocument();
+    expect(anthropicHead).toBeInTheDocument();
+    expect(screen.getByTitle("OpenAI 兼容 · GPT-4o")).toBeInTheDocument();
+    expect(screen.getByTitle("Anthropic 兼容 · Claude 4")).toBeInTheDocument();
+    const openaiGroup = openaiHead.parentElement as HTMLElement;
+    expect(within(openaiGroup).getByText("GPT-4o")).toBeInTheDocument();
+    expect(within(openaiGroup).queryByText("Claude 4")).toBeNull();
+    const anthropicGroup = anthropicHead.parentElement as HTMLElement;
+    expect(within(anthropicGroup).getByText("Claude 4")).toBeInTheDocument();
+    expect(within(anthropicGroup).queryByText("GPT-4o")).toBeNull();
+  });
+
+  it("图标态悬停：模型显示当前全名，授权显示档位全称与完整说明", () => {
+    const longName = "一个非常非常长的模型全名-M3.1-Flash-Preview";
+    cardResizeCallbacks = [];
+    (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver =
+      FakeCardResizeObserver;
+    installFakeCanvas();
+    try {
+      renderInput({
+        model: {
+          models: [],
+          provider: "openai",
+          activeId: null,
+          label: longName,
+          menuOpen: false,
+          setMenuOpen: vi.fn(),
+          onSwitch: vi.fn(),
+        },
+      });
+      fireCardWidth(300);
+      expect(screen.getByTitle(`切换模型（当前：${longName}）`)).toBeInTheDocument();
+      expect(
+        screen.getByTitle(
+          "授权模式 弹授权：白名单内静默放行，白名单外弹授权窗（点击切换）",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByTitle(EFFORT_TITLE)).toBeInTheDocument();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = realGetContext;
+      delete (globalThis as unknown as { ResizeObserver?: unknown })
+        .ResizeObserver;
+    }
   });
 });

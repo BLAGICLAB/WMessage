@@ -329,6 +329,53 @@ describe("TaskTimelinePage", () => {
     expect(onOpenTask).toHaveBeenCalledWith("t6");
   });
 
+  it("塌缩簇：三块重叠整簇塌缩，双击各自块仍回传自己的任务 id", () => {
+    const onOpenTask = vi.fn();
+    const { container } = render(
+      <TaskTimelinePage
+        tasks={[
+          mk({
+            id: "c1",
+            title: "塌缩任务一",
+            planStart: dt(day(4), "09:00"),
+            planEnd: dt(day(4), "10:30"),
+          }),
+          mk({
+            id: "c2",
+            title: "塌缩任务二",
+            planStart: dt(day(4), "09:10"),
+            planEnd: dt(day(4), "10:40"),
+          }),
+          mk({
+            id: "c3",
+            title: "塌缩任务三",
+            planStart: dt(day(4), "09:20"),
+            planEnd: dt(day(4), "10:50"),
+          }),
+        ]}
+        onUpdate={vi.fn()}
+        onSetColumn={vi.fn()}
+        onOpenTask={onOpenTask}
+      />,
+    );
+    const blocks = Array.from(
+      container.querySelectorAll<HTMLElement>(".plan-blk.plan-stack"),
+    );
+    expect(blocks).toHaveLength(3);
+    for (const blk of blocks) {
+      expect(blk.querySelector(".plan-blk-title")).toBeNull();
+      expect(blk.querySelector(".plan-blk-time")).toBeNull();
+      expect(blk.querySelector(".plan-stack-bar")).not.toBeNull();
+      expect(blk).toHaveClass("s-lg");
+    }
+    const ids = ["c1", "c2", "c3"];
+    blocks.forEach((blk, i) => {
+      onOpenTask.mockClear();
+      fireEvent.doubleClick(blk);
+      expect(onOpenTask).toHaveBeenCalledWith(ids[i]);
+    });
+  });
+
   it("已归档排期卡原位保留在网格：封存态（印章、无对勾、无拖拽把手），不进池", () => {
     render(<TaskTimelinePage tasks={TASKS} />);
     const blk = screen

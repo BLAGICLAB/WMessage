@@ -250,6 +250,43 @@ pub(super) fn render_read_slice(
     (out, byte_capped)
 }
 
+/// 解析 read_text_file 的页行数上限：缺省与超限都按 READ_MAX_LINES 硬顶，
+/// limit=0 显式拒绝（不能静默读 0 行）。
+pub(super) fn read_page_limit(requested: Option<u64>) -> Result<usize, &'static str> {
+    let limit = requested
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+        .unwrap_or(READ_MAX_LINES)
+        .min(READ_MAX_LINES);
+    if limit == 0 {
+        return Err("limit 最小 1（0 行读不到任何内容）；省略 limit 则按字节预算自动分页");
+    }
+    Ok(limit)
+}
+
+/// 页尾截断提示：还有后文或磁盘侧截断时给出下一段 offset 与原因。
+pub(super) fn read_page_notice(
+    end: usize,
+    total: usize,
+    byte_truncated: bool,
+    byte_capped: bool,
+) -> Option<String> {
+    if end >= total && !byte_truncated {
+        return None;
+    }
+    let mut notice = format!("\n…（截断，继续读请用 offset={}", end + 1);
+    if byte_truncated {
+        notice.push_str(&format!("；文件超 {}KB 只读了前部", READ_MAX_BYTES / 1024));
+    }
+    if byte_capped {
+        notice.push_str(&format!(
+            "；本页达 {}KB 字节预算",
+            READ_PAGE_TARGET_BYTES / 1024
+        ));
+    }
+    notice.push(')');
+    Some(notice)
+}
+
 /// read_text_file：读白名单内 UTF-8 文本，offset/limit 行切片（1 起）；单行超
 /// 2000 字符截断标注；默认页按字节预算（56KB）收页、行数硬顶 2000；磁盘侧超
 /// 100KB 截断。
@@ -327,12 +364,10 @@ pub async fn tool_read_text_file(
         ));
     }
     let offset = v["offset"].as_u64().unwrap_or(1).max(1) as usize;
-    let limit = (v["limit"].as_u64().unwrap_or(READ_MAX_LINES as u64) as usize).min(READ_MAX_LINES);
-    if limit == 0 {
-        return ToolResult::denied(
-            "limit 最小 1（0 行读不到任何内容）；省略 limit 则按字节预算自动分页",
-        );
-    }
+    let limit = match read_page_limit(v["limit"].as_u64()) {
+        Ok(limit) => limit,
+        Err(msg) => return ToolResult::denied(msg),
+    };
     // 内容已在 read_with_ino_check 里从**核对过的那同一个 fd** 读出（不再按
     // 路径二次 open——二次 open 就是 TOCTOU 窗口）。
     let text = String::from_utf8_lossy(&raw).to_string();
@@ -348,18 +383,8 @@ pub async fn tool_read_text_file(
         path.trim(),
         slice.join("\n")
     );
-    if end < total || byte_truncated {
-        out.push_str(&format!("\n…（截断，继续读请用 offset={}", end + 1));
-        if byte_truncated {
-            out.push_str(&format!("；文件超 {}KB 只读了前部", READ_MAX_BYTES / 1024));
-        }
-        if byte_capped {
-            out.push_str(&format!(
-                "；本页达 {}KB 字节预算",
-                READ_PAGE_TARGET_BYTES / 1024
-            ));
-        }
-        out.push(')');
+    if let Some(notice) = read_page_notice(end, total, byte_truncated, byte_capped) {
+        out.push_str(&notice);
     }
     crate::audit_event!(
         app,

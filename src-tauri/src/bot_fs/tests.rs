@@ -843,3 +843,39 @@ fn read_slice_cjk_page_narrows_instead_of_hitting_funnel() {
     assert!(capped, "500 行中文必超 56KB 预算，应收窄");
     assert!(out.len() < 500);
 }
+
+#[test]
+fn read_page_limit_defaults_to_hard_cap_and_rejects_zero() {
+    assert_eq!(read_page_limit(None).unwrap(), READ_MAX_LINES);
+    assert_eq!(
+        read_page_limit(Some(READ_MAX_LINES as u64 + 1)).unwrap(),
+        READ_MAX_LINES,
+        "显式 limit 不得越过 2000 行硬顶"
+    );
+    assert_eq!(read_page_limit(Some(10)).unwrap(), 10);
+    let err = read_page_limit(Some(0)).unwrap_err();
+    assert!(err.contains("limit 最小 1"), "{err}");
+}
+
+#[test]
+fn read_slice_all_empty_lines_stops_at_2000_line_cap() {
+    let lines: Vec<&str> = std::iter::repeat_n("", 3000).collect();
+    let limit = read_page_limit(None).unwrap();
+    let (out, capped) = render_read_slice(&lines, 1, limit);
+    assert_eq!(out.len(), READ_MAX_LINES, "全空行文件页只到 2000 行硬顶");
+    assert_eq!(out.last().map(String::as_str), Some("2000: "));
+    assert!(!capped, "全空行不触发字节预算");
+    let notice = read_page_notice(READ_MAX_LINES, lines.len(), false, capped).unwrap();
+    assert_eq!(notice, "\n…（截断，继续读请用 offset=2001)");
+}
+
+#[test]
+fn read_page_notice_carries_offset_and_byte_budget_reason() {
+    let notice = read_page_notice(120, 500, false, true).unwrap();
+    assert!(notice.contains("继续读请用 offset=121"), "{notice}");
+    assert!(notice.contains("；本页达 56KB 字节预算"), "{notice}");
+    assert!(notice.ends_with(')'), "{notice}");
+    assert_eq!(read_page_notice(500, 500, false, false), None);
+    let truncated = read_page_notice(100, 100, true, false).unwrap();
+    assert!(truncated.contains("文件超 100KB 只读了前部"), "{truncated}");
+}

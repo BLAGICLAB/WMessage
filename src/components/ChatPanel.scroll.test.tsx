@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { chatDefaultInvoke } from "../test/chatTestMocks";
-import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { ChatPanel } from "./ChatPanel";
 import * as streamState from "./ChatPanel/streamState";
@@ -274,6 +274,56 @@ describe("聊天窗滚动（流式期）", () => {
       delete (globalThis as unknown as { ResizeObserver?: unknown })
         .ResizeObserver;
     }
+  });
+
+  it("切换到另一个会话后视口立即复位到底部", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [
+            { id: "s1", title: "默认会话" },
+            { id: "s2", title: "另一个会话" },
+          ];
+        if (cmd === "bot_history_load") return [];
+        if (cmd === "bot_history_load_page") {
+          if (args?.sessionId === "s2")
+            return {
+              rows: [
+                {
+                  msgId: "a2",
+                  role: "assistant",
+                  content: "另一个会话的消息",
+                },
+              ],
+              hasMore: false,
+              oldestOrd: 1,
+            };
+          return { rows: [], hasMore: false, oldestOrd: null };
+        }
+        return null;
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findAllByText("默认会话")).not.toHaveLength(0);
+    const list = screen.getByTestId("chat-scroll");
+    stubGeometry(list);
+    // 先在上一个会话里往上翻：贴底意图已关掉
+    list.scrollTop = 100;
+    fireEvent.scroll(list);
+    const scrollTo = vi.spyOn(Element.prototype, "scrollTo");
+    scrollTo.mockClear();
+    const rail = within(
+      screen.getByRole("complementary", { name: "会话列表" }),
+    );
+    await user.click(rail.getByText("另一个会话"));
+    await waitFor(() =>
+      expect(scrollTo).toHaveBeenCalledWith({ top: 1000 }),
+    );
+    expect(
+      await screen.findByText("另一个会话的消息"),
+    ).toBeInTheDocument();
+    scrollTo.mockRestore();
   });
 
   it("机器人报错：已流出的正文不被吞掉（错误接在正文后面）", async () => {
