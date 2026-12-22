@@ -1004,3 +1004,97 @@ describe("终稿等待超时：回放气泡不被只有用户行的历史冲掉"
     expect(screen.getByText("回放中的半截正文")).toBeInTheDocument();
   });
 });
+
+/* 在途回复中再发一条 → 本地提示不能把流式占位气泡从尾行顶掉：
+ * 增量/工具/终态/终稿 upsert 全按尾行定位，提示若追加在气泡后面，
+ * 后续增量会另起一只新气泡，旧气泡永远停在「正在思考」并留下残影。 */
+describe("在途提示与流式气泡共存", () => {
+  afterEach(() => {
+    mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    mocks.listenMock.mockImplementation(async () => () => {});
+  });
+
+  it("回复中再发一条得本地提示 → 流式气泡继续收增量、终稿只留一条且无残影", async () => {
+    const user = userEvent.setup();
+    const fire: Record<
+      string,
+      (e: { payload: Record<string, unknown> }) => void
+    > = {};
+    mocks.listenMock.mockImplementation(async (event: string, cb: unknown) => {
+      fire[event] = cb as (e: { payload: Record<string, unknown> }) => void;
+      return () => {};
+    });
+    let release: ((v: { text: string; taskRefs?: unknown[] }) => void) | null =
+      null;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load") return [{ id: "s1", title: "会话一" }];
+      if (cmd === "bot_history_load") return [];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
+      if (cmd === "bot_chat")
+        return new Promise<{ text: string; taskRefs?: unknown[] }>((res) => {
+          release = res;
+        });
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("会话一");
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "慢流提问");
+    await user.keyboard("{Enter}");
+    await screen.findByText("慢流提问");
+
+    await act(async () => {
+      fire["bot-chat-delta"]?.({
+        payload: { text: "第一段", sessionId: "s1", seq: 1 },
+      });
+    });
+    expect(await screen.findByText("第一段")).toBeInTheDocument();
+
+    // 回复中再发一条 → 本地提示；流式气泡必须仍是尾行
+    await user.type(input, "在途再发");
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByText(
+        "⏳ 本对话正在回复中：可切换到其他对话发送，或输入 /stop 停止本条",
+      ),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fire["bot-chat-delta"]?.({
+        payload: { text: "第二段", sessionId: "s1", seq: 2 },
+      });
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(screen.getByText("第一段第二段")).toBeInTheDocument();
+    expect(screen.queryByText("第一段")).not.toBeInTheDocument();
+
+    await act(async () => {
+      fire["bot-turn-status"]?.({
+        payload: { status: "completed", sessionId: "s1", seq: 3 },
+      });
+      fire["bot-msg-upserted"]?.({
+        payload: {
+          sessionId: "s1",
+          msgId: "m-final",
+          role: "assistant",
+          content: "第一段第二段",
+          turnStatus: "completed",
+        },
+      });
+    });
+    await act(async () => {
+      release?.({ text: "第一段第二段", taskRefs: [] });
+    });
+    await waitFor(() => expect(streamState.isInflight("s1")).toBe(false));
+    expect(screen.getAllByText("第一段第二段")).toHaveLength(1);
+    expect(screen.queryByText(/正在思考/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "⏳ 本对话正在回复中：可切换到其他对话发送，或输入 /stop 停止本条",
+      ),
+    ).toBeInTheDocument();
+  });
+});

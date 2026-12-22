@@ -242,10 +242,14 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   const execSessionByTaskRef = useRef<Map<string, string>>(new Map());
   const addHint = useCallback(
     (content: string, actionSessionId?: string) => {
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content, actionSessionId, hint: true },
-      ]);
+      setMessages((prev) => {
+        const hint: Msg = { role: "assistant", content, actionSessionId, hint: true };
+        const last = prev[prev.length - 1];
+        // 流式占位气泡必须留在尾行：增量、工具行、终态与终稿 upsert 都按尾行定位。
+        // 在途插提示时压到它前面，避免后续增量另起气泡、旧气泡停在「正在思考」。
+        if (last?.streaming) return [...prev.slice(0, -1), hint, last];
+        return [...prev, hint];
+      });
     },
     [setMessages],
   );
