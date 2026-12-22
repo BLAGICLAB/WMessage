@@ -9,6 +9,7 @@ import {
   cleanup,
   fireEvent,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -494,5 +495,118 @@ describe("MemoryPanel", () => {
       (c) => c[0] === "memory_tuning_set",
     );
     expect(calls).toHaveLength(1);
+  });
+
+  it("检索参数卡：8 个输入框齐全，占位符为各自默认值", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mem_list") return [];
+      if (cmd === "mem_stats")
+        return { total: 0, capacity: 500, withEmbedding: 0 };
+      if (cmd === "memory_tuning_get") return {};
+      return null;
+    });
+    render(<MemoryPanel />);
+    const card = await screen.findByTestId("memory-tuning-card");
+    expect(card.querySelectorAll("input")).toHaveLength(8);
+    const fields: Array<[string, string, string]> = [
+      ["injectionBudgetChars", "注入字符预算", "默认 4000"],
+      ["topN", "相关记忆条数", "默认 5"],
+      ["recentN", "近期摘要条数", "默认 3"],
+      ["lessonN", "经验教训条数", "默认 3"],
+      ["capacity", "库容量上限", "默认 500"],
+      ["decayDays", "新近衰减天数", "默认 30"],
+      ["dedupMergeCosine", "去重合并阈值", "默认 0.92"],
+      ["dedupHintCosine", "冲突提示阈值", "默认 0.75"],
+    ];
+    for (const [key, label, placeholder] of fields) {
+      expect(screen.getByTestId(`tuning-${key}`)).toHaveAttribute(
+        "placeholder",
+        placeholder,
+      );
+      expect(within(card).getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it("检索参数卡：改值保存后重挂载回填新值，清空保存后回落默认", async () => {
+    const user = userEvent.setup();
+    const defaults = {
+      injectionBudgetChars: 4000,
+      topN: 5,
+      recentN: 3,
+      lessonN: 3,
+      capacity: 500,
+      decayDays: 30,
+      dedupMergeCosine: 0.92,
+      dedupHintCosine: 0.75,
+    };
+    // 有状态 mock 模拟后端 memory_tuning_set/get：null 存的是「无配置块」，
+    // get 回落默认（与 read_memory_tuning 同口径）
+    let stored: Record<string, number> | null = null;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "mem_list") return [];
+        if (cmd === "mem_stats")
+          return { total: 0, capacity: 500, withEmbedding: 0 };
+        if (cmd === "memory_tuning_get") return stored ?? defaults;
+        if (cmd === "memory_tuning_set") {
+          const t = (args?.tuning as Record<string, number> | null) ?? null;
+          stored = t;
+          return null;
+        }
+        return null;
+      },
+    );
+    const first = render(<MemoryPanel />);
+    const topN = await screen.findByTestId("tuning-topN");
+    await waitFor(() =>
+      expect(screen.getByTestId("btn-tuning-save")).toBeEnabled(),
+    );
+    expect(topN).toHaveValue("5");
+    expect(screen.getByTestId("tuning-injectionBudgetChars")).toHaveValue(
+      "4000",
+    );
+    await user.clear(topN);
+    await user.type(topN, "2");
+    await user.click(screen.getByTestId("btn-tuning-save"));
+    await waitFor(() =>
+      expect(
+        mocks.invokeMock.mock.calls.some(
+          (c) =>
+            c[0] === "memory_tuning_set" &&
+            (c[1]?.tuning as Record<string, number> | null)?.topN === 2,
+        ),
+      ).toBe(true),
+    );
+    // 重新打开面板：回填改动后的值
+    first.unmount();
+    const second = render(<MemoryPanel />);
+    const topN2 = await screen.findByTestId("tuning-topN");
+    await waitFor(() =>
+      expect(screen.getByTestId("btn-tuning-save")).toBeEnabled(),
+    );
+    expect(topN2).toHaveValue("2");
+
+    // 全部清空 → 保存发 null → 重挂载回落默认值
+    for (const key of Object.keys(defaults)) {
+      await user.clear(screen.getByTestId(`tuning-${key}`));
+    }
+    await user.click(screen.getByTestId("btn-tuning-save"));
+    await waitFor(() =>
+      expect(
+        mocks.invokeMock.mock.calls.some(
+          (c) => c[0] === "memory_tuning_set" && c[1]?.tuning === null,
+        ),
+      ).toBe(true),
+    );
+    second.unmount();
+    render(<MemoryPanel />);
+    const topN3 = await screen.findByTestId("tuning-topN");
+    await waitFor(() =>
+      expect(screen.getByTestId("btn-tuning-save")).toBeEnabled(),
+    );
+    expect(topN3).toHaveValue("5");
+    expect(screen.getByTestId("tuning-capacity")).toHaveValue("500");
+    expect(screen.getByTestId("tuning-dedupMergeCosine")).toHaveValue("0.92");
+    expect(screen.getByTestId("tuning-dedupHintCosine")).toHaveValue("0.75");
   });
 });

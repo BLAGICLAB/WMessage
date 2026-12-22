@@ -337,12 +337,17 @@ fn llm_advertisable(s: &SkillInfo) -> bool {
     s.enabled && !s.session_scoped
 }
 
+/// 系统提示技能清单的过滤口径（同步/语义化两条入口共用）：
+/// 禁用与会话档技能不进广告面。
+fn advertisable_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
+    skills.into_iter().filter(llm_advertisable).collect()
+}
+
 /// 技能清单块：注入系统提示词尾部（progressive disclosure 第一层）。
 /// 过滤 enabled=false——禁用技能不再被广告给 LLM
 /// （否则模型调 use_skill 才被 preflight 拒绝，与路由表口径不一致）。
 pub fn build_skill_block<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
-    let all = scan_skills(app);
-    let skills: Vec<SkillInfo> = all.into_iter().filter(llm_advertisable).collect();
+    let skills = advertisable_skills(scan_skills(app));
     render_skill_block(skills, false)
 }
 
@@ -354,8 +359,7 @@ pub async fn build_skill_block_for<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     query: Option<&str>,
 ) -> String {
-    let all = scan_skills(app);
-    let enabled: Vec<SkillInfo> = all.into_iter().filter(llm_advertisable).collect();
+    let enabled = advertisable_skills(scan_skills(app));
     if enabled.is_empty() {
         return "已安装技能：无".into();
     }
@@ -460,20 +464,7 @@ pub fn skills_open_dir(app: AppHandle) -> CommandResult<()> {
 /// （技能文件被截断 = 整个技能失效）。
 #[tauri::command]
 pub fn skills_set_enabled(app: AppHandle, name: String, enabled: bool) -> CommandResult<()> {
-    if let Err(reason) = validate_skill_name(&name) {
-        return Err(CommandError::InvalidArgument {
-            field: "name".into(),
-            value: name,
-            reason,
-        });
-    }
-    let Some(md) = effective_skill_md(&skill_search_paths(&app), &name) else {
-        return Err(CommandError::DomainRule {
-            domain: "skill".to_string(),
-            reason: format!("技能「{name}」不存在（检查设置页技能列表）"),
-        });
-    };
-    write_enabled_to(&md, &name, enabled)?;
+    apply_skill_enabled_in(&skill_search_paths(&app), &name, enabled)?;
     // 意图路由是进程级缓存：关掉的技能必须立刻从路由表里消失，
     // 否则用户消息仍会被路由进一个已被禁用的技能。
     rebuild_intent_routes(&app);
@@ -485,6 +476,29 @@ pub fn skills_set_enabled(app: AppHandle, name: String, enabled: bool) -> Comman
         "enabled" => enabled
     );
     Ok(())
+}
+
+/// 开关落盘内核（不碰 AppHandle，单测直打）：校验名 → 定位生效副本 →
+/// 原子写 frontmatter。路由重建与审计留在命令层。
+fn apply_skill_enabled_in(
+    dirs: &[std::path::PathBuf],
+    name: &str,
+    enabled: bool,
+) -> CommandResult<()> {
+    if let Err(reason) = validate_skill_name(name) {
+        return Err(CommandError::InvalidArgument {
+            field: "name".into(),
+            value: name.to_string(),
+            reason,
+        });
+    }
+    let Some(md) = effective_skill_md(dirs, name) else {
+        return Err(CommandError::DomainRule {
+            domain: "skill".to_string(),
+            reason: format!("技能「{name}」不存在（检查设置页技能列表）"),
+        });
+    };
+    write_enabled_to(&md, name, enabled)
 }
 
 /// 把 `enabled` 写进指定 SKILL.md（原子写）。抽成独立函数是为了脱离 AppHandle 单测。

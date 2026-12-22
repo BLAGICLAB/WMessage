@@ -198,29 +198,23 @@ pub async fn doc_make_word(
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().to_string());
     let (tpl_params, params_note) = match template.as_deref().filter(|t| !t.is_empty()) {
-        Some(tp) => {
-            let sidecar = Path::new(tp).with_extension("json");
-            match std::fs::read_to_string(&sidecar)
-                .ok()
-                .and_then(|s| serde_json::from_str::<WordTemplateParams>(&s).ok())
-            {
-                Some(v) => (Some(v), "params: saved"),
-                None => {
-                    let v = harvest_template_params(&app, Path::new(tp)).await?;
-                    if let Err(e) = word_template_params_write(&sidecar, &v) {
-                        // 落盘失败不阻断生成（参数已到手），下次生成重提
-                        py_audit(
-                            &app,
-                            &format!(
-                                "doc_make_word 旁车参数落盘失败 | {}",
-                                crate::audit::escape_for_log(&e, 120)
-                            ),
-                        );
-                    }
-                    (Some(v), "params: harvested")
+        Some(tp) => match read_template_sidecar(tp) {
+            Some(v) => (Some(v), "params: saved"),
+            None => {
+                let v = harvest_template_params(&app, Path::new(tp)).await?;
+                if let Some(e) = write_template_sidecar(tp, &v) {
+                    // 落盘失败不阻断生成（参数已到手），下次生成重提
+                    py_audit(
+                        &app,
+                        &format!(
+                            "doc_make_word 旁车参数落盘失败 | {}",
+                            crate::audit::escape_for_log(&e, 120)
+                        ),
+                    );
                 }
+                (Some(v), "params: harvested")
             }
-        }
+        },
         None => (None, ""),
     };
     // 审计带模板名与参数来源：锚定是否生效在产物里肉眼难辨，排障先要知道
@@ -725,6 +719,23 @@ pub struct WordTemplateParams {
 
 fn template_params_path_in(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     dir.join(format!("{name}.json"))
+}
+
+/// 模板旁车路径：与 `<name>.docx` 同名同目录的 `<name>.json`（成对落盘）
+fn template_sidecar_path(template: &str) -> std::path::PathBuf {
+    Path::new(template).with_extension("json")
+}
+
+/// 读存量旁车参数（缺失或损坏 → None，由调用方现场重提取并写回）
+fn read_template_sidecar(template: &str) -> Option<WordTemplateParams> {
+    let s = std::fs::read_to_string(template_sidecar_path(template)).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+/// 旁车缺失自愈：把现场提取的参数写回旁车。失败只返回原因供调用方记审计，
+/// 由调用方决定不阻断生成（参数已到手，下次生成会重提）
+fn write_template_sidecar(template: &str, params: &WordTemplateParams) -> Option<String> {
+    word_template_params_write(&template_sidecar_path(template), params).err()
 }
 
 fn word_template_params_write(

@@ -185,7 +185,12 @@ export function SkillsPanel() {
           {skills.map((s) => {
             const isEnabled = s.enabled !== false;
             return (
-              <div key={s.name} className="flex items-center gap-2">
+              <div
+                key={s.name}
+                className={`flex items-center gap-2 ${
+                  isEnabled ? "" : "opacity-60"
+                }`}
+              >
                 <span
                   className={`min-w-0 flex-1 truncate text-xs ${
                     isEnabled ? "text-[var(--t3)]" : "text-[var(--t5)]"

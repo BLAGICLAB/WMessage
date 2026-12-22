@@ -262,7 +262,47 @@ fn preflight_rejects_disabled() {
         enabled: false,
         ..Default::default()
     };
-    assert!(preflight(&m).is_err());
+    assert_eq!(preflight(&m).unwrap_err(), "技能「x」已被禁用");
+}
+
+/// use_skill 启动链路的接线顺序：先加载元数据 → 过 preflight（禁用即拒）
+/// → 才登记运行实例；工具口把拒绝原因原样交回 denied。
+#[test]
+fn start_skill_gates_before_run_and_use_skill_returns_denied() {
+    let src = include_str!("../runtime.rs");
+    let start = src
+        .split_once("pub fn start_skill(")
+        .expect("start_skill 应存在")
+        .1
+        .split("\n}\n")
+        .next()
+        .expect("start_skill 应以顶格 } 收尾");
+    let load = start
+        .find("load_skill_meta(app, name)?")
+        .expect("先载入技能元数据");
+    let gate = start
+        .find("preflight(&meta)?")
+        .expect("启动前必须过 preflight 预审");
+    let register = start.find("skill_runs(app)").expect("预审后才登记运行实例");
+    assert!(
+        load < gate && gate < register,
+        "顺序必须是 载入 → 预审 → 登记：load={load} gate={gate} register={register}"
+    );
+    let use_skill = src
+        .split_once("pub fn tool_use_skill(")
+        .expect("tool_use_skill 应存在")
+        .1
+        .split("\nfn ")
+        .next()
+        .expect("函数体应有边界");
+    assert!(
+        use_skill.contains("start_skill(app, &name, params, session_id)"),
+        "工具口必须经 start_skill 启动"
+    );
+    assert!(
+        use_skill.contains("Err(e) => ToolResult::denied(e)"),
+        "预审拒绝必须回 denied 并带原因"
+    );
 }
 
 #[test]

@@ -137,7 +137,7 @@ describe("SkillsPanel 启用开关", () => {
     expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("关闭态：技能名置灰（视觉上与启用态可区分）", async () => {
+  it("关闭态：整行置灰（技能名/描述/版本同灰，整行降透明度）", async () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) =>
       cmd === "skills_list" ? SAMPLE_SKILLS : null,
     );
@@ -147,5 +147,15 @@ describe("SkillsPanel 启用开关", () => {
     const off = screen.getByText("off-skill");
     expect(on.className).toContain("text-[var(--t2)]");
     expect(off.className).toContain("text-[var(--t5)]");
+    // 整行（含描述/版本/操作钮）统一降透明度，不只名字变色
+    const onRow = screen.getByRole("switch", {
+      name: "启用技能 sample-skill",
+    }).parentElement;
+    const offRow = screen.getByRole("switch", {
+      name: "启用技能 off-skill",
+    }).parentElement;
+    expect(onRow?.className).not.toContain("opacity-60");
+    expect(offRow?.className).toContain("opacity-60");
+    expect(offRow?.textContent).toContain("已关掉的技能");
   });
 });

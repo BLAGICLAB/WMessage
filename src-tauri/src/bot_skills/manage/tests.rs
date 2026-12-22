@@ -822,3 +822,109 @@ fn disabled_skill_produces_no_intent_rules() {
         "关闭后清单须标为 disabled"
     );
 }
+
+// ── 启用开关的接线层：生效副本 / 路由 / 系统提示清单 ──
+
+/// 关掉后三道闸同时生效，且只改生效副本（用户目录压过内置副本）；
+/// 重新打开后路由与清单都恢复。
+#[test]
+fn skills_set_enabled_in_flips_effective_copy_and_wires_gates() {
+    let tmp = make_tempdir("skill-toggle-gates");
+    let user = tmp.0.join("user-skills");
+    let builtin = tmp.0.join("builtin-skills");
+    for dir in [&user, &builtin] {
+        std::fs::create_dir_all(dir.join("ppt-helper")).unwrap();
+        std::fs::write(
+            dir.join("ppt-helper").join("SKILL.md"),
+            "---\nname: ppt-helper\ndescription: 做幻灯片\nintents:\n  - 做幻灯片\n---\nbody\n",
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(user.join("off-skill")).unwrap();
+    std::fs::write(
+        user.join("off-skill").join("SKILL.md"),
+        "---\nname: off-skill\ndescription: 本来就没开\nenabled: false\n---\nbody\n",
+    )
+    .unwrap();
+    let dirs = vec![user.clone(), builtin.clone()];
+
+    // 初始：启用者进清单与路由，本来停用的不进
+    let block_before = render_skill_block(advertisable_skills(scan_skill_dirs(&dirs)), false);
+    assert!(block_before.contains("ppt-helper"), "{block_before}");
+    assert!(!block_before.contains("off-skill"), "{block_before}");
+    assert_eq!(
+        crate::intent_router::route_with_rules("帮我做幻灯片", &intent_rules_from_dirs(&dirs)),
+        crate::intent_router::RouteAction::Skill("ppt-helper".to_string())
+    );
+
+    // 关掉：只改用户生效副本，内置副本原样
+    apply_skill_enabled_in(&dirs, "ppt-helper", false).unwrap();
+    let effective_md = std::fs::read_to_string(user.join("ppt-helper/SKILL.md")).unwrap();
+    assert!(!parse_meta(&effective_md, "ppt-helper").enabled);
+    assert!(effective_md.contains("intents:"), "其余 frontmatter 保持");
+    let builtin_md = std::fs::read_to_string(builtin.join("ppt-helper/SKILL.md")).unwrap();
+    assert!(
+        parse_meta(&builtin_md, "ppt-helper").enabled,
+        "内置副本不得被误改"
+    );
+
+    // 意图路由不产出该技能 → 用户消息不被劫持
+    let rules = intent_rules_from_dirs(&dirs);
+    assert!(
+        rules.iter().all(|r| r.skill_name != "ppt-helper"),
+        "禁用技能不得产路由条目"
+    );
+    assert_eq!(
+        crate::intent_router::route_with_rules("帮我做幻灯片", &rules),
+        crate::intent_router::RouteAction::PassThrough
+    );
+    // 系统提示技能清单过滤掉
+    let block_off = render_skill_block(advertisable_skills(scan_skill_dirs(&dirs)), false);
+    assert!(
+        !block_off.contains("ppt-helper"),
+        "禁用技能不进系统提示清单：{block_off}"
+    );
+
+    // 重新打开：文件、路由与清单一起恢复
+    apply_skill_enabled_in(&dirs, "ppt-helper", true).unwrap();
+    let effective_md = std::fs::read_to_string(user.join("ppt-helper/SKILL.md")).unwrap();
+    assert!(parse_meta(&effective_md, "ppt-helper").enabled);
+    let rules = intent_rules_from_dirs(&dirs);
+    assert_eq!(
+        crate::intent_router::route_with_rules("帮我做幻灯片", &rules),
+        crate::intent_router::RouteAction::Skill("ppt-helper".to_string())
+    );
+    let block_on = render_skill_block(advertisable_skills(scan_skill_dirs(&dirs)), false);
+    assert!(block_on.contains("ppt-helper"), "{block_on}");
+
+    // 非法名 / 不存在的技能
+    let err = apply_skill_enabled_in(&dirs, "bad/name", false).unwrap_err();
+    assert!(matches!(err, CommandError::InvalidArgument { .. }), "{err}");
+    let err = apply_skill_enabled_in(&dirs, "ghost", false).unwrap_err();
+    assert!(matches!(err, CommandError::DomainRule { .. }), "{err}");
+    assert!(err.to_string().contains("不存在"), "{err}");
+}
+
+/// 命令层顺序：先落盘（生效副本），再重建进程级路由表，最后审计。
+#[test]
+fn skills_set_enabled_command_rebuilds_routes_after_write() {
+    let body = manage_src();
+    let body = body
+        .split_once("pub fn skills_set_enabled(")
+        .expect("找不到 skills_set_enabled")
+        .1
+        .split("\n}\n")
+        .next()
+        .expect("skills_set_enabled 应以顶格 } 收尾");
+    let write = body
+        .find("apply_skill_enabled_in(")
+        .expect("命令必须走落盘内核");
+    let rebuild = body
+        .find("rebuild_intent_routes(&app)")
+        .expect("改开关后必须立刻重建路由表");
+    let audit = body
+        .find("skill.enabled_changed")
+        .expect("改开关必须留审计");
+    assert!(write < rebuild, "先落盘再重建路由：{body}");
+    assert!(rebuild < audit, "路由重建在审计之前：{body}");
+}

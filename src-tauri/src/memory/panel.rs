@@ -1206,4 +1206,81 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn import_exported_file_semantically_dedups_against_existing_rows() {
+        // 导出端：两条带向量的记忆；导出 JSON 必须带向量（跨机导入不丢语义检索）
+        let src = mem_db();
+        insert(
+            &src,
+            &new_item("fact", "已有条目", "user_stated"),
+            Some(&onehot(0)),
+            1_100,
+        );
+        insert(
+            &src,
+            &new_item("lesson", "新增条目", "user_stated"),
+            Some(&onehot(1)),
+            1_200,
+        );
+        let file = export_core(&store::load_all(&src).unwrap(), 2_000);
+        let json = serde_json::to_string_pretty(&file).unwrap();
+        assert!(json.contains("\"embedding\""), "导出 JSON 含语义向量");
+
+        // 目标库已有其中一条；首次导入：语义相同的合并，新的只增一行
+        let dest = mem_db();
+        insert(
+            &dest,
+            &new_item("fact", "已有条目", "user_stated"),
+            Some(&onehot(0)),
+            1_000,
+        );
+        let r1 = import_core(
+            &dest,
+            &json,
+            &|_| None,
+            3_000,
+            &store::StoreParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r1,
+            MemImportReport {
+                inserted: 1,
+                merged: 1,
+                skipped: 0,
+            }
+        );
+        assert_eq!(
+            store::load_all(&dest).unwrap().len(),
+            2,
+            "语义重复的合并不新增行、新条目只增一行"
+        );
+
+        // 再导同一份：全部语义去重合并，总行数不变（只增不删）
+        let r2 = import_core(
+            &dest,
+            &json,
+            &|_| None,
+            4_000,
+            &store::StoreParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r2,
+            MemImportReport {
+                inserted: 0,
+                merged: 2,
+                skipped: 0,
+            }
+        );
+        assert_eq!(store::load_all(&dest).unwrap().len(), 2);
+        let all = store::load_all(&dest).unwrap();
+        assert!(all
+            .iter()
+            .any(|m| m.content == "已有条目" && m.kind == "fact"));
+        assert!(all
+            .iter()
+            .any(|m| m.content == "新增条目" && m.kind == "lesson"));
+    }
 }

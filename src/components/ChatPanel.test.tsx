@@ -674,6 +674,97 @@ describe("ChatPanel", () => {
     ).toBeNull();
   });
 
+  it("计划面板：主窗口内浮层，不新增独立窗口且不改变右侧栏宽度", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      await screen.findAllByText("默认会话");
+      await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
+      const rail = screen.getByRole("complementary", { name: "上下文侧栏" });
+      const railClass = rail.className;
+      const railStyle = rail.getAttribute("style");
+      await user.click(screen.getByRole("button", { name: "展开计划面板" }));
+      const panel = await screen.findByRole("complementary", {
+        name: "执行计划面板",
+      });
+      const mount = document.getElementById("chat-plan-panel");
+      expect(mount).not.toBeNull();
+      expect(mount?.contains(panel)).toBe(true);
+      // 浮层挂在聊天区头部块内（同一文档），不是独立窗口/portal
+      expect(panel.closest("header")).toBeNull();
+      expect(mount?.parentElement?.className).toContain("relative");
+      // 右侧栏宽度/布局不被浮层挤动
+      expect(rail.className).toBe(railClass);
+      expect(rail.getAttribute("style")).toBe(railStyle);
+      expect(rail.contains(panel)).toBe(false);
+      // 不调浏览器开窗，也不发窗口/WebView 创建类命令
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(
+        mocks.invokeMock.mock.calls
+          .map((c) => String(c[0]))
+          .filter((c) => /window|webview/i.test(c)),
+      ).toEqual([]);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it("计划面板：点「在右侧栏看改动清单 →」切到右侧栏文件页的「改动」子页", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_session_file_changes")
+        return {
+          items: [
+            {
+              path: "/tmp/plan-a.rs",
+              kind: "modify",
+              added: 7,
+              deleted: 2,
+              changes: 1,
+              mode: "session",
+              drifted: false,
+            },
+          ],
+        };
+      return defaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    // 右侧栏先停在文件页的「交付物」子页，验证跳转确实切回「改动」
+    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    const rail0 = screen.getByRole("complementary", { name: "上下文侧栏" });
+    await user.click(within(rail0).getByRole("button", { name: "文件" }));
+    await user.click(within(rail0).getByRole("tab", { name: /交付物/ }));
+    expect(
+      within(rail0).getByRole("tab", { name: /交付物/ }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    await user.click(screen.getByRole("button", { name: "展开计划面板" }));
+    await screen.findByRole("complementary", { name: "执行计划面板" });
+    await waitFor(() => expect(screen.getByText("+7")).toBeInTheDocument());
+    await user.click(
+      screen.getByRole("button", { name: /在右侧栏看改动清单/ }),
+    );
+
+    const rail = screen.getByRole("complementary", { name: "上下文侧栏" });
+    expect(within(rail).getByRole("button", { name: "文件" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(rail).getByRole("tab", { name: /改动/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      within(rail).getByRole("tabpanel", { name: "文件变更" }),
+    ).toBeInTheDocument();
+    await waitFor(
+      () => expect(within(rail).getByText("plan-a.rs")).toBeInTheDocument(),
+      { timeout: 2000 },
+    );
+  });
+
   it("会话侧栏常驻：切换会话不用先展开菜单，当前会话有 aria-current 标记", async () => {
     const user = userEvent.setup();
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
