@@ -210,6 +210,109 @@ mod tests {
         assert!(!clean.contains("systemPrompt"));
     }
 
+    // 条目级推理参数互不串扰：同协议两条目各自覆盖不同参数，改一条 /
+    // 切 active 不影响另一条；没覆盖的条目回落到全局/默认，不借邻居的值
+    #[test]
+    fn model_entry_inference_params_isolated_across_entries() {
+        let mut a = entry("a", "https://a.example", "m-a");
+        a.temperature = Some(0.2);
+        a.top_p = Some(0.3);
+        a.max_tokens = Some(1024);
+        a.system_prompt = Some("条目A的系统提示".into());
+        let mut b = entry("b", "https://b.example", "m-b");
+        b.temperature = Some(0.9);
+        b.top_p = Some(0.8);
+        b.max_tokens = Some(8192);
+        b.system_prompt = Some("条目B的系统提示".into());
+        let mut c = entry("c", "https://c.example", "m-c");
+        c.temperature = Some(0.5);
+        let mut cfg = BotConfig {
+            api_provider: Some("openai".into()),
+            models_by_provider: Some(ModelsByProvider {
+                openai: vec![a, b],
+                anthropic: vec![c],
+            }),
+            active_model_id: Some(ActiveModelId {
+                openai: Some("a".into()),
+                anthropic: None,
+            }),
+            ..Default::default()
+        };
+        let eff = |cfg: &BotConfig, global_max: Option<u32>| {
+            crate::bot::config::schema::effective_inference(
+                cfg.api_provider.as_deref(),
+                global_max,
+                cfg.active_model_id.as_ref(),
+                cfg.models_by_provider.as_ref(),
+            )
+        };
+        let ea = eff(&cfg, Some(2048));
+        assert_eq!(ea.temperature, Some(0.2));
+        assert_eq!(ea.top_p, Some(0.3));
+        assert_eq!(ea.max_tokens, 1024);
+        assert_eq!(ea.system_prompt.as_deref(), Some("条目A的系统提示"));
+
+        // 切到同厂商的 b：b 的覆盖值不受 a 影响
+        cfg.active_model_id.as_mut().expect("active 已建").openai = Some("b".into());
+        // 生产调用传 None（全局 max_tokens 已退役）：条目级覆盖照样生效
+        let eb = eff(&cfg, None);
+        assert_eq!(eb.temperature, Some(0.9));
+        assert_eq!(eb.top_p, Some(0.8));
+        assert_eq!(eb.max_tokens, 8192);
+        assert_eq!(eb.system_prompt.as_deref(), Some("条目B的系统提示"));
+
+        // 改 a 的条目参数不影响 b
+        let entries = cfg.models_by_provider.as_mut().expect("models 已建");
+        entries.openai[0].temperature = Some(1.1);
+        entries.openai[0].system_prompt = None;
+        let eb_again = eff(&cfg, None);
+        assert_eq!(eb_again.temperature, Some(0.9));
+        assert_eq!(eb_again.system_prompt.as_deref(), Some("条目B的系统提示"));
+
+        // 序列化回读：两条各自保留自己的参数，互不串写
+        let json = serde_json::to_string(&cfg).expect("配置应可序列化");
+        let back: BotConfig = serde_json::from_str(&json).expect("配置应可回读");
+        let openai = &back.models_by_provider.as_ref().expect("models").openai;
+        assert_eq!(openai[0].temperature, Some(1.1));
+        assert_eq!(openai[0].max_tokens, Some(1024));
+        assert_eq!(openai[0].system_prompt, None);
+        assert_eq!(openai[1].temperature, Some(0.9));
+        assert_eq!(openai[1].top_p, Some(0.8));
+        assert_eq!(openai[1].max_tokens, Some(8192));
+        assert_eq!(openai[1].system_prompt.as_deref(), Some("条目B的系统提示"));
+
+        // 跨协议切换：anthropic 条目自己的参数照旧，openai 条目的参数不被重写；
+        // 没覆盖 max_tokens 的条目回落全局值
+        apply_active_model_switch(&mut cfg, "c").expect("跨协议命中应 Ok");
+        let ec = eff(&cfg, Some(2048));
+        assert_eq!(ec.temperature, Some(0.5));
+        assert_eq!(ec.max_tokens, 2048, "条目 max_tokens 为 None 时回落全局");
+        assert_eq!(
+            cfg.models_by_provider.as_ref().expect("models").openai[1].max_tokens,
+            Some(8192),
+            "切到 anthropic 不动 openai 条目参数"
+        );
+
+        // 未覆盖任何参数的条目：不借同厂商邻居的值，回落全局/默认
+        let entries = cfg.models_by_provider.as_mut().expect("models");
+        entries.openai[0].temperature = None;
+        entries.openai[0].top_p = None;
+        entries.openai[0].max_tokens = None;
+        entries.anthropic[0].max_tokens = None;
+        cfg.active_model_id.as_mut().expect("active 已建").openai = Some("a".into());
+        cfg.api_provider = Some("openai".into());
+        let ea_default = eff(&cfg, Some(2048));
+        assert_eq!(ea_default.temperature, None);
+        assert_eq!(ea_default.top_p, None);
+        assert_eq!(ea_default.max_tokens, 2048);
+        assert_eq!(ea_default.system_prompt, None);
+        let ea_builtin = eff(&cfg, None);
+        assert_eq!(
+            ea_builtin.max_tokens, DEFAULT_MAX_TOKENS,
+            "条目与全局都没覆盖时回落内置默认"
+        );
+    }
+
     // 厂商级开关：disabledVendors 序列化往返 + 老配置缺字段向后兼容
     #[test]
     fn disabled_vendors_roundtrip_and_legacy_compat() {

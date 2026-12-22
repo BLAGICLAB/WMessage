@@ -373,6 +373,71 @@ describe("ConfirmMap", () => {
     });
   });
 
+  it("倒计时最后 10 秒转红：11s 仍是常色，10s 起变红", async () => {
+    vi.useFakeTimers();
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "red-1",
+        tool: "read_text_file",
+        detail: "/etc/hosts",
+        kind: "file_access",
+        sessionId: null,
+      });
+    });
+    const countdown = () => screen.getByTestId("confirm-map-countdown");
+    expect(countdown().textContent).toBe("60s");
+    // 每秒一拍：每次推进后等 effect 排下一拍
+    for (let i = 0; i < 49; i++) {
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+    }
+    expect(countdown().textContent).toBe("11s");
+    expect(countdown().className).toContain("text-[var(--t3)]");
+    expect(countdown().className).not.toContain("text-red-600");
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(countdown().textContent).toBe("10s");
+    expect(countdown().className).toContain("text-red-600");
+  });
+
+  it("点拒绝后弹窗从 DOM 彻底移除（无遮罩/透明层残留），底层界面可立刻交互", async () => {
+    const onUnderlying = vi.fn();
+    render(
+      <>
+        <button type="button" onClick={onUnderlying}>
+          底层按钮
+        </button>
+        <ConfirmMap />
+      </>,
+    );
+    await act(async () => {
+      emit({
+        id: "residue-1",
+        tool: "apps_publish",
+        detail: "d",
+        kind: "danger",
+        sessionId: null,
+      });
+    });
+    const modal = screen.getByTestId("confirm-map-modal");
+    expect(modal).toHaveClass("modal-backdrop");
+    expect(modal).toHaveClass("fixed", "inset-0");
+
+    fireEvent.click(screen.getByTestId("confirm-map-deny"));
+    await act(async () => {});
+
+    expect(modal.isConnected).toBe(false);
+    expect(document.querySelector('[data-testid="confirm-map-modal"]')).toBeNull();
+    expect(document.querySelector(".modal-backdrop")).toBeNull();
+    expect(document.querySelector(".fixed.inset-0")).toBeNull();
+    // 没有点不动的遮罩压住底层：下层控件能立刻响应点击
+    fireEvent.click(screen.getByRole("button", { name: "底层按钮" }));
+    expect(onUnderlying).toHaveBeenCalledTimes(1);
+  });
+
   /* a11y 基线：确认弹窗要有可读的对话框语义、带 aria-label 的关闭按钮，
    * 且主要交互控件 Tab 可达。 */
   it("对话框语义：role=dialog + aria-modal + aria-labelledby 指向可见标题", async () => {

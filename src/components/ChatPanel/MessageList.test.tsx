@@ -206,6 +206,59 @@ describe("失败气泡的重试入口", () => {
   });
 });
 
+// 一条助手气泡承载本轮全部执行态：流式期间活体指示、思考过程、工具调用、
+// 子 agent 条带、正文按固定次序自上而下排在同一气泡内
+describe("助手气泡承载本轮执行态", () => {
+  it("气泡内四段次序：活体指示 → 思考过程 → 工具调用 → 子 agent 条带 → 正文", () => {
+    const now = Date.now();
+    const msg: Msg = {
+      role: "assistant",
+      content: "最终正文在这里",
+      streaming: true,
+      turnStatus: "running",
+      turnDetail: "正在思考",
+      turnStartedAt: now,
+      thinking: "先想一下再动手",
+      tools: [{ id: "t1", name: "run_python", done: false, startedAt: now }],
+    };
+    const subagentSlot = {
+      runs: [
+        {
+          id: "sa_1",
+          title: "子任务甲",
+          status: "running" as const,
+          running: true,
+          startedAt: now,
+        },
+      ],
+      expanded: true,
+      onOpen: vi.fn(),
+      onCancel: vi.fn(),
+      onToggleExpanded: vi.fn(),
+    };
+    render(
+      <MessageList messages={[msg]} {...baseProps} subagentSlot={subagentSlot} />,
+    );
+    const bubble = document.querySelector(".chat-bubble-bot") as HTMLElement;
+    expect(bubble).not.toBeNull();
+
+    const live = screen.getByText("正在思考");
+    const thinking = screen.getByText(/思考过程/);
+    const tools = screen.getByText(/调用工具 0\/1/);
+    const strip = screen.getByRole("button", { name: /子 Agent/ });
+    const body = screen.getByText("最终正文在这里");
+    for (const el of [live, thinking, tools, strip, body]) {
+      expect(bubble.contains(el)).toBe(true);
+    }
+    const precedes = (a: Node, b: Node) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(precedes(live, thinking)).toBe(true);
+    expect(precedes(thinking, tools)).toBe(true);
+    expect(precedes(tools, strip)).toBe(true);
+    expect(precedes(strip, body)).toBe(true);
+  });
+});
+
 describe("程序运行结果卡内嵌", () => {
   it("工具调用带 app-result 卡片 → 气泡内渲染内嵌卡；无卡片的工具不渲染", () => {
     const msg: Msg = {

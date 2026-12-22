@@ -869,6 +869,64 @@ describe("ChatPanel", () => {
     expect(screen.getAllByRole("button", { name: "收起会话栏" })).toHaveLength(1);
   });
 
+  it("右侧栏默认收起：chat-ctx-open 开合态写入 localStorage 并跨重挂载保持", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load")
+        return [{ id: "s1", title: "默认会话", updatedAt: Date.now() }];
+      return defaultInvoke(cmd);
+    });
+    const view = render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    expect(
+      screen.queryByRole("complementary", { name: "上下文侧栏" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "展开右侧栏" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(localStorage.getItem("chat-ctx-open")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    expect(
+      await screen.findByRole("complementary", { name: "上下文侧栏" }),
+    ).toBeInTheDocument();
+    expect(localStorage.getItem("chat-ctx-open")).toBe("1");
+    expect(screen.getByRole("button", { name: "收起右侧栏" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    // 模拟重开应用：重挂后直接是展开态
+    view.unmount();
+    const second = render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    expect(
+      screen.getByRole("complementary", { name: "上下文侧栏" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "收起右侧栏" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
+    expect(
+      screen.queryByRole("complementary", { name: "上下文侧栏" }),
+    ).toBeNull();
+    expect(localStorage.getItem("chat-ctx-open")).toBe("0");
+
+    second.unmount();
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    expect(
+      screen.queryByRole("complementary", { name: "上下文侧栏" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "展开右侧栏" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
   it("bot-msg-upserted：同 id 对账就地替换，陌生 id 触发整段 reload（真源化投影）", async () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bot_sessions_load")

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContextRail, type SubagentRun } from "./ContextRail";
+import { CONTEXT_RAIL_MIN_W } from "./chatLayout";
 import type { Task } from "../../types";
 
 const mocks = vi.hoisted(() => ({
@@ -704,6 +705,20 @@ describe("ContextRail 子 Agent 列表行", () => {
     for (let i = 0; i < STATES.length; i++) {
       expect(screen.getByText(`子任务${i}`)).toBeInTheDocument();
     }
+  });
+});
+
+// 宽度兜底：侧栏与主体按 1:2 分剩余空间（flex-1 vs flex-[2]），极端窗口下
+// 由 min 240px / max 420px 守住可读宽度，两端都不是硬编码 px 宽
+describe("ContextRail 宽度兜底", () => {
+  it("min 240px / max 420px 且按 flex-1 分剩余空间", () => {
+    renderRail();
+    const aside = screen.getByRole("complementary", { name: "上下文侧栏" });
+    expect(CONTEXT_RAIL_MIN_W).toBe(240);
+    expect(aside.id).toBe("chat-context-rail");
+    expect(aside.style.minWidth).toBe("240px");
+    expect(aside.className).toContain("max-w-[420px]");
+    expect(aside.className).toContain("flex-1");
   });
 });
 

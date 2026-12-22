@@ -362,6 +362,25 @@ pub(crate) fn apply_active_model_switch(cfg: &mut BotConfig, model_id: &str) -> 
     Ok(())
 }
 
+/// active 模型切换的审计载荷（事件名 + kv）：从哪切到哪、切后/切前协议。
+/// 纯函数便于单测钉字段口径，避免命令层内联字面量与测试各写一份。
+pub(crate) fn active_switch_audit(
+    prev_active: String,
+    model_id: &str,
+    new_provider: &str,
+    prev_provider: String,
+) -> (&'static str, Vec<(&'static str, String)>) {
+    (
+        "config.active_switched",
+        vec![
+            ("from", prev_active),
+            ("to", model_id.to_string()),
+            ("provider", new_provider.to_string()),
+            ("prev_provider", prev_provider),
+        ],
+    )
+}
+
 /// 窄口径切换 active 模型（聊天区 🧠 下拉专用）：读盘上最新配置（单一事实源），
 /// 只动目标协议的 active_model_id（双协议同列：跨协议选中时连 api_provider
 /// 一起切），派生 base_url/model 老字段后落盘。
@@ -399,17 +418,9 @@ pub(crate) async fn bot_set_active_model(
     io::write_bot_config_file_locked(&crate::db::data_dir(&app), cfg)?;
     // active 模型切换会换 provider base_url——信任域变了，会话授权随之失效
     crate::bot_web::invalidate_grants();
-    crate::audit::write_event(
-        &app,
-        crate::audit::AuditLevel::Info,
-        "config.active_switched",
-        &[
-            ("from", prev_active),
-            ("to", model_id.clone()),
-            ("provider", new_provider),
-            ("prev_provider", prev_provider),
-        ],
-    );
+    let (audit_event, audit_kv) =
+        active_switch_audit(prev_active, &model_id, &new_provider, prev_provider);
+    crate::audit::write_event(&app, crate::audit::AuditLevel::Info, audit_event, &audit_kv);
     // bot_get_config 内 migrate_legacy_key/migrate_search_keys 会再取同一把非重入
     // CONFIG_WRITE_LOCK——必须先放本函数的写锁再读，否则必然自锁死。
     drop(_g);
@@ -720,3 +731,6 @@ mod no_auth_vendors_tests;
 
 #[cfg(test)]
 mod perm_mode_tests;
+
+#[cfg(test)]
+mod active_switch_audit_tests;

@@ -315,6 +315,90 @@ describe("ChatPanel", () => {
     }
   });
 
+  it("气泡交付物一次跳转：右侧栏打开并直接落在文件·交付物页的内容预览", async () => {
+    const user = userEvent.setup();
+    const path = "/Users/x/配套说明.md";
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "bot_sessions_load")
+          return [{ id: "s1", title: "默认会话" }];
+        if (cmd === "bot_history_load_page")
+          return {
+            rows: [
+              { msgId: "m1", role: "user", content: "写一份说明文档" },
+              {
+                msgId: "m2",
+                role: "assistant",
+                content: `已完成，配套说明见 ${path}`,
+                turnStatus: "completed",
+                fileChangesJson: JSON.stringify([
+                  { path, kind: "create", added: 3, deleted: 0 },
+                ]),
+              },
+            ],
+            hasMore: false,
+            oldestOrd: 0,
+          };
+        if (cmd === "bot_history_load") return [];
+        if (cmd === "bot_probe_paths")
+          return ((args as { paths?: string[] } | undefined)?.paths ?? []).map(
+            (p) => ({ path: p, exists: p === path, isDir: false, size: 24 }),
+          );
+        if (cmd === "bot_preview_text")
+          return {
+            kind: "text",
+            path,
+            content: "# 配套说明\n正文内容",
+            truncated: false,
+            totalBytes: 24,
+            lines: 2,
+          };
+        if (cmd === "bot_session_file_changes")
+          return { items: [], detail: null };
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    try {
+      render(<ChatPanel {...defaultProps} />);
+      // 默认收起：点之前不在 DOM 里
+      expect(
+        screen.queryByRole("complementary", { name: "上下文侧栏" }),
+      ).toBeNull();
+      const chip = await screen.findByTitle(`打开交付物：${path}`);
+      await user.click(chip);
+
+      const railEl = await screen.findByRole("complementary", {
+        name: "上下文侧栏",
+      });
+      const railView = within(railEl);
+      // 一次跳转：不先停在列表，直接进该文件的内容预览
+      expect(
+        railView.getByRole("region", { name: "文件预览" }),
+      ).toBeInTheDocument();
+      expect(await railView.findByLabelText("文件内容")).toHaveTextContent(
+        "配套说明",
+      );
+      expect(localStorage.getItem("chat-ctx-open")).toBe("1");
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_preview_text", {
+        path,
+      });
+      expect(railView.getByRole("button", { name: "文件" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      // 返回列表后落点是「交付物」子页（不是改动页）
+      await user.click(
+        railView.getByRole("button", { name: /返回文件列表/ }),
+      );
+      expect(railView.getByRole("tab", { name: /交付物/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    } finally {
+      mocks.invokeMock.mockImplementation(chatDefaultInvoke);
+    }
+  });
+
   // 时间原先挤在行尾，还得靠 hover 让位给删除键：标题一长就被截成几个字，
   // 扫列表时既认不出是哪段对话、也看不到它是什么时候的。改成两行。
   it("会话条目两行：首行标题、次行相对时间（不因 hover 让位而消失）", async () => {
