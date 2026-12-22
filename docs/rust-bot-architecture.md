@@ -135,14 +135,14 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (829)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (835)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
-│   ├── bot_chat/flow.rs (905)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
+│   ├── bot_chat/flow.rs (903)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
 │   ├── bot_chat/exec.rs (575)   任务执行面：批量执行 + ExecGuard + run_task_in_chat 全链路
 │   ├── bot_chat/media.rs (152)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引
 │   ├── bot_chat/summary.rs (326) 历史摘要面：截断点选择 + 摘要请求 + 压缩
 │   ├── bot_chat/inject.rs (108)  上下文注入面：摘要/记忆块并入末条消息（保缓存前缀稳定）
-│   ├── bot_chat/report.rs (174) 子任务汇报轮：回传结果 + 门控 + 历史映射
+│   ├── bot_chat/report.rs (182) 子任务汇报轮：回传结果 + 门控 + 历史映射
 │   ├── bot_chat/input.rs (118)  输入规范化面：不可见字符清洗 + 路由前判定 + 恢复提示
 │   ├── bot_chat/bot_chat_pure_helpers_tests.rs (754) 纯函数与接线守卫单测
 │   ├── bot_chat/inject_tests.rs (145)                 注入面单测（注入位置 + 前缀稳定性）

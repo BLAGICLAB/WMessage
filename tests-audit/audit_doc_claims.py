@@ -75,6 +75,7 @@ DOCS = [
     ROOT / "docs/realmachine-c11-batch25-2026-12-22.md",
     ROOT / "docs/realmachine-c11-batch26-2026-12-22.md",
     ROOT / "docs/realmachine-c11-batch27-2026-12-22.md",
+    ROOT / "docs/realmachine-c11-batch28-2026-12-23.md",
     ROOT / "docs/WORK-ITEM-REDESIGN-PLAN-2026-11-04.md",
     ROOT / "docs/ACCEPTANCE-PLAN-2026-10-30.md",
     ROOT / "docs/agent-audit-sop-zcode.md",
