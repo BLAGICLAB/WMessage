@@ -7,7 +7,7 @@
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (750)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
+├── lib.rs (800)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
 ├── startup/mod.rs (19)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
 ├── startup/background.rs (263) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器

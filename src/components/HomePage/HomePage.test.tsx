@@ -5,10 +5,12 @@ import userEvent from "@testing-library/user-event";
 import { HomePage } from "./HomePage";
 import type { Task } from "../../types";
 import type { TraceRow } from "../../lib/trace";
-import { writeKpiSnapshot } from "../../lib/homeKpi";
+import { setHomeKpiSelection, writeKpiSnapshot } from "../../lib/homeKpi";
 
 // —— Tauri mocks：invoke 按 command 名路由（trace_list / notifications_list）——
 const invokeMock = vi.fn();
+const openUrlMock = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openUrlMock }));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
@@ -98,6 +100,7 @@ const NOTIFICATIONS = [
 beforeEach(() => {
   localStorage.clear();
   invokeMock.mockReset();
+  openUrlMock.mockClear();
   invokeMock.mockImplementation(async (cmd: string) => {
     if (cmd === "trace_list") return TRACES;
     if (cmd === "notifications_list") return NOTIFICATIONS;
@@ -178,6 +181,32 @@ describe("HomePage 渲染", () => {
     expect(screen.getByTestId("pool-archived")).toHaveTextContent("3");
   });
 
+  it("首页 KPI 换组即时生效，卸载重进仍是同一组（本地存储持久化）", () => {
+    const first = renderHome();
+    expect(screen.getByTestId("kpi-value-completionRate")).toBeInTheDocument();
+    act(() => {
+      setHomeKpiSelection([
+        "onTimeRate",
+        "overdueCount",
+        "planRate",
+        "shelfDuration",
+      ]);
+    });
+    // 换组后旧 4 项让位，新 4 项按选择顺序渲染并取真实计数
+    expect(screen.queryByTestId("kpi-value-completionRate")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kpi-value-onTimeRate")).toHaveTextContent("0%");
+    expect(screen.getByTestId("kpi-value-overdueCount")).toHaveTextContent("1");
+    expect(screen.getByTestId("kpi-value-planRate")).toHaveTextContent("0%");
+    expect(screen.getByTestId("kpi-value-shelfDuration")).toHaveTextContent("—");
+    // 退出重进（重新挂载）仍是同一组
+    first.unmount();
+    renderHome();
+    expect(screen.queryByTestId("kpi-value-completionRate")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kpi-value-onTimeRate")).toHaveTextContent("0%");
+    expect(screen.getByTestId("kpi-value-overdueCount")).toHaveTextContent("1");
+    expect(screen.getByTestId("kpi-value-shelfDuration")).toHaveTextContent("—");
+  });
+
   it("首页 KPI 涨跌角标：对比上一次变动前的快照基线，红涨绿跌且数字同色", () => {
     const last = {
       completionRate: 70,
@@ -235,6 +264,20 @@ describe("HomePage 渲染", () => {
     expect(document.querySelector("img[alt='秋冬菜单静物']")).not.toBeNull();
   });
 
+  it("必应每日一图卡：16:9 容器整图铺满、点击外跳原图大图", async () => {
+    renderHome();
+    await screen.findByText("秋冬菜单静物");
+    const section = screen.getByLabelText("必应每日一图");
+    expect(section.className).toContain("aspect-video");
+    const img = screen.getByAltText("秋冬菜单静物");
+    // 容器 16:9 + 图片铺满：官方 16:9 壁纸整图无裁切、不留白边
+    expect(img.className).toContain("object-cover");
+    expect(img.className).toContain("h-full");
+    expect(img.className).toContain("w-full");
+    fireEvent.click(screen.getByTitle("点击查看大图"));
+    expect(openUrlMock).toHaveBeenCalledWith("https://cn.bing.com/th?id=OHR.X");
+  });
+
   it("必应每日一图卡：失败显示友好占位 + 重试", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "bing_daily") throw new Error("网络不可达");
@@ -246,6 +289,22 @@ describe("HomePage 渲染", () => {
     await screen.findByText("今日壁纸没拉到");
     expect(screen.getByText("重试")).toBeInTheDocument();
     expect(screen.queryByText("秋冬菜单静物")).not.toBeInTheDocument();
+  });
+
+  it("本周柱状图：今天那根计划柱高亮（accent），其余普通色（slate）", async () => {
+    renderHome(WEEK_TASKS);
+    await screen.findByText("本周计划与完成");
+    // fixture 今天 = 2026-10-11 周日 → 第 7 组（index 6）
+    expect(screen.getByTestId("week-plan-6").getAttribute("fill")).toBe(
+      "var(--accent)",
+    );
+    expect(screen.getByTestId("week-plan-0").getAttribute("fill")).toBe(
+      "var(--plan-slate)",
+    );
+    // 完成柱保持统一的完成色（高亮只落在当天计划柱）
+    expect(screen.getByTestId("week-done-6").getAttribute("fill")).toBe(
+      "var(--plan-green)",
+    );
   });
 
   it("本周计划与完成：周一..周日两组柱（14 根）+ 图例", async () => {
@@ -280,6 +339,30 @@ describe("HomePage 渲染", () => {
       });
       expect(ticker.getByText("提交验收报告")).toBeInTheDocument();
       expect(ticker.getByText("今天 18:00")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("即将到期横条：悬停暂停轮播（数字不再变），移开后继续", async () => {
+    vi.useFakeTimers();
+    try {
+      renderHome();
+      const ticker = within(screen.getByTestId("due-ticker"));
+      expect(ticker.getByText("1/2")).toBeInTheDocument();
+      fireEvent.mouseEnter(screen.getByTestId("due-ticker"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+      expect(ticker.getByText("1/2")).toBeInTheDocument();
+      expect(ticker.getByText("OCR 分诊复核")).toBeInTheDocument();
+      expect(ticker.queryByText("2/2")).not.toBeInTheDocument();
+      fireEvent.mouseLeave(screen.getByTestId("due-ticker"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(ticker.getByText("2/2")).toBeInTheDocument();
+      expect(ticker.getByText("提交验收报告")).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

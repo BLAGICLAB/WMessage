@@ -528,6 +528,56 @@ mod tray_tests {
             "托盘初始化失败必须降级记日志，不得中断启动: {scope:?}"
         );
     }
+
+    /// 关窗走隐藏而不是退出（进程常驻）；托盘左键/双击与「打开主窗口」菜单
+    /// 都把主窗口带回前台（窗口不重建 → 前端当前视图保持不变）。
+    #[test]
+    fn close_hides_to_tray_and_tray_restores_main_window() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/startup/services.rs"
+        ))
+        .expect("startup/services.rs 必须可读");
+        // 按字符取窗口（注释含中文，按字节切片会落在 UTF-8 字符中间 panic）
+        let scope_after =
+            |pos: usize, n: usize| -> String { text[pos..].chars().take(n).collect() };
+        let close_pos = text
+            .find("WindowEvent::CloseRequested")
+            .expect("主窗口关闭事件必须被接管");
+        let close_scope = scope_after(close_pos, 400);
+        assert!(
+            close_scope.contains("api.prevent_close()"),
+            "关闭主窗口不得真的销毁窗口（须 prevent_close）: {close_scope:?}"
+        );
+        assert!(
+            close_scope.contains(".hide()"),
+            "关闭主窗口必须改为隐藏（转托盘常驻）: {close_scope:?}"
+        );
+        let click_pos = text
+            .find("TrayIconEvent::Click")
+            .expect("托盘左键单击必须接唤回");
+        let click_scope = scope_after(click_pos, 900);
+        assert!(
+            click_scope.contains("bring_main_to_front"),
+            "托盘单击/双击必须把主窗口带回前台: {click_scope:?}"
+        );
+        for id in ["tray_open", "tray_chat"] {
+            let pos = text
+                .find(&format!("\"{id}\" =>"))
+                .unwrap_or_else(|| panic!("缺少托盘菜单分支 {id}"));
+            let scope = scope_after(pos, 400);
+            assert!(
+                scope.contains("bring_main_to_front"),
+                "托盘菜单 {id} 必须唤回主窗口: {scope:?}"
+            );
+        }
+        let chat_pos = text.find("\"tray_chat\" =>").expect("缺少 tray_chat 分支");
+        let chat_scope = scope_after(chat_pos, 500);
+        assert!(
+            chat_scope.contains("chat-focus-session"),
+            "托盘「打开聊天」必须广播 chat-focus-session: {chat_scope:?}"
+        );
+    }
 }
 
 #[cfg(test)]

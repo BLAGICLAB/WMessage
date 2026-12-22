@@ -279,6 +279,18 @@ mod tests {
         assert_eq!(hit.image_url, daily.image_url);
     }
 
+    /// 当天缓存按日期命中；换一天即未命中（重新出网拉取）。
+    #[test]
+    fn other_day_is_miss() {
+        let dir = tmp_dir("other-day");
+        let daily = sample(b"jpegbytes");
+        write_cache(&dir, TODAY, &daily).unwrap();
+        let hit = read_cache(&dir, TODAY).unwrap();
+        assert_eq!(hit.date, TODAY);
+        assert_eq!(hit.data_url, daily.data_url);
+        assert!(read_cache(&dir, "2026-10-12").is_none());
+    }
+
     #[test]
     fn missing_img_is_miss() {
         let dir = tmp_dir("miss-img");
