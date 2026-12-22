@@ -77,3 +77,32 @@ fn filter_images_in_keeps_only_gen_dir_files() {
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_file(&outside).ok();
 }
+
+// ── ACC-E-17：五个生成类文档工具的二进制档落盘凭证 ──
+
+/// 接线守卫：五个生成类文档工具的成功分支都必须挂二进制档落盘凭证
+/// （build_binary_file_receipt）。少挂一个，模型如实汇报产物路径时会被
+/// 落盘凭证闸判成「声称已生成但无落盘凭证」。
+#[test]
+fn five_doc_makers_attach_binary_file_receipts() {
+    let src = include_str!("doc.rs");
+    for name in [
+        "tool_create_word",
+        "tool_create_word_revisions",
+        "tool_create_excel",
+        "tool_create_ppt",
+        "tool_create_pdf",
+    ] {
+        let sig = format!("pub(crate) async fn {name}(");
+        let start = src
+            .find(&sig)
+            .unwrap_or_else(|| panic!("doc.rs 缺工具函数 {name}"));
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").map(|i| i + 3).unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            body.contains(".with_file_change(crate::bot_fs::build_binary_file_receipt(&out))"),
+            "{name} 的成功分支没挂二进制落盘凭证（模型如实报路径会被判编造）"
+        );
+    }
+}

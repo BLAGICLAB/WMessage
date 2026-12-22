@@ -971,6 +971,38 @@ fn file_paths_with_receipt_returns_only_written_paths() {
     );
 }
 
+/// 落盘凭证查的是「历史上有没有工具写过这个路径」，不按当前轮/当前 trace 裁剪：
+/// 上一轮（更早的 trace）写过的文档，本轮没有工具调用时如实重述也要认领
+/// （ACC-E-16 判据 4「跨提问重述不误伤」的库层面）。
+#[test]
+fn file_paths_with_receipt_accepts_previous_turn_receipt() {
+    let conn = setup_conn();
+    let earlier = mk_trace(&conn, "s-cross", None, "chat", 1000);
+    let later = mk_trace(&conn, "s-cross", None, "chat", 2000);
+    file_change_insert(
+        &conn,
+        &NewFileChange {
+            trace_id: earlier,
+            span_id: None,
+            path: "/out/上一轮生成的纪要.docx",
+            kind: "create",
+            added: 0,
+            deleted: 0,
+            diff: None,
+            truncated: false,
+            before_ref: None,
+            before_sha: None,
+            after_sha: Some("sha"),
+            created_at: 1001,
+        },
+    )
+    .unwrap();
+    assert_ne!(earlier, later, "两次提问各是一条 trace");
+    let asked = vec!["/out/上一轮生成的纪要.docx".to_string()];
+    let hit = file_paths_with_receipt(&conn, &asked).unwrap();
+    assert_eq!(hit, asked, "上一轮写入的路径在本轮必须仍有落盘凭证");
+}
+
 /// 会话工具名单要分「调用过」与「成功过」两档
 ///
 /// 两档分家是守卫的两道判据要的：提到某个工具时「调用过」就够（失败也是

@@ -97,7 +97,7 @@ src-tauri/src/
 │   ├── db/trace_usage.rs (218)  词元统计聚合面：按日 / 按模型 / 按模型×按日三档
 │   ├── db/trace_session.rs (417) 本会话文件改动面（聊天侧栏「文件」）：清单 / 详情 /
 │   │                     累计 diff（累计口径 vs 逐次降级口径）
-│   ├── db/trace/tests.rs (1434)  痕迹层单测（三表写入 / 保留期 / 词元统计 / 查询面）
+│   ├── db/trace/tests.rs (1466)  痕迹层单测（三表写入 / 保留期 / 词元统计 / 查询面）
 │   ├── db/trace_session/session_file_changes_tests.rs (319) 本会话文件改动单测
 │   ├── db/apps.rs        程序 apps 表 CRUD + app_runs 运行史 + app_versions 版本快照
 │   │                     （滚动保留最近 100 版，见 docs/APPS-DESIGN-2026-10-15.md §5）
@@ -175,7 +175,7 @@ src-tauri/src/
 │   ├── bot_model_loop/shell.rs (662)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps）
 │   ├── bot_model_loop/request.rs (796)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
-│   ├── bot_model_loop/guard.rs (708)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
+│   ├── bot_model_loop/guard.rs (727)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
 │   │                                    guard_verdict）+ 自检回复判定 + 工具自检侧调路由
 │   ├── bot_model_loop/finalize.rs (392) 收尾层：无工具收尾 / 自检侧调（decide_selfcheck）/ 出口闸
 │   ├── bot_model_loop/fuse.rs (163)     熔断层：单轮 Function 调用上限 / 收尾窗阶梯判定（gate_call，
@@ -190,7 +190,7 @@ src-tauri/src/
 │   │                                    轮内工具结果滑动窗 / 用户意图抽取
 │   ├── bot_model_loop/evidence.rs (324)  证据来源层：从消息抽文本·来源，数字是否可溯源
 │   ├── bot_model_loop/tests.rs (76)     单元测试六桶的入口 + prod_src() 生产代码全景扫描源
-│   ├── bot_model_loop/tests/guard.rs (1426)   幻觉守卫 / 熔断 / 接线类测试
+│   ├── bot_model_loop/tests/guard.rs (1478)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
 │   ├── bot_model_loop/tests/tool_window.rs (233) 轮内工具结果滑动窗测试（裁剪口径 / 护栏 / 桩子）
@@ -229,7 +229,7 @@ src-tauri/src/
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1272)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1327)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
 ├── bot/dispatch.rs (1162)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
@@ -420,7 +420,7 @@ src-tauri/src/
 │   ├── bot/tools/plan.rs (164)      计划面：update_plan 整表替换写会话内计划状态 + 广播 bot-plan 事件
 │   ├── bot/tools/task_files_arg_tests.rs (241)     files 参数解析与安全校验单测
 │   ├── bot/tools/query_tasks_tests.rs (153)        查询族纯函数单测
-│   ├── bot/tools/n3_toolpolish_tests.rs (79)       N3 工具升级纯函数单测
+│   ├── bot/tools/n3_toolpolish_tests.rs (108)       N3 工具升级纯函数单测
 │   ├── bot/tools/tool_extract_document_tests.rs (64) 文档提取输出格式化单测
 │   ├── bot/tools/tool_web_search_arg_tests.rs (45) 搜索 count 钳制单测
 │   ├── bot/tools/sync_syscall_off_runtime_tests.rs (98) 同步 syscall 不得裸跑的源码守卫
@@ -566,7 +566,7 @@ src-tauri/src/
 │   │                             只读工具 read_text_file/grep_files/list_files
 │   ├── bot_fs/receipt.rs (176)   文件变更凭证面：unified diff / sha256 / before 快照 / 回执
 │   ├── bot_fs/tests.rs (881)     读写闸与编辑内核单测
-│   ├── bot_fs/file_change_tests.rs (180) 变更凭证单测
+│   ├── bot_fs/file_change_tests.rs (218) 变更凭证单测
 │   ├── bot_fs/read_path_single_open_tests.rs (70) 读路径只开一次 fd 的源码守卫
 │   └── bot_fs/tool_rule_tests.rs (48)      per-tool 规则表单测
 ├── bot_archive.rs (1058) + bot_archive/tests.rs   归档工具 unpack_archive/pack_archive：zip / tar / tar.gz 的解包与打包

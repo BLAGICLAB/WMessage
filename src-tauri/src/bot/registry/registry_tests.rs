@@ -373,6 +373,61 @@ fn retired_tool_names_absent_from_schemas() {
     }
 }
 
+/// 易错工具的 schema 示例锚点（ACC-E-07）：前四个核心工具的示例文本由
+/// tools_baseline.json 前缀锁守着；`ui_type` 追加在表尾、夹具够不着，
+/// 这里补上它的「示例：」守卫，并顺带锁五个常量都真的接线进 TOOLS_TABLE。
+#[test]
+fn error_prone_tool_schemas_carry_real_examples() {
+    let cases: [(&str, &str, &[&str]); 5] = [
+        (
+            "ui_type",
+            SCHEMA_UI_TYPE,
+            &["示例：", "activate_window", "无法聚焦该控件", "ui_click"],
+        ),
+        (
+            "create_task",
+            SCHEMA_CREATE_TASK,
+            &[
+                "示例：",
+                "2026-10-24",
+                "2026-10-24T09:00",
+                "只有 todo / doing",
+            ],
+        ),
+        (
+            "edit_task",
+            SCHEMA_EDIT_TASK,
+            &["示例：", "只有 todo / doing / done"],
+        ),
+        (
+            "complete_task",
+            SCHEMA_COMPLETE_TASK,
+            &["示例：", "只能完成未完成的卡"],
+        ),
+        (
+            "fetch_url",
+            SCHEMA_FETCH_URL,
+            &["示例：", "403/429", "Content-Type 不是网页文本"],
+        ),
+    ];
+    for (name, schema, needles) in cases {
+        let def = TOOLS_TABLE
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("TOOLS_TABLE 缺 {name}"));
+        assert_eq!(
+            def.schema, schema,
+            "{name} 的 ToolDef 必须接线到它自己的 schema 常量"
+        );
+        for needle in needles {
+            assert!(
+                schema.contains(needle),
+                "{name} 的 schema 缺示例锚点 {needle:?}（示例被删或改空即红）"
+            );
+        }
+    }
+}
+
 /// 阶段 2 spec 1: TOOLS JSON 与基线一致。
 /// 读 tests/fixtures/tools_baseline.json（原 const TOOLS 全文），提取其字符串正文
 /// 反序列化后与 tools_json() 做 Value 级比对：锁住工具顺序 + 每条 schema 的

@@ -335,6 +335,34 @@ fn finalize_selfcheck_reply(
     Ok(FinalizeOutcome::Proceed)
 }
 
+/// 落盘凭证闸的判定核：声称产出的路径里，哪一条「本次提问没写过、历史痕迹
+/// 也查不到凭证」。返回第一条无凭证的路径供判决用。
+///
+/// 本次提问写过的（`written_paths`，路径同一性按小写归一——凭证池存原始大小写）
+/// 直接跳过不等查库；其余交给 `fetch` 查历史（跨提问的重述靠它认领：上一轮
+/// create_word 写过的文件，本轮没有工具调用也是真话）。`fetch` 为 None = 没有
+/// 查询注入点，整档让开（查不到证据不等于有罪，宁可漏判不可误伤）。
+pub(super) fn first_unreceipted_path(
+    claimed_paths: &[String],
+    written_paths: &[String],
+    fetch: Option<&(dyn Fn(Option<&str>, &[String]) -> Vec<String> + Send + Sync)>,
+    session_id: Option<&str>,
+) -> Option<String> {
+    let pending: Vec<String> = claimed_paths
+        .iter()
+        .filter(|p| {
+            !written_paths
+                .iter()
+                .any(|w| w.to_lowercase() == p.to_lowercase())
+        })
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    fetch.and_then(|f| f(session_id, &pending).into_iter().next())
+}
+
 fn guard_collect(
     msgs: &mut Vec<serde_json::Value>,
     mutation_done: &mut bool,
@@ -380,22 +408,13 @@ fn guard_collect(
     // 落盘凭证这道要在存在性过了之后才问：路径压根不存在时已经判编造，
     // 没必要再查库。
     let mut unreceipted_path: Option<String> = None;
-    if fake_gen_path.is_none() && !claimed_paths.is_empty() && !unverifiable_ran {
-        let pending: Vec<String> = claimed_paths
-            .iter()
-            // 路径同一性按小写归一（凭证池存的是原始大小写，比对时两边都归一）
-            .filter(|p| {
-                !written_paths
-                    .iter()
-                    .any(|w| w.to_lowercase() == p.to_lowercase())
-            })
-            .cloned()
-            .collect();
-        if !pending.is_empty() {
-            if let Some(fetch) = deps.file_receipts {
-                unreceipted_path = fetch(stop.session_id(), &pending).into_iter().next();
-            }
-        }
+    if fake_gen_path.is_none() && !unverifiable_ran {
+        unreceipted_path = first_unreceipted_path(
+            &claimed_paths,
+            written_paths,
+            deps.file_receipts,
+            stop.session_id(),
+        );
     }
     // 「动过手」的凭据：变更类工具成功（mutation_done），**或**跑过
     // 不可核验但确实改状态的工具（run_python / MCP 工具 / 子 agent）。

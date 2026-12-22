@@ -113,6 +113,44 @@ fn receipt_modify_carries_before_sha_and_diff() {
     assert!(r.diff.unwrap().contains("-old"));
 }
 
+/// 二进制档凭证（docx/xlsx/pptx/pdf 与截图同一档）：只记路径 + 字节哈希，
+/// 不产行级 diff 与 ±行计数——zip 容器按行 diff 只会产乱码。
+#[test]
+fn binary_receipt_carries_bytes_hash_without_line_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("report.docx");
+    let bytes = b"PK\x03\x04fake-docx-bytes\nnot utf8: \xff\xfe";
+    std::fs::write(&p, bytes).unwrap();
+    let r = build_binary_file_receipt(&p.to_string_lossy());
+    assert_eq!(r.path, p.to_string_lossy());
+    assert_eq!(r.kind, "create");
+    assert_eq!((r.added, r.deleted), (0, 0), "二进制没有行，±行数恒 0");
+    assert!(r.diff.is_none(), "不得产行级 diff");
+    assert!(!r.truncated);
+    assert_eq!(
+        (r.before_ref.as_deref(), r.before_sha.as_deref()),
+        (None, None)
+    );
+    assert_eq!(
+        r.after_sha.as_deref(),
+        Some(sha256_hex_bytes(bytes).as_str())
+    );
+    assert_eq!(r.replacements, 0);
+}
+
+/// 读不出内容仍要返回凭证（after_sha 缺省）：凭证的存在本身就是
+/// 「这个路径是工具产物」的凭据，缺了它会反过来把真产物判成凭空声称。
+#[test]
+fn binary_receipt_survives_unreadable_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("never_written.docx");
+    let r = build_binary_file_receipt(&missing.to_string_lossy());
+    assert_eq!(r.path, missing.to_string_lossy());
+    assert_eq!(r.kind, "create");
+    assert!(r.after_sha.is_none(), "读不到内容时哈希缺省");
+    assert!(r.diff.is_none() && r.added == 0 && r.deleted == 0);
+}
+
 #[test]
 fn tool_result_carries_file_changes_and_defaults_empty() {
     let r = ToolResult::ok("x", Vec::new())

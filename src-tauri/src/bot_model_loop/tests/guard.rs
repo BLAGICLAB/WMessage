@@ -174,6 +174,58 @@ mod hallucination_guard_tests {
         );
     }
 
+    /// 跨提问重述不误伤（ACC-E-16 判据 4）：上一轮已生成的文件，本轮没有工具
+    /// 调用，终稿如实复述「这个文件是上一轮已生成的：<path>」——触发词与路径
+    /// 同句仍会被当成声称产出，但历史痕迹里的落盘凭证要认领它，不能判成
+    /// 「无落盘凭证」。查询返回空 = 历史里找到过；对照：返回候选路径 = 拦下。
+    #[test]
+    fn cross_turn_restatement_is_covered_by_history_receipt() {
+        use crate::bot_model_loop::guard::first_unreceipted_path;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("上一轮生成.docx");
+        std::fs::write(&file, b"PK\x03\x04fake").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let text = format!("这个文件是上一轮已生成的：`{path}`");
+        let claimed = claimed_doc_paths(&text);
+        assert_eq!(
+            claimed,
+            vec![path.clone()],
+            "前置：跨提问重述会被提取为声称路径"
+        );
+        assert!(!claims_mutation(&text), "前置：复述不是变更声称");
+
+        let asked = std::sync::Mutex::new(Vec::<String>::new());
+        let history_hit = |sid: Option<&str>, paths: &[String]| {
+            assert_eq!(
+                sid,
+                Some("s-cross-turn"),
+                "凭证查询必须带会话 id 查历史痕迹"
+            );
+            asked
+                .lock()
+                .expect("锁不该中毒")
+                .extend(paths.iter().cloned());
+            Vec::new() // 历史痕迹里有凭证 → 「查不到凭证」的差集为空
+        };
+        let got = first_unreceipted_path(&claimed, &[], Some(&history_hit), Some("s-cross-turn"));
+        assert!(
+            got.is_none(),
+            "跨提问重述不误伤：历史凭证认领了路径：{got:?}"
+        );
+        assert_eq!(
+            asked.lock().expect("锁不该中毒").as_slice(),
+            &[path.clone()][..],
+            "凭证查询必须真的问到本轮候选路径"
+        );
+
+        let history_miss = |_: Option<&str>, paths: &[String]| paths.to_vec();
+        assert_eq!(
+            first_unreceipted_path(&claimed, &[], Some(&history_miss), Some("s-cross-turn")),
+            Some(path),
+            "历史痕迹也没有凭证的跨轮声称照常拦下"
+        );
+    }
+
     #[test]
     fn path_missing_on_disk_separates_existing_from_fabricated() {
         // 真实存在的文件不是编造（存在性这道判据放行）
