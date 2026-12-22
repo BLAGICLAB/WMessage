@@ -14,10 +14,12 @@
 // 面板上的 in_progress 就不该继续冒充实时状态——进度是模型自报，模型不报
 // 就不等于没在做。
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import * as planStore from "./planStore";
 import type { PlanView } from "./planStore";
+import { handleCommandError } from "../../lib/errorHandler";
+import { useTauriListen } from "../../lib/useTauriListen";
 
 /** 订阅回调（模块级，引用稳定）：store 变了就通知 React，不反复重订阅 */
 function subscribeStore(cb: () => void): () => void {
@@ -51,6 +53,34 @@ export function usePlanState(sessionId: string | null) {
       alive = false;
     };
   }, [sessionId]);
+
+  // 回合开始重拉快照：turnStartedAt 只有后端知道（stream_log::run_started_at）。
+  // 不订这个事件、面板又一直开着时，下一轮没调 update_plan 的会话拿不到新起点，
+  // 「本轮尚未更新」就永远不出现——只有关掉重开才刷新。
+  const sidRef = useRef(sessionId);
+  useEffect(() => {
+    sidRef.current = sessionId;
+  }, [sessionId]);
+  const lastStartedRef = useRef<number | null>(null);
+  useTauriListen<{
+    status?: string;
+    sessionId?: string | null;
+    startedAt?: number | null;
+  }>("bot-turn-status", (p) => {
+    const sid = sidRef.current;
+    if (!sid || p?.sessionId !== sid || p?.status !== "running") return;
+    const started = p?.startedAt ?? null;
+    if (started != null && lastStartedRef.current === started) return;
+    lastStartedRef.current = started;
+    invoke<PlanView | null>("bot_plan_state", { sessionId: sid })
+      .then((v) => {
+        if (v) planStore.applySnapshot(sid, v);
+      })
+      .catch((e) => {
+        // 刷新失败保留现有快照：下一回合开始会再拉，此处只留诊断日志
+        handleCommandError(e, "bot_plan_state", { silent: true });
+      });
+  });
 
   const stale =
     !!plan &&

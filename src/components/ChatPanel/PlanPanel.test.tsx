@@ -7,8 +7,10 @@ import type { SubagentRun } from "./ContextRail";
 
 const mocks = vi.hoisted(() => {
   const invokeMock = vi.fn();
-  // 面板还订阅 bot-file-changed（环境信息段跟着落盘事件长）
-  const listenMock = vi.fn(async () => () => {});
+  // 面板还订阅 bot-file-changed（环境信息段跟着落盘事件长）与 bot-turn-status
+  const listenMock = vi.fn(
+    async (_event: string, _cb: (e: { payload: unknown }) => void) => () => {},
+  );
   return { invokeMock, listenMock };
 });
 
@@ -38,6 +40,7 @@ function renderPanel(
 beforeEach(() => {
   mocks.invokeMock.mockReset();
   mocks.listenMock.mockClear();
+  mocks.listenMock.mockImplementation(async () => () => {});
   // 计划状态在模块级 store 里（跨用例存活），不复位会串味
   planStore.resetAll();
   mocks.invokeMock.mockImplementation(async (cmd: string) => {
@@ -170,6 +173,44 @@ describe("计划面板：计划段", () => {
       return null;
     });
     renderPanel();
+    await waitFor(() => {
+      expect(screen.getByText(/状态可能已过期/)).toBeInTheDocument();
+    });
+  });
+
+  it("本轮开始但未更新计划时实时标出可能已过期（浮层保持打开）", async () => {
+    type EventHandler = (e: { payload: unknown }) => void;
+    const handlers = new Map<string, EventHandler>();
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: EventHandler) => {
+        handlers.set(event, cb);
+        return () => {};
+      },
+    );
+    let started = 50;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_plan_state")
+        return {
+          steps: [{ content: "上一步的计划", status: "in_progress" }],
+          updatedAt: 100,
+          turnStartedAt: started,
+        };
+      if (cmd === "bot_session_file_changes") return { items: [] };
+      return null;
+    });
+    renderPanel();
+    await waitFor(() => {
+      expect(screen.getByText("上一步的计划")).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/状态可能已过期/)).not.toBeInTheDocument();
+    started = 500;
+    const onTurn = handlers.get("bot-turn-status");
+    expect(onTurn).toBeTruthy();
+    await act(async () => {
+      onTurn!({
+        payload: { status: "running", sessionId: "s1", startedAt: 500 },
+      });
+    });
     await waitFor(() => {
       expect(screen.getByText(/状态可能已过期/)).toBeInTheDocument();
     });
