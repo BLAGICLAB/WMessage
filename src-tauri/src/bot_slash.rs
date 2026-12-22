@@ -695,6 +695,10 @@ mod command_result_tests {
             )),
             "bot_stop 的返回类型必须是置位数量"
         );
+        assert!(
+            src.contains(concat!("bot_stop | session: ", "{}")),
+            "bot_stop 必须留审计行（判据要求 bot.log 出现 bot_stop | session: <id>）"
+        );
     }
 
     /// /stop 级联守卫：置位交互标志之外，本会话在跑子 agent 必须一并取消——
@@ -735,6 +739,22 @@ mod command_result_tests {
         assert!(g1.stopped());
         assert!(!g2.stopped(), "别的会话不受影响");
         assert!(!g3.stopped(), "后台实例不受影响");
+    }
+
+    /// 同会话两条并行交互执行（例如主回合 + 任务卡执行同时跑）：
+    /// 置位数量必须是 2，前端停止回显照此显示「已停 N 条」。
+    #[test]
+    fn flag_session_stopped_counts_two_parallel_in_same_session() {
+        let app = mock_handle();
+        let g1 = super::StopGuard::new(&app, true, Some("t1-par-sess".into()));
+        let g2 = super::StopGuard::new(&app, true, Some("t1-par-sess".into()));
+        let g3 = super::StopGuard::new(&app, true, Some("t1-par-other".into()));
+        let g4 = super::StopGuard::new(&app, false, Some("t1-par-sess".into()));
+        let n = super::flag_session_stopped(&app, Some("t1-par-sess")).expect("锁正常应 Ok");
+        assert_eq!(n, 2, "同会话两条并行交互实例都应置位并计数");
+        assert!(g1.stopped() && g2.stopped(), "两条同会话并行实例都必须停");
+        assert!(!g3.stopped(), "别的会话不受影响");
+        assert!(!g4.stopped(), "后台实例不受影响");
     }
 
     /// 不存在/已超时的确认请求 → Err

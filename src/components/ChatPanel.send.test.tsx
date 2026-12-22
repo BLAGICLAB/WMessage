@@ -94,6 +94,14 @@ beforeEach(() => {
   // （如 /stop 后端裁决用例）会泄漏进后续用例
   mocks.invokeMock.mockImplementation(chatDefaultInvoke);
   mocks.listenMock.mockClear();
+  // 个别用例会替换 listenMock 实现（如确认弹窗监听者断言），不清掉会泄漏进
+  // 后续用例——这里恢复「按事件名捕获回调」的基线实现
+  mocks.listenMock.mockImplementation(async (event: string, cb: unknown) => {
+    ((mocks.listeners[event] ??= []) as Array<typeof cb>).push(
+      cb as (e: { payload: Record<string, unknown> }) => void,
+    );
+    return () => {};
+  });
   mocks.askMock.mockReset();
   mocks.askMock.mockResolvedValue(true);
   writeTextMock.mockClear();
@@ -934,5 +942,524 @@ describe("ChatPanel", () => {
     await act(async () => {});
     expect(events).not.toContain("bot-confirm");
     expect(events).toContain("bot-chat-delta");
+  });
+
+  // ── 多会话 / 本地提示瞬态 / 停止回显 / 草稿隔离（I 族四卡缺口补测） ──
+
+  it("/compact 消息少于 2 条：只提示「消息太少，暂无需压缩」，不调压缩与落库", async () => {
+    const user = userEvent.setup();
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/compact ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(
+      await screen.findByText("消息太少，暂无需压缩"),
+    ).toBeInTheDocument();
+    // 提示行不是模型答复形态：没有活体指示与工具折叠行
+    expect(screen.queryByText(/正在思考/)).toBeNull();
+    expect(screen.queryByText(/调用工具/)).toBeNull();
+    expect(
+      mocks.invokeMock.mock.calls.some((c) => c[0] === "bot_compact"),
+    ).toBe(false);
+    expect(
+      mocks.invokeMock.mock.calls.some(
+        (c) =>
+          c[0] === "bot_history_replace_summary" || c[0] === "bot_history_save",
+      ),
+    ).toBe(false);
+    expect(input).toHaveValue("");
+  });
+
+  it("/retry 没有用户消息：只提示「没有可重试的消息」，不调截尾与重放", async () => {
+    const user = userEvent.setup();
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/retry ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("没有可重试的消息")).toBeInTheDocument();
+    expect(screen.queryByText(/正在思考/)).toBeNull();
+    expect(
+      mocks.invokeMock.mock.calls.some(
+        (c) =>
+          c[0] === "bot_history_drop_after" || c[0] === "bot_chat",
+      ),
+    ).toBe(false);
+  });
+
+  it("本地提示纯瞬态：/compact 与 /retry 提示重挂载即消失并回引导卡，不进载荷", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/compact ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByText("消息太少，暂无需压缩");
+    await user.type(input, "/retry ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("没有可重试的消息")).toBeInTheDocument();
+    // 提示行没有活体指示、没有工具折叠行、没有「正在思考」字样
+    expect(screen.queryByText(/正在思考/)).toBeNull();
+    expect(screen.queryByText(/调用工具/)).toBeNull();
+
+    // 重挂载（聊天页重载的等效动作）→ 提示消失，空会话回到引导卡
+    unmount();
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    expect(screen.queryByText("消息太少，暂无需压缩")).toBeNull();
+    expect(screen.queryByText("没有可重试的消息")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "列出我当前的任务" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/问我任务、进度、安排/)).toBeInTheDocument();
+
+    // 再发一条正常消息：提示原文不得进入 bot_chat 载荷，正常回合零落库
+    const input2 = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input2, "刚才那条提示写的是什么？");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith(
+        "bot_chat",
+        expect.objectContaining({ content: "刚才那条提示写的是什么？" }),
+      );
+    });
+    const chatCalls = mocks.invokeMock.mock.calls.filter(
+      (c) => c[0] === "bot_chat",
+    );
+    const payload = JSON.stringify(chatCalls[chatCalls.length - 1]?.[1]);
+    expect(payload).not.toContain("消息太少，暂无需压缩");
+    expect(payload).not.toContain("没有可重试的消息");
+    expect(
+      mocks.invokeMock.mock.calls.some((c) => c[0] === "bot_history_save"),
+    ).toBe(false);
+  });
+
+  it("/clean 成功：调 bot_history_clear，消息区清空露出引导卡，左栏条目仍在", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page")
+        return {
+          rows: [
+            { msgId: "h1", role: "user", content: "第一问" },
+            { msgId: "h2", role: "assistant", content: "第一答" },
+          ],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("第一问")).toBeInTheDocument();
+    expect(screen.getByText("第一答")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/clean ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_clear", {
+        sessionId: "s1",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("第一问")).toBeNull();
+    });
+    expect(screen.queryByText("第一答")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "列出我当前的任务" }),
+    ).toBeInTheDocument();
+    expect(railSession("默认会话")).toBeInTheDocument();
+  });
+
+  it("/compact 成功：摘要行替换原历史，以「📦 上下文已压缩（原 N 条消息）：」开头", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page")
+        return {
+          rows: [
+            { msgId: "h1", role: "user", content: "第一问" },
+            { msgId: "h2", role: "assistant", content: "第一答" },
+          ],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      if (cmd === "bot_history_replace_summary") return { msgId: "sum1" };
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("第一问")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/compact ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_compact", {
+        sessionId: "s1",
+      });
+    });
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith(
+        "bot_history_replace_summary",
+        {
+          sessionId: "s1",
+          msgIds: ["h1", "h2"],
+          content: "📦 上下文已压缩（原 2 条消息）：\n压缩后的摘要",
+        },
+      );
+    });
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(
+        "📦 上下文已压缩（原 2 条消息）：",
+      );
+    });
+    expect(document.body.textContent).toContain("压缩后的摘要");
+    expect(screen.queryByText("第一问")).toBeNull();
+    expect(screen.queryByText("第一答")).toBeNull();
+    expect(screen.queryByText(/压缩上下文中/)).toBeNull();
+    expect(input).toHaveValue("");
+  });
+
+  it("/retry 成功：先截尾到最近用户行，再以同 clientMsgId 重放这一轮", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_history_load_page")
+        return {
+          rows: [
+            { msgId: "h1", role: "user", content: "第一问" },
+            { msgId: "h2", role: "assistant", content: "第一答" },
+          ],
+          hasMore: false,
+          oldestOrd: 0,
+        };
+      if (cmd === "bot_chat")
+        return { text: "重新生成的答复", taskRefs: [] };
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    expect(await screen.findByText("第一答")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "/retry ");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_drop_after", {
+        sessionId: "s1",
+        msgId: "h1",
+      });
+    });
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith(
+        "bot_chat",
+        expect.objectContaining({
+          sessionId: "s1",
+          content: "第一问",
+          clientMsgId: "h1",
+        }),
+      );
+    });
+    const calls = mocks.invokeMock.mock.calls;
+    const dropIdx = calls.findIndex((c) => c[0] === "bot_history_drop_after");
+    const chatIdx = calls.findIndex((c) => c[0] === "bot_chat");
+    expect(dropIdx).toBeGreaterThanOrEqual(0);
+    expect(chatIdx).toBeGreaterThan(dropIdx);
+    await act(async () => {
+      for (const cb of mocks.listeners["bot-msg-upserted"] ?? []) {
+        cb({
+          payload: {
+            sessionId: "s1",
+            msgId: "h3",
+            role: "assistant",
+            content: "重新生成的答复",
+            turnStatus: "completed",
+          },
+        });
+      }
+    });
+    expect(await screen.findByText("重新生成的答复")).toBeInTheDocument();
+  });
+
+  it("首轮自动改名：新对话发首条消息后改成前 20 字，没发过的仍是「新对话」", async () => {
+    const user = userEvent.setup();
+    let created = 0;
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        void args;
+        if (cmd === "bot_session_create") {
+          created += 1;
+          return created === 1
+            ? { id: "s-new", title: "新对话" }
+            : { id: "s-new2", title: "新对话" };
+        }
+        return chatDefaultInvoke(cmd);
+      },
+    );
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    await user.click(screen.getByText("新建对话"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "新对话",
+      );
+    });
+    const longText = "第一句用来触发自动改名的超长消息一二三四五六七八九十";
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, longText);
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_session_rename", {
+        id: "s-new",
+        title: longText.slice(0, 20),
+      });
+    });
+    const short = longText.slice(0, 20);
+    expect(short.length).toBe(20);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        short,
+      );
+    });
+    expect(rail().getByText(short)).toBeInTheDocument();
+    expect(railSession("默认会话")).toBeInTheDocument();
+
+    // 再建一条不发消息：它仍是「新对话」，发过的条目保持改名后的标题
+    await user.click(screen.getByText("新建对话"));
+    await waitFor(() => {
+      expect(created).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "新对话",
+      );
+    });
+    expect(rail().getByText("新对话")).toBeInTheDocument();
+    expect(rail().getByText(short)).toBeInTheDocument();
+
+    // 点回旧会话：头部标题跟着切
+    await user.click(railSession("默认会话"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "默认会话",
+      );
+    });
+  });
+
+  it("删除会话：先弹系统原生确认，取消保留条目与草稿，确定后删会话并清草稿", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load")
+        return [
+          { id: "s1", title: "默认会话" },
+          { id: "s2", title: "另一个" },
+        ];
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    // 给 s2 留一份草稿再切回 s1
+    await user.click(railSession("另一个"));
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await waitFor(() => expect(input).toHaveValue(""));
+    await user.type(input, "BBB 未发送");
+    await waitFor(() => {
+      expect(localStorage.getItem("wmessage-chat-drafts") ?? "").toContain(
+        "BBB 未发送",
+      );
+    });
+    await user.click(railSession("默认会话"));
+    await waitFor(() => expect(input).toHaveValue(""));
+    const s2Row = railSession("另一个").closest("div");
+    expect(s2Row).not.toBeNull();
+
+    // 取消：确认框文案 + 原生选项，条目与草稿都保留
+    mocks.askMock.mockResolvedValueOnce(false);
+    await user.hover(s2Row as HTMLElement);
+    await user.click(within(s2Row as HTMLElement).getByTitle("删除此对话"));
+    await waitFor(() => {
+      expect(mocks.askMock).toHaveBeenCalledWith(
+        "删除对话「另一个」？消息记录一并删除。",
+        {
+          title: "确认操作",
+          kind: "warning",
+          okLabel: "确定",
+          cancelLabel: "取消",
+        },
+      );
+    });
+    expect(
+      mocks.invokeMock.mock.calls.some((c) => c[0] === "bot_session_delete"),
+    ).toBe(false);
+    expect(rail().queryByText("另一个")).toBeInTheDocument();
+    expect(localStorage.getItem("wmessage-chat-drafts") ?? "").toContain(
+      "BBB 未发送",
+    );
+
+    // 确定：删会话，条目消失，被删会话的草稿一并清掉
+    mocks.askMock.mockResolvedValueOnce(true);
+    await user.click(within(s2Row as HTMLElement).getByTitle("删除此对话"));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("bot_session_delete", {
+        id: "s2",
+      });
+    });
+    await waitFor(() => {
+      expect(rail().queryByText("另一个")).toBeNull();
+    });
+    await waitFor(() => {
+      const drafts = JSON.parse(
+        localStorage.getItem("wmessage-chat-drafts") ?? "{}",
+      ) as Record<string, unknown>;
+      expect(drafts).not.toHaveProperty("s2");
+      expect(JSON.stringify(drafts)).not.toContain("BBB 未发送");
+    });
+  });
+
+  it("草稿含附件与任务引用：按会话隔离并随草稿落盘，重挂载后各自恢复", async () => {
+    const user = userEvent.setup();
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_sessions_load")
+        return [
+          { id: "s1", title: "默认会话" },
+          { id: "s2", title: "另一个" },
+        ];
+      return chatDefaultInvoke(cmd);
+    });
+    const props = {
+      ...defaultProps,
+      tasks: [
+        { id: "t1", title: "写周报", column: "todo" as const },
+        { id: "t2", title: "改文档", column: "todo" as const },
+      ],
+    };
+    const readDrafts = () =>
+      JSON.parse(localStorage.getItem("wmessage-chat-drafts") ?? "{}") as Record<
+        string,
+        { text: string; files: string[]; refs: { id: string; title: string }[] }
+      >;
+    const { unmount } = render(<ChatPanel {...props} />);
+    await screen.findAllByText("默认会话");
+    // s1：拖入附件 + 右侧栏引用任务
+    const handler = mocks.dragDropHandlers[mocks.dragDropHandlers.length - 1];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      await handler({
+        payload: {
+          type: "drop",
+          paths: ["/tmp/a.docx"],
+          position: { x: 0, y: 0 },
+        },
+      });
+    });
+    expect(await screen.findByTitle("/tmp/a.docx")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "展开右侧栏" }));
+    const ctxRail = within(
+      screen.getByRole("complementary", { name: "上下文侧栏" }),
+    );
+    await user.click(ctxRail.getByRole("button", { name: "引用任务：改文档" }));
+    expect(screen.getByTitle("改文档")).toBeInTheDocument();
+    const s1Draft = {
+      text: "",
+      files: ["/tmp/a.docx"],
+      refs: [{ id: "t2", title: "改文档" }],
+    };
+    await waitFor(() => {
+      expect(readDrafts()).toEqual({ s1: s1Draft });
+    });
+
+    // 切到 s2：看不到 s1 的附件与引用；s2 草稿独立落盘
+    await user.click(railSession("另一个"));
+    const input2 = screen.getByPlaceholderText(/和机器人说点什么/);
+    await waitFor(() => expect(input2).toHaveValue(""));
+    expect(screen.queryByText(/a\.docx/)).toBeNull();
+    expect(screen.queryByTitle("改文档")).toBeNull();
+    await user.type(input2, "BBB 未发送");
+    await waitFor(() => {
+      expect(readDrafts()).toEqual({
+        s1: s1Draft,
+        s2: { text: "BBB 未发送", files: [], refs: [] },
+      });
+    });
+
+    // 卸载重挂载：上次停在 s2 → s2 草稿恢复；切回 s1 → 附件与引用都还在
+    unmount();
+    render(<ChatPanel {...props} />);
+    await screen.findAllByText("默认会话");
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText(/和机器人说点什么/),
+      ).toHaveValue("BBB 未发送");
+    });
+    expect(screen.queryByTitle("/tmp/a.docx")).toBeNull();
+    expect(screen.queryByTitle("改文档")).toBeNull();
+    await user.click(railSession("默认会话"));
+    await waitFor(() => {
+      expect(screen.getByTitle("/tmp/a.docx")).toBeInTheDocument();
+    });
+    expect(screen.getByTitle("改文档")).toBeInTheDocument();
+  });
+
+  it("停止回显：⏹ 已停 N 条贴在输入区上方不在消息流，已流出正文保留，下一轮即消失", async () => {
+    const user = userEvent.setup();
+    let releaseChat!: (v: { text: string; taskRefs: [] }) => void;
+    const chatGate = new Promise<{ text: string; taskRefs: [] }>((r) => {
+      releaseChat = r;
+    });
+    let chatCount = 0;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_chat") {
+        chatCount += 1;
+        if (chatCount === 1) return chatGate;
+        return { text: "第二轮回复", taskRefs: [] };
+      }
+      if (cmd === "bot_stop") return 2;
+      return chatDefaultInvoke(cmd);
+    });
+    render(<ChatPanel {...defaultProps} />);
+    await screen.findAllByText("默认会话");
+    const input = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input, "长时间任务");
+    await user.keyboard("{Enter}");
+    await screen.findByTitle("停止当前回复");
+    // 流式正文先流出来
+    await act(async () => {
+      for (const cb of mocks.listeners["bot-chat-delta"] ?? []) {
+        cb({ payload: { sessionId: "s1", text: "已流出的半截正文" } });
+      }
+    });
+    expect(await screen.findByText(/已流出的半截正文/)).toBeInTheDocument();
+    await user.click(screen.getByTitle("停止当前回复"));
+    const notice = await screen.findByTitle("本会话被置停止标志的执行条数");
+    expect(notice.textContent).toContain("⏹ 已停 2 条");
+    expect(mocks.invokeMock).toHaveBeenCalledWith("bot_stop", {
+      sessionId: "s1",
+    });
+    // 不在消息流里：在 chat-scroll 之外、输入框之前
+    expect(screen.getByTestId("chat-scroll").contains(notice)).toBe(false);
+    const ta = screen.getByPlaceholderText(/回复中…/);
+    expect(
+      notice.compareDocumentPosition(ta) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    // 已流出的正文保留在原助手气泡里
+    expect(screen.getByText(/已流出的半截正文/)).toBeInTheDocument();
+
+    // 收尾这一轮后在途结束；开始下一轮后停止反馈行消失
+    await act(async () => {
+      releaseChat({ text: "第一轮回复", taskRefs: [] });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText(/和机器人说点什么/),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTitle("本会话被置停止标志的执行条数"),
+    ).toBeInTheDocument();
+    const input2 = screen.getByPlaceholderText(/和机器人说点什么/);
+    await user.type(input2, "下一轮");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(chatCount).toBe(2);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTitle("本会话被置停止标志的执行条数"),
+      ).toBeNull();
+    });
   });
 });

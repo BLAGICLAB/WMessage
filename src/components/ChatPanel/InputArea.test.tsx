@@ -1,7 +1,7 @@
 // 输入卡底栏的渲染契约：思考模式选项文案、发送/停止键在卡内、
 // 放不下时逐级图标化（推理强度 → 授权 → 模型，单行不换行、无 ⋯ 菜单）。
 
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InputArea } from "./InputArea";
 
@@ -349,5 +349,33 @@ describe("InputArea 授权模式与模型下拉文案", () => {
       delete (globalThis as unknown as { ResizeObserver?: unknown })
         .ResizeObserver;
     }
+  });
+});
+
+describe("InputArea 斜杠命令补全", () => {
+  it("键入 / 浮出恰四条命令与说明，无 /help", () => {
+    renderInput({ input: "/", slashDismissed: false });
+    for (const [cmd, desc] of [
+      ["/stop", "停止当前回复"],
+      ["/compact", "压缩对话上下文"],
+      ["/clean", "清空当前对话"],
+      ["/retry", "重新生成上一条回复"],
+    ] as const) {
+      expect(screen.getByText(cmd)).toBeInTheDocument();
+      expect(screen.getByText(desc)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("/help")).toBeNull();
+  });
+
+  it("输入前缀只留匹配项，Tab 把选中命令补全进输入框", () => {
+    const setInput = vi.fn();
+    renderInput({ input: "/c", slashDismissed: false, setInput });
+    expect(screen.getByText("/compact")).toBeInTheDocument();
+    expect(screen.getByText("/clean")).toBeInTheDocument();
+    expect(screen.queryByText("/stop")).toBeNull();
+    expect(screen.queryByText("/retry")).toBeNull();
+    const ta = screen.getByPlaceholderText("和机器人说点什么");
+    fireEvent.keyDown(ta, { key: "Tab" });
+    expect(setInput).toHaveBeenCalledWith("/compact ");
   });
 });

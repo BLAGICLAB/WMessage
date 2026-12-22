@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SUBAGENT_STATUS, execTaskDedup } from "./constants";
+import { SLASH_COMMANDS, SUBAGENT_STATUS, execTaskDedup } from "./constants";
 
 describe("execTaskDedup.shouldSkip（窗口去重 + prune）", () => {
   it("首调放行；窗口内重复跳过；超窗再放行", () => {
@@ -40,5 +40,17 @@ describe("SUBAGENT_STATUS（子 agent 六态共享标签）", () => {
     });
     const labels = Object.values(SUBAGENT_STATUS).map((v) => v.label);
     expect(new Set(labels).size).toBe(labels.length);
+  });
+});
+
+describe("SLASH_COMMANDS（斜杠命令清单）", () => {
+  it("恰为四条：/stop /compact /clean /retry，各有说明且没有 /help", () => {
+    expect(SLASH_COMMANDS).toEqual([
+      { cmd: "/stop", description: "停止当前回复" },
+      { cmd: "/compact", description: "压缩对话上下文" },
+      { cmd: "/clean", description: "清空当前对话" },
+      { cmd: "/retry", description: "重新生成上一条回复" },
+    ]);
+    expect(SLASH_COMMANDS.some((c) => c.cmd === "/help")).toBe(false);
   });
 });
