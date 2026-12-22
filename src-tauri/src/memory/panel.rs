@@ -1208,6 +1208,49 @@ mod tests {
     }
 
     #[test]
+    fn import_exported_file_merges_existing_rows_without_embedding() {
+        // 导出端：一条无向量记忆（降级期写入/老数据），导出的 embedding 为 null
+        let src = mem_db();
+        insert(
+            &src,
+            &new_item("fact", "验收时先开日志再看界面", "user_stated"),
+            None,
+            1_100,
+        );
+        let file = export_core(&store::load_all(&src).unwrap(), 2_000);
+        let json = serde_json::to_string_pretty(&file).unwrap();
+        assert!(json.contains("\"embedding\": null"), "无向量行导出为 null");
+
+        // 目标库已有同一条无向量行；导入端现场重算向量后应合并并回填，不重复插行
+        let dest = mem_db();
+        insert(
+            &dest,
+            &new_item("fact", "验收时先开日志再看界面", "user_stated"),
+            None,
+            1_000,
+        );
+        let r = import_core(
+            &dest,
+            &json,
+            &|_| Some(onehot(0)),
+            3_000,
+            &store::StoreParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            MemImportReport {
+                inserted: 0,
+                merged: 1,
+                skipped: 0,
+            }
+        );
+        let all = store::load_all(&dest).unwrap();
+        assert_eq!(all.len(), 1, "无向量既有行不得因导入重复新增");
+        assert!(all[0].embedding.is_some(), "合并时回填向量");
+    }
+
+    #[test]
     fn import_exported_file_semantically_dedups_against_existing_rows() {
         // 导出端：两条带向量的记忆；导出 JSON 必须带向量（跨机导入不丢语义检索）
         let src = mem_db();

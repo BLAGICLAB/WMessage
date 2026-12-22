@@ -415,7 +415,13 @@ pub fn insert_item_with(
         let mut best: Option<(f64, &MemItem)> = None;
         let mut hints: Vec<(f64, &MemItem)> = Vec::new();
         for m in &all {
-            if let Some(c) = cosine(Some(emb), m.embedding.as_deref()) {
+            // 既有行无向量（老数据 / 降级期写入）时算不出余弦：内容完全相同
+            // 就按 cos=1 走合并并回填这次的新向量，否则导入自己导出的 JSON
+            // 会把这些无向量行再插一遍
+            let c = cosine(Some(emb), m.embedding.as_deref()).or_else(|| {
+                (m.embedding.is_none() && m.content.trim() == item.content.trim()).then_some(1.0)
+            });
+            if let Some(c) = c {
                 if c >= p.dedup_merge {
                     if best.is_none_or(|(s, _)| c > s) {
                         best = Some((c, m));

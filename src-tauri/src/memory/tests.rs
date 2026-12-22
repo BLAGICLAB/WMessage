@@ -109,6 +109,43 @@ fn dedup_low_cosine_inserts_without_hint() {
 }
 
 #[test]
+fn dedup_merges_exact_content_when_existing_row_has_no_embedding() {
+    let conn = mem_db();
+    let now = 1_000_000;
+    let mut legacy = item("fact", "验收时先开日志再看界面");
+    legacy.tags = vec!["验收顺序".into()];
+    let (r1, _) = store::insert_item(&conn, &legacy, None, now).unwrap();
+    let InsertOutcome::Inserted(first) = r1 else {
+        panic!("无向量首条应插入")
+    };
+    // 既有行无向量：带向量且内容完全相同的新条目按 cos=1 合并并回填向量
+    let (r2, hints) = store::insert_item(
+        &conn,
+        &item("fact", "验收时先开日志再看界面"),
+        Some(&onehot(0)),
+        now + 1,
+    )
+    .unwrap();
+    assert!(hints.is_empty());
+    let InsertOutcome::Merged { item: merged, .. } = r2 else {
+        panic!("内容相同的无向量行应合并")
+    };
+    assert_eq!(merged.id, first.id);
+    let rows = store::load_all(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "合并不新增行");
+    assert!(rows[0].embedding.is_some(), "合并时回填向量");
+    // 内容不同仍正常插入（区别于无向量降级模式整段跳过去重）
+    let (r3, _) = store::insert_item(
+        &conn,
+        &item("fact", "无关的另一条"),
+        Some(&onehot(1)),
+        now + 2,
+    )
+    .unwrap();
+    assert!(matches!(r3, InsertOutcome::Inserted(_)));
+}
+
+#[test]
 fn dedup_skipped_in_degraded_mode() {
     let conn = mem_db();
     let now = 1_000_000;
