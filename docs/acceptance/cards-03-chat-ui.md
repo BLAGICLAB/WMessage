@@ -26,7 +26,7 @@
   6. 【可核对】`sqlite3 "~/Library/Application Support/com.renshi.wmessage/wmessage.db" "select session_id, role, substr(content,1,12) from bot_messages order by created_at"` 中两条会话的用户行分别落在各自 session_id 下，互不串台。
 - **证据**：截图（左栏两条条目 + `/` 补全列表 + 删除确认弹窗）+ `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 片段（检索命令：`grep -F "llm.request" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "llm.request" src-tauri/src` 确认事件名还在源码里；斜杠命令清单以 `src/components/ChatPanel/constants.ts` 的 SLASH_COMMANDS 为准，条目数或文案对不上就是卡片过期。
-- **缺口补验**：斜杠命令 /compact /retry /clean、删除确认 60s 超时自动拒未验 —— 补验点：①消息少于 2 条时 `/compact` 只给「消息太少，暂无需压缩」不压缩；②无用户消息时 `/retry` 只给「没有可重试的消息」；③「60s 超时自动拒」**不属本卡**：会话删除走系统原生对话框（`src/lib/useConfirm.ts`），没有 60s 倒计时，60s 自动拒是 ACC-I-12 ConfirmMap 的口径，在该卡验。
+- **缺口补验**：斜杠命令 /compact /retry /clean、删除确认 60s 超时自动拒未验 —— 补验点：①消息少于 2 条时 `/compact` 只给「消息太少，暂无需压缩」不压缩；②无用户消息时 `/retry` 只给「没有可重试的消息」；③「60s 超时自动拒」**不属本卡**：会话删除走系统原生对话框（`src/lib/useConfirm.ts`），没有 60s 倒计时，60s 自动拒是 ACC-I-12 ConfirmMap 的口径，在该卡验。**2026-12-22 第二十四批实机 PASS（判据 1-6 + 缺口补验全部通过）**：L1 缺口先由 `6247d02f` 补齐（`constants.test.ts` 恰四条无 /help、`InputArea.test.tsx` 键入 `/` 四条与说明及 `/c` 前缀 + Tab 补全、`ChatPanel.send.test.tsx` 斜杠命令/删除确认/草稿/停止回显等用例）；实机 A 会话 26 字消息标题自动改前 20 字、B 会话工具回合、另建空会话 C 保持「新对话」+3 引导短语，点 A/B 头部与气泡互切；`/` 补全四条带说明无 `/help`；`/clean` 清空露引导卡且左栏条目仍在；`/compact` 少于 2 条给「消息太少，暂无需压缩」；`/retry` 无用户消息给「没有可重试的消息」；`/compact` 成功（会话「压缩测试第一问」）只剩「📦 上下文已压缩（原 2 条消息）： B24 后台摘要：讨论要点与待办事项」；`/retry` 成功（会话「重试测试问题」）重新出答复、MockGW 两次同内容请求；原生确认弹窗（标题「确认操作」，按钮 取消/确定）取消保留 C 条目与 2 气泡、确定删除 B（railCount 133→132，与 I-21 步骤 6 同一操作）；bot.log trace 895（A `llm.request`/`llm.response`）与 896（B 两次 `llm.request` + `tool.call`/`tool.return`）；DB 行按 session_id 分会话不串台。口径：另建空会话 C 验「没发过仍新对话」（与 I-02 共用）；B 早前误发 `//compact` 普通消息不影响判据；60s 自动拒不属本卡。证据：`docs/realmachine-c11-batch24-2026-12-22.md` §二、`batch24/i01-*.json`、`artifacts/b24-i01-*`、`artifacts/b24-shots/i01-*`。
 
 ### ACC-I-02 · 本地提示是纯瞬态
 
@@ -47,7 +47,7 @@
   5. 【可审计】`"~/Library/Application Support/com.renshi.wmessage/bot.log"` 中第 3 步只有 1 条 `llm.request` —— 提示不是一条对话内容，不会引发额外请求。
 - **证据**：截图（提示行 + 重载后的同一会话）+ `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 片段（检索命令：`grep -F "llm.request" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）+ sqlite 查询输出
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "llm.request" src-tauri/src` 确认事件名还在源码里；提示是否落库看 `src-tauri/src/db/bot_history.rs` 的整段覆盖写与前端 `src/components/ChatPanel/useChatSend.ts` 的 `!m.hint` 过滤。
-- **缺口补验**：只覆盖停止回显；/compact 不足 /retry 不可重试等提示不落库未验 —— 补验点：在「消息少于 2 条」的会话触发 `/compact`、在「没有用户消息」的会话触发 `/retry`，各自重复第 2–4 步（重载后提示消失 + 库查询 0 行 + 模型复述里没有提示原文）。
+- **缺口补验**：只覆盖停止回显；/compact 不足 /retry 不可重试等提示不落库未验 —— 补验点：在「消息少于 2 条」的会话触发 `/compact`、在「没有用户消息」的会话触发 `/retry`，各自重复第 2–4 步（重载后提示消失 + 库查询 0 行 + 模型复述里没有提示原文）。**2026-12-22 第二十四批实机 PASS（判据 1-5 + 缺口补验全部通过）**：L1 缺口先由 `6247d02f` 补齐（`ChatPanel.send.test.tsx` 三本地提示纯瞬态/不进载荷/零 save、`/compact` 不足与 `/retry` 无消息各例）；实机空会话 C 依次 `/stop` `/compact` `/retry` 出现三行本地提示（无 live/thinking/tools）；重载后提示全部消失、同一会话 lastSid 仍 `f315096c…` 且回到空会话 3 引导短语（⌘R 在生产 webview 不触发重载，改 Web Inspector location.reload；重载后落回首页需点导航「聊天」回会话）；DB 三提示短语计数均 0；第 3 步发「刚才那条提示写的是什么？」→ 答复「我看不到任何本地提示，只有你这条问题。」，MockGW 请求 9 `last_user_probe_hits=[]`/`system_probe_hits=[]`，bot.log trace 901 仅 1 条 `llm.request`；第 4 步在途再发首次实机暴露流式残影缺陷（提示排在流式气泡后），当批修复 `c35f9401` 后新会话 `73831433…` 复验通过：流式中再发 → 提示气泡（无 live/thinking/tools）排在流式气泡前，终态 3 气泡 user/hint/完整终稿无残影重复、stopBtn 消失、输入框保留被拒文本；MockGW 请求 10→11 仅 +1、trace 903 仅 1 条 `llm.request`、DB 快照仅 user+assistant 2 行且提示/再发文本计数 0。证据：`docs/realmachine-c11-batch24-2026-12-22.md` §二/§三、`batch24/i02-*.json`、`artifacts/b24-i02-*`、`artifacts/b24-shots/i02-*`。
 
 ### ACC-I-03 · 停止有回显：停了多少条
 
@@ -69,7 +69,7 @@
   6. 【可审计】`"~/Library/Application Support/com.renshi.wmessage/bot.log"` 出现一行 `bot_stop | session: <会话 id>`（检索命令：`grep -F "bot_stop" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）。
 - **证据**：截图（输入区上方的停止反馈行 + 保留正文的助手气泡）+ `"~/Library/Application Support/com.renshi.wmessage/bot.log"` 片段（检索命令：`grep -F "bot_stop" "~/Library/Application Support/com.renshi.wmessage/bot.log" | tail -20`）
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——用 `grep -F "bot_stop" src-tauri/src` 确认停止留痕与置位计数还在源码里（`src-tauri/src/bot_slash.rs`）；反馈行位置看 `src/components/ChatPanel/ChatPanel.tsx` 的 stopNotice 渲染块。
-- **缺口补验**：—（本行历史覆盖度为「全」，本次只补实机留证；补验点：停止计数 N 与 `bot_stop` 返回值一致——同会话并行两条执行时 N = 2，界面上不得显示 1）。
+- **缺口补验**：—（本行历史覆盖度为「全」，本次只补实机留证；补验点：停止计数 N 与 `bot_stop` 返回值一致——同会话并行两条执行时 N = 2，界面上不得显示 1）。**2026-12-22 第二十四批实机 PASS（判据 1-6 全过；缺口补验口径见下）**：L1 缺口先由 `6247d02f` 补齐（`ChatPanel.send.test.tsx` 停止回显条数/不报 0/回显位于输入卡正上方/下一轮消失/已流出正文保留；`bot_slash.rs` 新增 `bot_stop` 审计行守卫与 `flag_session_stopped_counts_two_parallel_in_same_session`）；实机新会话 `2a08bc8f…` 慢流式 13:44:38 点停止键：`stopNotice`「⏹ 已停 1 条」位于输入卡正上方（y=709 紧贴消息区底 y=709、textarea y=747、inScroll=false），气泡保留已流出正文「B24I03停止保留正文A段。B ⏹ 已停止」；bot.log 13:44:38.741 `bot_stop` 含 session `2a08bc8f7cd7414481f19c1e99f6458c`、trace 904 `trace.complete status=stopped ms=2124`；下一轮「B24I03下一轮 继续」在途与终态 stopNotice 均 None（4 气泡终稿正常，trace 905 ms=8439）；空闲时 UI 渲染发送键而非停止键，以 `/stop` 斜杠命令走同一 `bot_stop` 路径验证「当前对话没有进行中的回复」且无「已停 0 条」；口径：bot.log 实际格式为 `INFO | bot_stop | detail=session: <会话 id>`（含 `bot_stop` 与 session id）；同会话并行两条交互执行在现有 UI/后端路径无法自然构造（N=2 实机未构造），由 L1 `flag_session_stopped_counts_two_parallel_in_same_session` 与 `bot_stop_returns_the_stopped_count` 覆盖，界面 N 直接取 `bot_stop` 返回值（`src/components/ChatPanel/useChatSessionActions.ts:388-393`）。证据：`docs/realmachine-c11-batch24-2026-12-22.md` §二/§三、`batch24/i03-*.json`、`artifacts/b24-i03-evidence.txt`、`artifacts/b24-shots/i03-*`。
 
 ### ACC-I-04 · 会话锁被占时的拒答不当成答复
 
@@ -464,7 +464,7 @@
   7. 【可核对】待发附件与待发任务引用同样按会话隔离并随草稿一起落盘（`files` / `refs` 两段不丢）。
 - **证据**：截图（A/B 两个会话的输入框内容）+ DevTools Application 面板里的 `wmessage-chat-drafts`
 - **失败处置**：先分清「应用坏了」还是「卡片过期」——草稿读写看 `src/components/ChatPanel/chatDrafts.ts`（键名 `wmessage-chat-drafts`、空草稿剪除、脏数据归一）。
-- **缺口补验**：—（本行历史覆盖度为「全」；补验点：第 4 步要**完全退出应用**再启动（重载只验到浏览器存储）；第 6 步要确认删的是「有草稿」的那条会话）。
+- **缺口补验**：—（本行历史覆盖度为「全」；补验点：第 4 步要**完全退出应用**再启动（重载只验到浏览器存储）；第 6 步要确认删的是「有草稿」的那条会话）。**2026-12-22 第二十四批实机 PASS（判据 1-7 + 缺口补验通过）**：L1 缺口先由 `6247d02f` 补齐（`ChatPanel.send.test.tsx` 草稿含附件与任务引用按会话隔离并随草稿落盘/重挂载恢复、删除会话连清草稿，新建 `chatDrafts.test.ts` 4 例：空草稿剪除与三段原样读回/坏 JSON 归一/脏字段归一/写失败静默）；实机 A 新会话 `77b19d8e…` 带任务引用（B24I21 引用任务）+ 原生选文件 `b24-draft-attach.txt` + 文本「AAA 未发送」，localStorage `wmessage-chat-drafts` A 键 `{text,files,refs}` 三段齐；B 会话初始无键（空草稿不落盘），加引用（B24I03 逐步执行慢任务）+「BBB 未发送」后 B 键独立存在，来回切 A/B 草稿与 chip 不串台；设置叠层返回与切首页再回聊天草稿仍在（主窗 ChatPanel 常挂载 hidden 切换，未真正卸载）；Cmd+Q 完全退出（bot.log 13:48:19.342 `app_exit_cleanup | api_stopped=true …`）后重启，A 文本+附件/引用 chip、B 文本+引用 chip 全复原（实际 WebKit 数据源 `~/Library/WebKit/wmessage/…/nkrT…/LocalStorage/localstorage.sqlite3` 快照含 A/B 两键）；发送 A 后输入框与 chips 清空、A 键移除，用户气泡与 MockGW 请求 15 载荷含 `[附件文件]` 路径块与 `[已选任务]` id/标题块，trace 906 正常答复；切 B 删除并点原生确定后 B 从栏消失（railCount 133→132）、B 键移除。口径：步骤 3「面板被卸载」在主窗口常挂载下只能验到草稿保留，真正卸载由步骤 4 完全退出重启 + L1 重挂载恢复用例覆盖；证据：`docs/realmachine-c11-batch24-2026-12-22.md` §二/§三、`batch24/i21-*.json`、`artifacts/b24-i21-*`、`artifacts/b24-shots/i21-*`。
 
 ### ACC-I-22 · 空会话引导
 
