@@ -46,3 +46,63 @@ fn perm_mode_retired_values_fall_back_to_ask() {
     assert_eq!(PermMode::from_cfg(None), PermMode::Ask);
     assert_eq!(PermMode::Ask.as_str(), "ask");
 }
+
+/// 白名单外授权分流（ACC-G-02）：yolo 直接放行不弹窗；ask 落弹窗/分类器；
+/// 单工具 allow 规则优先于全局档位（ask 档下也直接放行）。
+#[test]
+fn outside_allowlist_action_routes_rule_yolo_ask() {
+    assert_eq!(
+        outside_allowlist_action(None, PermMode::Yolo),
+        OutsideAllowlistAction::YoloAllow,
+        "yolo 档白名单外直接放行（不弹窗）"
+    );
+    assert_eq!(
+        outside_allowlist_action(None, PermMode::Ask),
+        OutsideAllowlistAction::AskConfirm,
+        "ask 档白名单外走授权窗"
+    );
+    assert_eq!(
+        outside_allowlist_action(Some(ToolRuleAction::Allow), PermMode::Ask),
+        OutsideAllowlistAction::RuleAllow,
+        "allow 规则优先于全局 ask 档"
+    );
+    assert_eq!(
+        outside_allowlist_action(Some(ToolRuleAction::Allow), PermMode::Yolo),
+        OutsideAllowlistAction::RuleAllow,
+        "allow 规则与 yolo 同向放行"
+    );
+    // ask/deny 规则由 dispatch 的 tool_rule_gate 在前置拦截；分流核只看放行侧
+    assert_eq!(
+        outside_allowlist_action(Some(ToolRuleAction::Ask), PermMode::Yolo),
+        OutsideAllowlistAction::YoloAllow,
+        "规则 ask 不改变 resolve_with_perm 的分流（dispatch 已先拦）"
+    );
+}
+
+/// 接线守卫：白名单内必须在授权分流之前直接放行（不弹窗、不进档位判定）。
+#[test]
+fn resolve_with_perm_whitelist_inside_short_circuits_before_perm_routing() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bot_fs.rs"))
+        .expect("应能读到自己");
+    let body = src
+        .split_once("pub async fn resolve_with_perm(")
+        .expect("resolve_with_perm 命令")
+        .1
+        .split("\n}\n")
+        .next()
+        .expect("函数应按顶格 } 收尾");
+    let whitelist = body
+        .find("if is_within_allowlist(&canonical, &dirs)")
+        .expect("白名单判定必须存在");
+    let routing = body
+        .find("outside_allowlist_action(")
+        .expect("授权分流核必须存在");
+    assert!(
+        whitelist < routing,
+        "白名单内必须排在授权分流之前直接放行（不弹窗）：{body}"
+    );
+    assert!(
+        body.contains("OutsideAllowlistAction::AskConfirm"),
+        "白名单外按全局档位落 ask 弹窗：{body}"
+    );
+}

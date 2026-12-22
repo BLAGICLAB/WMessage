@@ -72,4 +72,43 @@ describe("ActivityPage 来源筛选", () => {
       expect(invokeMock).toHaveBeenCalledWith("trace_list", { limit: 50 });
     });
   });
+
+  it("来源筛选四档齐全（全部/手动/定时/批量/聊天），每档都走后端 origin 过滤", async () => {
+    const user = userEvent.setup();
+    render(<ActivityPage onOpenChat={vi.fn()} />);
+    const group = screen.getByRole("group", { name: "按来源筛选" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      "全部",
+      "手动",
+      "定时",
+      "批量",
+      "聊天",
+    ]);
+    expect(within(group).getByRole("button", { name: "全部" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    for (const [label, origin] of [
+      ["手动", "manual"],
+      ["定时", "scheduled"],
+      ["批量", "batch"],
+      ["聊天", "chat"],
+    ] as const) {
+      await user.click(within(group).getByRole("button", { name: label }));
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("trace_list", {
+          origin,
+          limit: 50,
+        });
+      });
+      expect(
+        within(group).getByRole("button", { name: label }),
+      ).toHaveAttribute("aria-pressed", "true");
+    }
+    await user.click(within(group).getByRole("button", { name: "全部" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("trace_list", { limit: 50 });
+    });
+  });
 });

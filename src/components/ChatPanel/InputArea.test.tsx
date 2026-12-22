@@ -268,6 +268,34 @@ describe("InputArea 底栏逐级图标化", () => {
 });
 
 describe("InputArea 授权模式与模型下拉文案", () => {
+  it("授权 pill 两档短标签与完整语义（ask / yolo）", () => {
+    const first = renderInput({
+      perm: {
+        mode: "ask",
+        menuOpen: false,
+        setMenuOpen: vi.fn(),
+        onSelect: vi.fn(),
+      },
+    });
+    const ask = screen.getByTitle(
+      "授权模式 弹授权：白名单内静默放行，白名单外弹授权窗（点击切换）",
+    );
+    expect(ask.textContent).toContain("弹授权");
+    first.unmount();
+    renderInput({
+      perm: {
+        mode: "yolo",
+        menuOpen: false,
+        setMenuOpen: vi.fn(),
+        onSelect: vi.fn(),
+      },
+    });
+    const yolo = screen.getByTitle(
+      "授权模式 全放行：全部放行（覆盖已存在文件仍确认，仍记审计）（点击切换）",
+    );
+    expect(yolo.textContent).toContain("全放行");
+  });
+
   it("授权模式下拉由严到宽，两档都带完整语义", () => {
     renderInput({
       perm: {

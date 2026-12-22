@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { DiffView } from "./DiffView";
 import { TracePanel } from "./TracePanel";
+import { formatMonthDayTime } from "../../format";
 import type { TraceDetail, TraceRow } from "../../lib/trace";
 
 const TRACE: TraceRow = {
@@ -222,6 +223,41 @@ describe("TracePanel", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("trace_detail", { traceId: 7 }),
     );
+  });
+
+  it("同一会话的多次执行列成可切换条目，切到另一条换详情", async () => {
+    const a: TraceRow = { ...TRACE, id: 7, startedAt: 1_700_000_000_000 };
+    const b: TraceRow = { ...TRACE, id: 8, startedAt: 1_700_000_100_000 };
+    const detailOf = (id: number, tool: string): TraceDetail => ({
+      ...DETAIL,
+      id,
+      spans: [{ ...DETAIL.spans[0], id: id * 10, traceId: id, name: tool }],
+      fileChanges: [],
+    });
+    invokeMock.mockImplementation((cmd: string, args?: { traceId?: number }) => {
+      if (cmd === "trace_list") return Promise.resolve([a, b]);
+      if (cmd === "trace_detail")
+        return Promise.resolve(
+          args?.traceId === 8
+            ? detailOf(8, "edit_file")
+            : detailOf(7, "read_text_file"),
+        );
+      return Promise.reject(new Error(`unexpected command: ${cmd}`));
+    });
+    render(<TracePanel sessionId="s1" traceId={7} onClose={() => {}} />);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("trace_detail", { traceId: 7 }),
+    );
+    expect(await screen.findByText("read_text_file")).toBeTruthy();
+    // 同会话两次执行都在可切换条里（不是只显示最后一次）
+    const other = screen.getByRole("button", {
+      name: new RegExp(formatMonthDayTime(b.startedAt)),
+    });
+    fireEvent.click(other);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("trace_detail", { traceId: 8 }),
+    );
+    expect(await screen.findByText("edit_file")).toBeTruthy();
   });
 
   it("目标执行已翻出本页时直查单条，不回退到列表里的其它执行", async () => {

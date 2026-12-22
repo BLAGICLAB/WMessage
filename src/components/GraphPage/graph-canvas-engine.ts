@@ -27,7 +27,9 @@ import {
   canReuseLayout,
   getLayoutCache,
   isClickGesture,
+  motionPolicy,
   nodeRadiusOf,
+  prefersReducedMotion,
   setLayoutCache,
   type GraphCanvasProps,
   type GraphKeyboardApi,
@@ -136,17 +138,15 @@ export function mountGraphCanvas(
     const controls = new OrbitControls(camera, renderer.domElement);
     // 系统声明「减少动效」时，整张画布都不许自己动：相机不自转、不带阻尼
     // 滑行（松手后还在飘），云噪声不漂，布局也不播中间态
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    controls.enableDamping = !reducedMotion;
+    const motion = motionPolicy(prefersReducedMotion());
+    controls.enableDamping = motion.damping;
     controls.dampingFactor = 0.06;
     controls.rotateSpeed = 0.62;
     controls.zoomSpeed = 0.72;
     controls.minDistance = R * 0.9;
     controls.maxDistance = R * 7.5;
     // 静止时极缓自转：图谱是「活着」的，但不抢注意力
-    controls.autoRotate = !reducedMotion;
+    controls.autoRotate = motion.autoRotate;
     controls.autoRotateSpeed = 0.22;
 
     // 同一批节点、同一外径：接着上次的坐标与机位走，别把用户正在看的视角弹回去
@@ -500,7 +500,7 @@ export function mountGraphCanvas(
     // 两条路径都走 rAF 时间切片（每帧 ≤10ms 且 ≤400 步）。
     // 「不播布局动画」只是不画中间态，不是把 700 步同步跑完——万级任务
     // 那一下能把主线程冻住一秒多（实测 700 步 ≈ 1.1s），期间整个应用无响应。
-    let animated = p.autoLayout && !reducedMotion;
+    let animated = p.autoLayout && motion.animateLayout;
     running = true;
     settled = false;
 
@@ -602,7 +602,7 @@ export function mountGraphCanvas(
         clouds.sample(pos, baseColor);
         cloudsDirty = false;
       }
-      clouds.update(reducedMotion ? 0 : t);
+      clouds.update(motion.cloudDrift ? t : 0);
       composer.render();
       labelRenderer.render(world, camera);
     };

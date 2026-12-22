@@ -498,6 +498,7 @@ describe("ChatPanel", () => {
         return { text: "带 trace 的答复", taskRefs: [], traceId: 123 };
       }
       if (cmd === "trace_list") return [];
+      if (cmd === "trace_detail") return null;
       return chatDefaultInvoke(cmd);
     });
     render(<ChatPanel {...defaultProps} />);
@@ -528,6 +529,11 @@ describe("ChatPanel", () => {
       expect(mocks.invokeMock).toHaveBeenCalledWith("trace_list", {
         sessionId: "s1",
         limit: 20,
+      });
+    });
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("trace_detail", {
+        traceId: 123,
       });
     });
   });

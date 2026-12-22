@@ -496,6 +496,17 @@ fn check_import_contract(file_name: &str, text: &str) -> Result<(String, OnionCo
     Ok((name, cfg))
 }
 
+/// 同名导入拒绝核：目标文件已存在时给出明确拒绝原因，绝不静默覆盖
+/// （静默覆盖 = 用户手改过的配置档被换掉，且没有任何地方告诉他）。
+fn check_destination_absent(dest: &std::path::Path, name: &str) -> Result<(), String> {
+    if dest.exists() {
+        return Err(format!(
+            "配置档「{name}」已存在：不会静默覆盖（你要的改动可能就在里面）"
+        ));
+    }
+    Ok(())
+}
+
 /// 设置页：导入一份配置档（选一个 `.yaml` 文件）。
 ///
 /// **要求文件名（去扩展名）与文件内 `onion_id` 一致**，不一致直接拒。
@@ -530,12 +541,10 @@ pub fn onions_import<R: tauri::Runtime>(
         }
     })?;
     let dest = onions_dir(&app).join(format!("{name}.yaml"));
-    if dest.exists() {
-        return Err(CommandError::DomainRule {
-            domain: "onion".into(),
-            reason: format!("配置档「{name}」已存在：不会静默覆盖（你要的改动可能就在里面）"),
-        });
-    }
+    check_destination_absent(&dest, &name).map_err(|reason| CommandError::DomainRule {
+        domain: "onion".into(),
+        reason,
+    })?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CommandError::DomainRule {
             domain: "onion".into(),
@@ -1015,9 +1024,42 @@ hooks:
         );
         // 同名必须拒绝覆盖——静默覆盖 = 悄悄换掉用户手改过的配置
         assert!(
-            cmd.contains("if dest.exists()"),
+            cmd.contains(concat!("check_destination_absent", "(&dest, &name)")),
             "导入命令必须先查同名存在：{cmd}"
         );
+    }
+
+    /// 同名导入拒绝的行为用例（ACC-O-05 判据 6）：目标已存在时明确拒绝且
+    /// 报「已存在：不会静默覆盖」，已落盘内容一字不动；不存在的名字放行。
+    #[test]
+    fn existing_same_name_is_rejected_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "wm_onion_collision_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("acc-onion-good.yaml");
+        let original = "# 手改内容\nonion_id: acc-onion-good\nrole: 保留我\n";
+        std::fs::write(&dest, original).unwrap();
+
+        let err = check_destination_absent(&dest, "acc-onion-good").unwrap_err();
+        assert!(
+            err.contains("acc-onion-good") && err.contains("已存在：不会静默覆盖"),
+            "同名必须点名并说明不会静默覆盖：{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            original,
+            "拒绝同名的同时不得改动已有文件"
+        );
+        assert!(
+            check_destination_absent(&dir.join("fresh.yaml"), "fresh").is_ok(),
+            "不存在的目标应放行"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 接线守卫：导出必须**原样搬运落盘原文**，不得重新序列化。

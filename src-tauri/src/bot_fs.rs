@@ -66,6 +66,28 @@ pub(crate) fn lookup_tool_rule(
     None
 }
 
+/// 白名单外路径的授权分流核（纯函数，命令与单测共用）：
+/// 规则 allow 或全局 yolo 直接放行（不弹窗）；否则进 ask 弹窗/分类器。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutsideAllowlistAction {
+    RuleAllow,
+    YoloAllow,
+    AskConfirm,
+}
+
+pub(crate) fn outside_allowlist_action(
+    rule: Option<ToolRuleAction>,
+    mode: crate::bot::PermMode,
+) -> OutsideAllowlistAction {
+    if rule == Some(ToolRuleAction::Allow) {
+        OutsideAllowlistAction::RuleAllow
+    } else if mode == crate::bot::PermMode::Yolo {
+        OutsideAllowlistAction::YoloAllow
+    } else {
+        OutsideAllowlistAction::AskConfirm
+    }
+}
+
 /// 读配置并查当前工具的规则（含审计 KV 用；无规则返回 None）
 pub(crate) fn tool_rule_for(app: &AppHandle, tool: &str) -> Option<ToolRuleAction> {
     let cfg = crate::bot::load_config(app);
@@ -335,20 +357,23 @@ pub async fn resolve_with_perm(
     if is_within_allowlist(&canonical, &dirs) {
         return Ok(strip_verbatim(canonical));
     }
-    // allow 规则 = 单工具 yolo（白名单外放行+审计；穿越/软链在 canonicalize
-    // 后同样落白名单外——与全局 yolo 档同语义，由规则显式授权兜底）
-    if crate::bot_fs::tool_rule_for(app, tool) == Some(crate::bot_fs::ToolRuleAction::Allow) {
-        crate::audit_event!(
-            app,
-            crate::audit::AuditLevel::Info,
-            "bot_fs.rule_allow",
-            "tool" => tool,
-            "path" => p,
-        );
-        return Ok(strip_verbatim(canonical));
-    }
-    match crate::bot::perm_mode(app) {
-        crate::bot::PermMode::Yolo => {
+    match outside_allowlist_action(
+        crate::bot_fs::tool_rule_for(app, tool),
+        crate::bot::perm_mode(app),
+    ) {
+        // allow 规则 = 单工具 yolo（白名单外放行+审计；穿越/软链在 canonicalize
+        // 后同样落白名单外——与全局 yolo 档同语义，由规则显式授权兜底）
+        OutsideAllowlistAction::RuleAllow => {
+            crate::audit_event!(
+                app,
+                crate::audit::AuditLevel::Info,
+                "bot_fs.rule_allow",
+                "tool" => tool,
+                "path" => p,
+            );
+            Ok(strip_verbatim(canonical))
+        }
+        OutsideAllowlistAction::YoloAllow => {
             crate::audit_event!(
                 app,
                 crate::audit::AuditLevel::Info,
@@ -359,7 +384,7 @@ pub async fn resolve_with_perm(
             Ok(strip_verbatim(canonical))
         }
         // 白名单外：弹授权窗（无人值守直接拒，见 ask_path_confirm）
-        crate::bot::PermMode::Ask => {
+        OutsideAllowlistAction::AskConfirm => {
             // 分类器兜底（灰度开关 autoGateClassifier）：交互会话弹窗前先过
             // 一次轻量模型判定——allow 免弹窗、deny 直接拒、unsure 落回弹窗
             //（fail-safe：异常绝不变成放行）。无人值守（!interactive）不启用，

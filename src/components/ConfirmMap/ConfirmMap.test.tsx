@@ -266,6 +266,30 @@ describe("ConfirmMap", () => {
     });
   });
 
+  it("file_access 弹窗：60s 倒计时 + 三选一按钮齐全 + 详情带路径", async () => {
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "fa-modal",
+        tool: "read_text_file",
+        detail: "访问白名单外路径：/tmp/outside-probe.txt",
+        kind: "file_access",
+        sessionId: "s1",
+      });
+    });
+    expect(screen.getByTestId("confirm-map-countdown").textContent).toBe("60s");
+    expect(
+      screen.getByTestId("confirm-map-detail").textContent,
+    ).toContain("/tmp/outside-probe.txt");
+    expect(
+      screen.getByRole("button", { name: "始终允许该目录" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "允许一次" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
+  });
+
   it("file_access 三选一：允许一次 → always=false", async () => {
     render(<ConfirmMap />);
     await act(async () => {

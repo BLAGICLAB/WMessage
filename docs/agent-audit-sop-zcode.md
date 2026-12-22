@@ -179,7 +179,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1335 | 70 个工具（含 activate_tools）、profile 白名单、claims_patterns |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
-| per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1055 | `effective_tools` 交集收窄；配置档落盘 |
+| per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1097 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
 | 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1319 | 轮次推进、工具循环 |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 727 | 自检、证据收集、判决 |
@@ -195,7 +195,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | 子 agent 修复 | `src-tauri/src/bot/subagent_repair.rs` | 1011 | 失败重试路径 |
 | 子 agent 工具面 | `src-tauri/src/bot/subagent_tools.rs` | 619 | 递归禁用、工具白名单、stage 自动挂载配置档 |
 | 工具级闸 | `src-tauri/src/tool_guard.rs` | — | 任务卡执行流、子 agent 会话上下文 |
-| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 551 | 路径闸、读写上限、变更凭证 |
+| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 576 | 路径闸、读写上限、变更凭证 |
 | 联网工具 | `src-tauri/src/bot_web/{destination,http,fetch,search}.rs` | — | 公网闸、目的地闸、SSRF 防护 |
 | Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1284 | rlimit、探测、进程组连坐杀 |
 | Python 出网闸 | `src-tauri/src/py/seatbelt.rs` | 271 | macOS `deny network*`、自证探测、fail-closed |

@@ -118,6 +118,40 @@ export function isClickGesture(
   return Math.hypot(up.x - down.x, up.y - down.y) <= CLICK_SLOP_PX;
 }
 
+/** 系统是否声明「减少动效」（媒体查询缺失的环境按未开启处理）。 */
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+export interface MotionPolicy {
+  damping: boolean;
+  autoRotate: boolean;
+  animateLayout: boolean;
+  cloudDrift: boolean;
+}
+
+/** 减少动效档的运动策略：开启时相机不阻尼、不自转，布局不播中间态，
+ *  云噪声不漂——四件事必须一起关，漏一件画面还在自己动。 */
+export function motionPolicy(reduced: boolean): MotionPolicy {
+  return reduced
+    ? {
+        damping: false,
+        autoRotate: false,
+        animateLayout: false,
+        cloudDrift: false,
+      }
+    : {
+        damping: true,
+        autoRotate: true,
+        animateLayout: true,
+        cloudDrift: true,
+      };
+}
+
 /** 上一次的构图与机位（模块级，跨重建与卸载都在）。
  *  改一条依赖只是换了几条边：节点集合与外径都没变。这时候把整场拆掉重建，等于
  *  把用户刚摆好的视角弹回定稿机位、再让整片星云从种子重排一遍——数据没大动，
