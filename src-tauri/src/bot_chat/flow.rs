@@ -278,6 +278,10 @@ pub(super) struct ChatOutcome {
     pub(super) result: BotChatResult,
     /// 本轮 digest 段里被吸收的子 agent id
     pub(super) absorb: Vec<String>,
+    /// 主链正常收尾且未被 /stop 中止 → 调用方在终稿行落库后触发自动记忆抽取。
+    /// 抽取读 bot_messages 重建最近对话，必须等 assistant 终稿行写入之后，
+    /// 否则首轮会话读到的只有用户行（msgs<2 静默跳过）还占掉限频窗口
+    pub(super) extract_after_persist: bool,
 }
 
 /// 自取前置闸（enabled 开关 + 会话防重入守卫）的入口。用户轮命令层不走这里——
@@ -305,6 +309,7 @@ pub(super) async fn bot_chat_inner(
             return Ok(ChatOutcome {
                 result: busy_chat_result(),
                 absorb: Vec::new(),
+                extract_after_persist: false,
             });
         }
     };
@@ -359,6 +364,7 @@ pub(super) async fn bot_chat_guarded(
             return Ok(ChatOutcome {
                 result,
                 absorb: Vec::new(),
+                extract_after_persist: false,
             });
         }
     }
@@ -527,6 +533,7 @@ pub(super) async fn bot_chat_guarded(
         return Ok(ChatOutcome {
             result,
             absorb: Vec::new(),
+            extract_after_persist: false,
         });
     }
     // auto-mode Skill → 调用 apply_skill_route（步骤 4 抽出）；interactive 模式走 FallThrough。
@@ -547,6 +554,7 @@ pub(super) async fn bot_chat_guarded(
                 return Ok(ChatOutcome {
                     result,
                     absorb: Vec::new(),
+                    extract_after_persist: false,
                 })
             }
             SkillRouteOutcome::FallThrough {
@@ -718,8 +726,7 @@ pub(super) async fn bot_chat_guarded(
     // Failure 分支可达——模型循环 Err（LLM 5xx/流断/头超时等）也落 trace
     //（此前只在 Ok 收尾处 hook，失败轨迹全丢，trace 的 Failure 采样规则不可达）。
     // reason 用粗分类，不带原始错误消息（含路径/参数，不入 trace/audit 明细）
-    // 收尾自动记忆抽取要用的句柄（run_model_loop 按值消费 app，提前克隆）
-    let extract_app = app.clone();
+
     // 词元统计（P4+）：主聊天也落 exec_traces——此前只有任务执行链落 trace，
     // 设置页「词元统计」对纯聊天用户恒为空（卡片副标题与事实不符的根因）。
     // begin 降级 None 不阻断；end 无论成败成对调用（loop_result 先落捕获再分流）。
@@ -883,16 +890,6 @@ pub(super) async fn bot_chat_guarded(
             return Err(e);
         }
     };
-    //  自动记忆抽取（fire-and-forget）：交互式会话收尾触发，抽取失败静默
-    // 降级不冒泡；非交互（任务执行/定时）、/stop 中止的会话、非 off 档的判定
-    // 在入口内完成。session_id 此后不再使用，按值转移。
-    if !stop.stopped() {
-        crate::memory::extract::maybe_extract_from_session(
-            extract_app,
-            session_id,
-            stop.is_interactive(),
-        );
-    }
     Ok(ChatOutcome {
         result: BotChatResult {
             text,
@@ -901,5 +898,6 @@ pub(super) async fn bot_chat_guarded(
             trace_id: chat_trace_id,
         },
         absorb,
+        extract_after_persist: !stop.stopped(),
     })
 }

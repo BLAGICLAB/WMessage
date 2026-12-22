@@ -2,7 +2,7 @@
 //! 画像/偏好/稳定事实，入库或进待确认队列——记忆生态从「被动等模型调工具」
 //! 走向「主动从对话中学习」。
 //!
-//! 触发链：bot_chat 收尾（trace 挂点旁）→ [`maybe_extract_from_session`]
+//! 触发链：终稿行落库之后（bot_chat_entry / 汇报轮落库后）→ [`maybe_extract_from_session`]
 //! （同步快速门禁 + 限频 check-and-set）→ spawn 异步管线（LLM 抽取 → 解析 →
 //! 入库/入队）。fire-and-forget：任何一步失败只记 WARN 审计，绝不影响主对话。
 //!

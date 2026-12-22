@@ -144,6 +144,33 @@ fn final_row_lands_after_the_main_chain_in_chat_entry() {
     );
 }
 
+/// 接线守卫：自动记忆抽取必须在终稿行落库之后触发。
+/// 抽取任务异步读 bot_messages 重建最近对话；挂在主链里（落行前）时首轮会话
+/// 只有用户行被 msgs<2 静默跳过，还占掉该会话 30 分钟限频窗口。
+#[test]
+fn extract_runs_after_final_row_persist_in_chat_entry() {
+    let src = include_str!("../bot_chat.rs");
+    let start = src.find("async fn bot_chat_entry(").expect("入口函数起点");
+    let body = &src[start..];
+    let end = body.find("\n}\n").map(|i| i + 3).unwrap_or(body.len());
+    let entry = &body[..end];
+    let emit = entry
+        .find("emit_row_upserted(app, Some(sid), &row)")
+        .expect("终稿事件广播");
+    let extract = entry
+        .find("maybe_extract_from_session")
+        .expect("命令入口必须触发自动记忆抽取");
+    assert!(
+        emit < extract,
+        "抽取必须在终稿行落库之后触发：emit={emit} extract={extract}"
+    );
+    let flow = include_str!("flow.rs");
+    assert!(
+        !flow.contains("maybe_extract_from_session("),
+        "主链里不得提前触发抽取（此时 assistant 终稿行尚未落库）"
+    );
+}
+
 /// 锚点：命令层必须先清场再进主链——聚合器（turn_record）的清场点在
 /// 模型循环内部，配置/密钥早退会在那之前返回，收尾取走的将是上一轮
 /// （如汇报轮）的残留，失败行会拼上别人的正文

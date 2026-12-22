@@ -299,6 +299,12 @@ async fn bot_chat_entry(
     for id in &out.absorb {
         crate::bot_orchestrator::mark_digested(session_id.as_deref(), id);
     }
+    // 自动记忆抽取（fire-and-forget）：必须在终稿行落库之后触发——抽取任务
+    // 异步读 bot_messages 重建最近对话，落行前触发时首轮会话只有用户行
+    //（msgs<2 静默跳过）还占掉该会话的限频窗口。抽取失败只记 WARN 审计。
+    if out.extract_after_persist {
+        crate::memory::extract::maybe_extract_from_session(app.clone(), session_id.clone(), true);
+    }
     Ok(out.result)
 }
 

@@ -58,6 +58,14 @@ pub(crate) async fn report_subagent_result(app: &AppHandle, session_id: &str) ->
             for id in &out.absorb {
                 crate::bot_orchestrator::mark_digested(Some(session_id), id);
             }
+            // 自动记忆抽取同样等回复落库后触发（历史从库里读）
+            if out.extract_after_persist {
+                crate::memory::extract::maybe_extract_from_session(
+                    app.clone(),
+                    Some(session_id.to_string()),
+                    true,
+                );
+            }
             ReportOutcome::Ran
         }
         Err(_) => {
