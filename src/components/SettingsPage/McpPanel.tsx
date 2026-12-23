@@ -236,11 +236,19 @@ function SaveConfirmDialog({
   );
 }
 
-/** OAuth 过期角标文案：无到期时间（未知）只说已授权；到期按天取整。 */
-function oauthExpiryText(expiresAtMs: number | null | undefined): string {
+/** OAuth 过期角标文案：无到期时间（未知）只说已授权；到期时刻才判已过期，
+ *  剩余不足 1 天按小时/分钟显示（不能整天向下取整把 1 小时令牌判成已过期）。 */
+export function oauthExpiryText(expiresAtMs: number | null | undefined): string {
   if (!expiresAtMs) return "已授权";
-  const days = Math.floor((expiresAtMs - Date.now()) / 86_400_000);
-  if (days <= 0) return "授权已过期";
+  const remainingMs = expiresAtMs - Date.now();
+  if (remainingMs <= 0) return "授权已过期";
+  if (remainingMs < 86_400_000) {
+    const hours = Math.floor(remainingMs / 3_600_000);
+    if (hours >= 1) return `已授权 · ${hours} 小时后过期`;
+    const mins = Math.max(1, Math.ceil(remainingMs / 60_000));
+    return `已授权 · ${mins} 分钟后过期`;
+  }
+  const days = Math.floor(remainingMs / 86_400_000);
   if (days === 1) return "已授权 · 明天过期";
   return `已授权 · ${days} 天后过期`;
 }

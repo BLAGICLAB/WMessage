@@ -1,8 +1,8 @@
 // McpPanel 测试：列表渲染 / 添加确认流/ 删除 / 启停。
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
-import { McpPanel } from "./McpPanel";
+import { McpPanel, oauthExpiryText } from "./McpPanel";
 
 const mocks = vi.hoisted(() => ({
   invokeMock: vi.fn(async (cmd: string) => {
@@ -568,5 +568,68 @@ describe("McpPanel 轮询（资源行是活的量）", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("OAuth 过期角标", () => {
+  const T0 = new Date("2026-12-24T00:00:00Z").getTime();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("无到期时间只说已授权", () => {
+    expect(oauthExpiryText(null)).toBe("已授权");
+    expect(oauthExpiryText(undefined)).toBe("已授权");
+  });
+
+  it("到期时刻及之后才显示授权已过期", () => {
+    expect(oauthExpiryText(T0)).toBe("授权已过期");
+    expect(oauthExpiryText(T0 - 1)).toBe("授权已过期");
+  });
+
+  it("1 小时有效令牌显示剩余小时，不误报已过期", () => {
+    expect(oauthExpiryText(T0 + 3_600_000)).toBe("已授权 · 1 小时后过期");
+  });
+
+  it("不足 1 小时显示剩余分钟", () => {
+    expect(oauthExpiryText(T0 + 30 * 60_000)).toBe("已授权 · 30 分钟后过期");
+    expect(oauthExpiryText(T0 + 30_000)).toBe("已授权 · 1 分钟后过期");
+  });
+
+  it("超过 1 天按天显示", () => {
+    expect(oauthExpiryText(T0 + 86_400_000)).toBe("已授权 · 明天过期");
+    expect(oauthExpiryText(T0 + 3 * 86_400_000)).toBe("已授权 · 3 天后过期");
+  });
+
+  it("列表里的 OAuth 角标：1 小时令牌不显示授权已过期", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_status")
+        return [
+          {
+            id: "srv-oauth",
+            name: "OAuth 服务器",
+            transport: "http",
+            enabled: true,
+            state: "idle",
+            error: null,
+            toolCount: 1,
+          },
+        ];
+      if (cmd === "mcp_oauth_status")
+        return { authorized: true, expiresAtMs: T0 + 3_600_000 };
+      return null;
+    });
+    render(<McpPanel />);
+    await flush();
+    await flush();
+    expect(screen.getByText("已授权 · 1 小时后过期")).toBeInTheDocument();
+    expect(screen.queryByText("授权已过期")).not.toBeInTheDocument();
+    expect(screen.getByText("OAuth 登出")).toBeInTheDocument();
   });
 });
