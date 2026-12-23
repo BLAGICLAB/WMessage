@@ -17,7 +17,10 @@ pub(super) fn spawn_early(app: &tauri::App) {
     }
     // MCP 宿主（阶段 2）：进程级连接管理器 + 启动时对齐配置
     //（按需启停：**不连**——启用的服务器进「静默待命」，模型真调用时才拉起）
+    // 进程级 app 先登记：HTTP MCP 客户端的 OAuth Bearer 挂载与 elicitation
+    // 桥接都靠它，任何发现/登录路径都可能早于首次工具调用。
     {
+        bot::mcp::elicit::set_app(app.handle().clone());
         bot::mcp::manager::shared();
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {

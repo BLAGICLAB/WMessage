@@ -17,3 +17,30 @@ pub fn init(app: &tauri::App) {
     background::spawn_background(app);
     services::init_ui(app);
 }
+
+#[cfg(test)]
+mod tests {
+    /// 回归锚点：HTTP MCP 的 OAuth Bearer 挂载与 elicitation 桥接都依赖
+    /// `elicit` 的进程级 app 注册。只在首次 execute_mcp_tool 里登记时，
+    /// 「登录后立即发现 / 设置页展开工具 / 模型循环按需发现」在首次工具
+    /// 调用之前 `app_handle()` 为 None → 请求不带 Authorization → 401
+    /// （登录成功却 mcp.discover_failed）。启动早期必须先登记 app。
+    #[test]
+    fn spawn_early_registers_elicit_app_before_mcp_host() {
+        let src = include_str!("background.rs");
+        let body = src
+            .split("pub(super) fn spawn_early")
+            .nth(1)
+            .expect("spawn_early 应存在");
+        let set_app = body
+            .find("elicit::set_app(app.handle().clone())")
+            .expect("spawn_early 必须登记 elicit app");
+        let host = body
+            .find("manager::shared()")
+            .expect("spawn_early 应初始化 MCP 宿主");
+        assert!(
+            set_app < host,
+            "elicit app 登记必须早于 MCP 宿主初始化/重载"
+        );
+    }
+}
