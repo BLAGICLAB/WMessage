@@ -146,7 +146,12 @@ mod tests {
 
         // 无 token / 错 token → 401
         assert_eq!(http(port, "GET", "/api/tasks", None, None).0, 401);
-        assert_eq!(http(port, "GET", "/api/tasks", Some("wrong"), None).0, 401);
+        let (st, body) = http(port, "GET", "/api/tasks", Some("wrong"), None);
+        assert_eq!(st, 401);
+        assert!(
+            body.contains("\"error\":\"unauthorized\""),
+            "错 token 响应体应含 error=unauthorized，实际：{body}"
+        );
 
         // 空列表
         let (st, body) = http(port, "GET", "/api/tasks", Some(&token), None);
@@ -313,6 +318,14 @@ mod tests {
             }
         }
         assert!(got, "SSE 首事件未收到，实际内容：{acc}");
+        assert!(
+            acc.contains("Content-Type: text/event-stream"),
+            "SSE 响应头必须是 text/event-stream，实际：{acc}"
+        );
+        assert!(
+            acc.contains("Cache-Control: no-cache"),
+            "SSE 响应头应带 no-cache，实际：{acc}"
+        );
 
         // 另一连接 POST → SSE 应收到 tasks-changed
         http(
@@ -337,6 +350,42 @@ mod tests {
             }
         }
         assert!(ok, "SSE 未收到任务变更事件，实际内容：{acc}");
+    }
+
+    /// 换令牌后旧 token 必须立刻 401、新 token 200——
+    /// api_rotate_token 的核心动作就是「停旧服务 → 以新 token 同端口重启」，
+    /// 这里在服务器层钉住旧凭证不会因旧连接/旧状态被继续接受。
+    #[test]
+    fn rotated_token_rejects_previous_token_immediately() {
+        let store: Arc<dyn TaskStore> = Arc::new(MemStore {
+            tasks: Mutex::new(vec![]),
+            hub: EventHub::new(),
+        });
+        let port = free_port();
+        let old_token = "old-token-123";
+        {
+            let _running = ApiGuard(
+                start_api(port, old_token.to_string(), store.clone(), None, None, None).unwrap(),
+            );
+            assert_eq!(
+                http(port, "GET", "/api/tasks", Some(old_token), None).0,
+                200
+            );
+        }
+        let new_token = "new-token-456";
+        let _running = ApiGuard(
+            start_api(port, new_token.to_string(), store.clone(), None, None, None).unwrap(),
+        );
+        assert_eq!(
+            http(port, "GET", "/api/tasks", Some(old_token), None).0,
+            401,
+            "换签后旧 token 必须立刻失效"
+        );
+        assert_eq!(
+            http(port, "GET", "/api/tasks", Some(new_token), None).0,
+            200,
+            "新 token 必须可用"
+        );
     }
 
     // ── SSE writer 生命周期（stop 通知 + 带超时 join + 泄漏审计）──

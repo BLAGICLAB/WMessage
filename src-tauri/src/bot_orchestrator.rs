@@ -490,8 +490,8 @@ pub async fn check_subagent(
 /// cancel 异步包装：置 cancelled + 审计 + 远程停 runner。终态事件由 runner
 /// 补发（排队闸/槽后复核/收尾路径各自 emit）——本函数不发，避免与 runner
 /// 对同一行收尾双发、前端重复弹「子任务已取消」。
-pub async fn cancel_subagent_async(
-    app: &AppHandle,
+pub async fn cancel_subagent_async<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     key: &str,
     reason: &str,
 ) -> CommandResult<CancelAck> {

@@ -721,6 +721,41 @@ mod tests {
         assert!(!script.contains("importlib.import_module"));
     }
 
+    /// 面板三组条数是产品口径（18 Python / 3 Node / 16 运行时），清单长度改一处
+    /// 就会让卡面与界面数字对不上——这里钉死；同时钉五个硬依赖与 node/npm 的归属。
+    #[test]
+    fn 三组清单条数固定为_18_3_16() {
+        assert_eq!(PY_PACKAGES.len(), 18, "Python 包组应为 18 项");
+        assert_eq!(NODE_PACKAGES.len(), 3, "Node 全局包组应为 3 项");
+        assert_eq!(LAUNCHERS.len(), 16, "运行时与启动器组应为 16 项");
+        let required: Vec<&str> = PY_PACKAGES
+            .iter()
+            .filter(|(_, _, required, _)| *required)
+            .map(|(name, ..)| *name)
+            .collect();
+        assert_eq!(
+            required,
+            vec![
+                "openpyxl",
+                "python-docx",
+                "python-pptx",
+                "pypdf",
+                "reportlab"
+            ],
+            "五个文档硬依赖必须单独标出且顺序稳定"
+        );
+        assert!(
+            LAUNCHERS.iter().any(|s| s.name == "node") && LAUNCHERS.iter().any(|s| s.name == "npm"),
+            "node 与 npm 必须归运行时组（MCP 启动器靠它们判断能不能起来）"
+        );
+        assert!(
+            !NODE_PACKAGES
+                .iter()
+                .any(|(name, _)| *name == "node" || *name == "npm"),
+            "node/npm 不得混进 Node 全局包组"
+        );
+    }
+
     #[test]
     fn 探针输出解析出全部包() {
         let mut out = String::new();

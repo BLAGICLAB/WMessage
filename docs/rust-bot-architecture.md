@@ -499,7 +499,7 @@ src-tauri/src/
 │   └── orchestrator_tests/  编排器测试模块（门面只留生产码，测试按职责拆三份）
 │       ├── orchestrator_tests.rs (114) 共享夹具：orch_prod_src（源码全景）/ test_conn /
 │       │                          parent_card / fake_state / digest_row / req / OK_RESULT
-│       ├── orchestrator_tests/lifecycle.rs (634) 生命周期与接线守卫：panic 隔离 / 收尾事件唤醒 /
+│       ├── orchestrator_tests/lifecycle.rs (714) 生命周期与接线守卫：panic 隔离 / 收尾事件唤醒 /
 │       │                          wait 策略 / 摘要注入位置
 │       ├── orchestrator_tests/outcome.rs (640) 收尾契约与摘要：机器判据 / digest 幂等 / 汇报轮顺序 /
 │       │                          包装渲染

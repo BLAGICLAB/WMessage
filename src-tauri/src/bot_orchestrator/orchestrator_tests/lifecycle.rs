@@ -632,3 +632,83 @@ fn report_turn_registers_ask_context_like_user_turn() {
         "注销收口必须在注册点之后（run_model_loop 返回侧）"
     );
 }
+
+/// 停止级联行为用例：/stop 级联调用的 cancel_subagent_async 必须把在跑子 agent
+/// 行转 cancelled 并写 subagent_cancelled 审计（此前只有 bot_slash 的源码字符串
+/// 守卫，钉不住「行状态真的变 cancelled、审计真的落盘」）。
+#[test]
+fn cancel_subagent_async_marks_cancelled_and_audits_reason() {
+    use tauri::Manager as _;
+    let _serial = crate::db::lock::lock_or_recover(
+        &crate::audit::BOT_LOG_TEST_LOCK,
+        "bot_orchestrator::cancel_subagent_async",
+    );
+    let app = tauri::test::mock_app();
+    app.manage(crate::app_state::AppState::default());
+    let handle = app.handle().clone();
+    let sid = format!("sess-stop-cascade-{}", std::process::id());
+    let mut r = req(None);
+    r.parent_session_id = Some(sid.clone());
+    r.objective = "停止级联行为测试目标".into();
+    let ack = {
+        let mut conn = crate::db::open_db(&handle).unwrap();
+        let _g = crate::db::lock_db_write();
+        let ack =
+            crate::bot::subagent_spawn::spawn_subagent_locked(&mut conn, &r, crate::db::now_ms())
+                .unwrap();
+        // bot_stop 的级联选择依据：本会话在跑清单必须捞到新派发的行
+        let live = crate::db::subagents::load_live_subagents_by_session(&conn, &sid).unwrap();
+        assert!(
+            live.iter().any(|row| row.id == ack.subagent_id),
+            "新派发的子 agent 必须在会话在跑清单里"
+        );
+        ack
+    };
+    let ack2 = tauri::async_runtime::block_on(cancel_subagent_async(
+        &handle,
+        &ack.subagent_id,
+        "用户停止",
+    ))
+    .unwrap();
+    assert!(!ack2.already_terminal);
+    assert_eq!(ack2.status, SubagentStatus::Cancelled);
+    {
+        let conn = crate::db::open_db(&handle).unwrap();
+        let row = crate::db::load_subagent(&conn, &ack.subagent_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.status,
+            SubagentStatus::Cancelled,
+            "行状态必须转 cancelled"
+        );
+        assert_eq!(row.error.as_deref(), Some("用户停止"));
+        let live = crate::db::subagents::load_live_subagents_by_session(&conn, &sid).unwrap();
+        assert!(
+            live.iter().all(|row| row.id != ack.subagent_id),
+            "已取消行不得再出现在在跑清单"
+        );
+    }
+    let log =
+        std::fs::read_to_string(crate::db::data_dir(&handle).join("bot.log")).unwrap_or_default();
+    assert!(
+        log.lines().any(|line| {
+            line.contains("subagent_cancelled")
+                && line.contains(&ack.subagent_id)
+                && line.contains("用户停止")
+        }),
+        "取消必须写带 id 与原因（用户停止）的 subagent_cancelled 审计：{log}"
+    );
+    // 已终态再取消 = 幂等 no-op，不改行也不重复记审计
+    let again = tauri::async_runtime::block_on(cancel_subagent_async(
+        &handle,
+        &ack.subagent_id,
+        "再次停止",
+    ))
+    .unwrap();
+    assert!(again.already_terminal);
+    // 清理共享测试库里的行，避免污染同进程其他用例
+    let conn = crate::db::open_db(&handle).unwrap();
+    conn.execute("DELETE FROM subagents WHERE id = ?1", [&ack.subagent_id])
+        .unwrap();
+}
