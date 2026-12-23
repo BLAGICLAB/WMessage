@@ -14,13 +14,56 @@
 //! 测试构造 `MemStore` 时仍可自传 hub（与生产解耦不强迫）。
 
 use std::sync::{Arc, Mutex};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
-use crate::api_server::EventHub;
+use crate::api_server::{ApiState, EventHub};
 use crate::db;
 
 /// HTTP 服务端口（仅回环；与 `api_server` / `api_handlers` 共享）
 pub const API_PORT: u16 = 4763;
+
+/// 任务变更 SSE 事件载荷（API 写路径与 API 外写路径共用同一形状）
+pub(crate) fn task_changed_event(op: &str, task: &db::Task) -> serde_json::Value {
+    serde_json::json!({
+        "type": "tasks-changed",
+        "op": op,
+        "task": crate::task_out::TaskOut::from_task(task),
+    })
+}
+
+/// 应用内任务写路径落库成功后调用：若本地 HTTP API 正在运行，
+/// 向当前 SSE 中枢广播一条与 API 写路径同形状的 tasks-changed 事件。
+/// API 未启用（ApiState 无存活实例）时静默 no-op。
+///
+/// 调用方必须在数据库写锁释放后调用（本函数取 ApiState 锁并做事件广播的落盘 I/O），
+/// 且 API 写路径不得再调本函数（TauriStore 直写走 `db_upsert_store`，由
+/// `after_change` → `notify_change` 唯一广播一次）。
+pub fn broadcast_task_change<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    op: &str,
+    task: &db::Task,
+) {
+    let Some(hub) = active_event_hub(app) else {
+        return;
+    };
+    hub.broadcast(task_changed_event(op, task));
+}
+
+/// 取当前应用实例里活着的 API SSE 中枢（克隆 Arc 后立即释放 ApiState 锁）
+fn active_event_hub<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<Arc<EventHub>> {
+    let state = app.try_state::<ApiState>()?;
+    let g = crate::db::lock::lock_or_recover(&state.0, "api::active_event_hub");
+    let running = g.as_ref()?;
+    let alive = running
+        .handle
+        .as_ref()
+        .map(|h| !h.is_finished())
+        .unwrap_or(false);
+    if !alive {
+        return None;
+    }
+    Some(running.hub.clone())
+}
 
 /// 任务存储抽象：抽象层便于单测，`MemStore` 是内存实现（测试用），
 /// `TauriStore` 是生产实现（走 SQLite，与看板同一份数据）。
@@ -37,12 +80,7 @@ pub trait TaskStore: Send + Sync {
     fn upsert(&self, tasks: Vec<db::Task>) -> Result<(), String>;
     fn event_hub(&self) -> &Arc<EventHub>;
     fn notify_change(&self, op: &str, task: &db::Task) {
-        let event = serde_json::json!({
-            "type": "tasks-changed",
-            "op": op,
-            "task": crate::task_out::TaskOut::from_task(task),
-        });
-        self.event_hub().broadcast(event);
+        self.event_hub().broadcast(task_changed_event(op, task));
     }
 }
 
@@ -107,8 +145,8 @@ impl TaskStore for MemStore {
 ///
 /// `hub` 与 store 同生命周期：API 启动时构造 TauriStore 时新建，
 /// API 停止时 store 引用释放，hub 自然回收（SyncSender 持有者清零后 channel drop）。
-pub struct TauriStore {
-    pub app: AppHandle,
+pub struct TauriStore<R: tauri::Runtime = tauri::Wry> {
+    pub app: AppHandle<R>,
     pub hub: Arc<EventHub>,
 }
 
@@ -124,19 +162,19 @@ fn assert_sync_bridge_caller() {
     }
 }
 
-impl TaskStore for TauriStore {
+impl<R: tauri::Runtime> TaskStore for TauriStore<R> {
     fn load(&self) -> Result<Vec<db::Task>, String> {
         // db_load/db_upsert 改 async 了；TaskStore trait 仍是 sync（handler 在 per-request
         // std::thread 里跑，不在 tokio runtime 上 → block_on 不会死锁）。
         // 该约定已显式化（trait doc）并由 assert_sync_bridge_caller
         // 运行时强制——runtime 线程误调用立即 panic 并点名约定。
         assert_sync_bridge_caller();
-        tauri::async_runtime::block_on(async { db::db_load(self.app.clone()).await })
+        tauri::async_runtime::block_on(async { db::db_load_for(&self.app).await })
             .map_err(|e| e.to_string())
     }
     fn upsert(&self, tasks: Vec<db::Task>) -> Result<(), String> {
         assert_sync_bridge_caller();
-        tauri::async_runtime::block_on(async { db::db_upsert(self.app.clone(), tasks).await })
+        tauri::async_runtime::block_on(async { db::db_upsert_store(&self.app, tasks).await })
             .map_err(|e| e.to_string())
     }
     fn event_hub(&self) -> &Arc<EventHub> {
@@ -166,5 +204,58 @@ mod tests {
     #[test]
     fn sync_bridge_check_allows_plain_thread() {
         super::assert_sync_bridge_caller();
+    }
+
+    /// TauriStore（API 写路径）直写只落库不广播 SSE：
+    /// 广播必须由 after_change → notify_change 唯一发一次，否则 UI 写路径桥接上线后
+    /// 同一次 POST/PUT/DELETE 会出现两条 tasks-changed。
+    #[test]
+    fn tauri_store_upsert_does_not_broadcast_sse() {
+        use super::*;
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let hub = EventHub::new();
+        let store = TauriStore {
+            app: handle.clone(),
+            hub: hub.clone(),
+        };
+        let id = format!("api-store-{}", uuid::Uuid::new_v4().simple());
+        let task = db::Task {
+            plan_start: None,
+            plan_end: None,
+            parent_id: None,
+            id: id.clone(),
+            title: "API 直写免广播".into(),
+            due: None,
+            note: None,
+            tags: None,
+            files: None,
+            column: db::TaskStatus::Todo,
+            subtasks: None,
+            completed_at: None,
+            archived: None,
+            deleted_at: None,
+            collapsed: None,
+            order: Some(1.0),
+            updated_at: Some(1_000),
+            bot_assigned: None,
+            assignee: None,
+            result: None,
+            depends_on: None,
+            model: None,
+            owner_id: None,
+            created_at: Some(1_000),
+            expected_updated_at: None,
+        };
+        store.upsert(vec![task.clone()]).expect("直写落库应成功");
+        assert_eq!(
+            hub.last_id(),
+            0,
+            "TauriStore.upsert 不得自行广播（由 handler after_change 唯一发）"
+        );
+        // 广播口径与 API 写路径一致：显式 notify_change 才会出事件
+        store.notify_change("created", &task);
+        assert_eq!(hub.last_id(), 1, "notify_change 应广播一条");
+        let _ = tauri::async_runtime::block_on(db::db_delete_for(&handle, vec![id]));
     }
 }

@@ -220,7 +220,7 @@ pub fn import_tasks_conn(
     conn: &mut rusqlite::Connection,
     raw: &str,
     self_pid: &str,
-) -> Result<usize, String> {
+) -> Result<Vec<super::Task>, String> {
     let payload: TasksImportPayload =
         serde_json::from_str(raw).map_err(|e| format!("不是有效的任务数据 JSON：{e}"))?;
     let (tasks, envelope, people_cards) = match payload {
@@ -261,7 +261,7 @@ pub fn import_tasks_conn(
     {
         super::people::people_ensure_placeholder(&tx, &pid)?;
     }
-    let mut merged = 0usize;
+    let mut merged = Vec::new();
     for t in &tasks {
         if t.id.trim().is_empty() {
             continue;
@@ -280,7 +280,7 @@ pub fn import_tasks_conn(
         let take = t.updated_at.unwrap_or(0) > cur_ua;
         if take {
             upsert_tasks(&tx, std::slice::from_ref(&t2))?;
-            merged += 1;
+            merged.push(t2);
         }
     }
     tx.commit().map_err(|e| e.to_string())?;

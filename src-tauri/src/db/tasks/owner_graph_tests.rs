@@ -83,7 +83,7 @@ fn import_v1_bare_array_treated_as_self() {
         task_json("b", Some(SELF), 100)
     );
     let merged = import_tasks_conn(&mut conn, &raw, SELF).unwrap();
-    assert_eq!(merged, 2);
+    assert_eq!(merged.len(), 2);
     for t in load_all(&conn).unwrap() {
         assert_eq!(t.owner_id, None, "v1 裸数组全部归属本人");
     }
@@ -135,7 +135,10 @@ fn import_v2_version_mismatch_and_missing_profile_rejected() {
 fn import_garbage_rejected_with_readable_error() {
     let _g = crate::db::lock_db_write();
     let mut conn = setup_conn();
-    let err = import_tasks_conn(&mut conn, "这不是 JSON", SELF).unwrap_err();
+    let err = match import_tasks_conn(&mut conn, "这不是 JSON", SELF) {
+        Ok(_) => panic!("不是有效 JSON 必须报错"),
+        Err(e) => e,
+    };
     assert!(err.contains("不是有效的任务数据 JSON"), "{err}");
 }
 

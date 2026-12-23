@@ -640,15 +640,16 @@ pub async fn db_upsert(app: AppHandle, tasks: Vec<super::Task>) -> CommandResult
 pub async fn tasks_delete_non_self(app: AppHandle) -> CommandResult<usize> {
     let (self_pid, _) = crate::profile::ensure_person_id(&app);
     let app2 = app.clone();
-    let (count, deleted_ids) =
-        async_runtime::spawn_blocking(move || -> CommandResult<(usize, Vec<String>)> {
+    let (count, deleted_rows) =
+        async_runtime::spawn_blocking(move || -> CommandResult<(usize, Vec<super::Task>)> {
             let _g = super::lock_db_write();
             let conn = super::open_db(&app2)?;
             delete_non_self_locked(&conn, &self_pid)
         })
         .await
         .map_err(|e| CommandError::from(format!("删除线程 join 失败：{e}")))??;
-    if !deleted_ids.is_empty() {
+    if !deleted_rows.is_empty() {
+        let deleted_ids: Vec<String> = deleted_rows.iter().map(|t| t.id.clone()).collect();
         // 后端已落盘 → source="api"（App.tsx 只合并 UI 不回写）；tasks-changed 让各页重读
         use tauri::Emitter;
         let _ = app.emit("tasks-changed", ());
@@ -660,6 +661,9 @@ pub async fn tasks_delete_non_self(app: AppHandle) -> CommandResult<usize> {
                 "deletes": deleted_ids,
             }),
         );
+        for row in &deleted_rows {
+            crate::api::broadcast_task_change(&app, "deleted", row);
+        }
         crate::audit::write_event(
             &app,
             crate::audit::AuditLevel::Info,
@@ -671,11 +675,11 @@ pub async fn tasks_delete_non_self(app: AppHandle) -> CommandResult<usize> {
 }
 
 /// 删除非本人的锁内段（纯 DB 逻辑，单测锚点）：硬删全部 owner_id 非本人且非 NULL 的卡
-///（含回收站/归档——统计用数据一次清干净）。返回 (删除数, 被删 id 列表)。
+///（含回收站/归档——统计用数据一次清干净）。返回 (删除数, 被删任务快照)。
 pub(crate) fn delete_non_self_locked(
     conn: &rusqlite::Connection,
     self_pid: &str,
-) -> CommandResult<(usize, Vec<String>)> {
+) -> CommandResult<(usize, Vec<super::Task>)> {
     let ids: Vec<String> = {
         let mut stmt = conn
             .prepare("SELECT id FROM tasks WHERE owner_id IS NOT NULL AND owner_id != ?1")
@@ -690,7 +694,13 @@ pub(crate) fn delete_non_self_locked(
         out
     };
     if ids.is_empty() {
-        return Ok((0, ids));
+        return Ok((0, Vec::new()));
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if let Some(t) = load_task(conn, id).map_err(CommandError::from)? {
+            rows.push(t);
+        }
     }
     let n = conn
         .execute(
@@ -698,14 +708,13 @@ pub(crate) fn delete_non_self_locked(
             [self_pid],
         )
         .map_err(|e| CommandError::DbError(e.to_string()))?;
-    Ok((n, ids))
+    Ok((n, rows))
 }
 
 /// TP-1：单任务列状态定向迁移（完成✅/取消✅ 专用）。前端传意图（id + 目标列），
 /// 服务端锁内现读现写，**前端快照完全不参与**——彻底免除整行回写的 RMW 写冲突。
-#[tauri::command]
-pub async fn task_set_column(
-    app: AppHandle,
+pub async fn task_set_column_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     id: String,
     col: String,
 ) -> CommandResult<super::Task> {
@@ -721,20 +730,21 @@ pub async fn task_set_column(
             })
         }
     };
-    let app_emit = app.clone();
+    let app_db = app.clone();
     let row = async_runtime::spawn_blocking(move || {
         let _g = super::lock_db_write();
-        let mut conn = super::open_db(&app)?;
+        let mut conn = super::open_db(&app_db)?;
         let now = crate::db::now_ms();
         task_set_column_locked(&mut conn, &id, status, now)
     })
     .await
     .map_err(|e| CommandError::from(format!("数据库列状态线程 join 失败：{e}")))??;
+    crate::api::broadcast_task_change(app, "updated", &row);
     // 广播：tasks-changed 让各页重读收敛；tasks-updated（source=main 已落盘，只合并不回写）
     {
         use tauri::Emitter;
-        let _ = app_emit.emit("tasks-changed", ());
-        let _ = app_emit.emit_to(
+        let _ = app.emit("tasks-changed", ());
+        let _ = app.emit_to(
             "main",
             "tasks-updated",
             serde_json::json!({
@@ -745,6 +755,15 @@ pub async fn task_set_column(
         );
     }
     Ok(row)
+}
+
+#[tauri::command]
+pub async fn task_set_column(
+    app: AppHandle,
+    id: String,
+    col: String,
+) -> CommandResult<super::Task> {
+    task_set_column_for(&app, id, col).await
 }
 
 /// 截止时间格式校验（task_patch / bot 工具 / HTTP API 三写口共用）：
@@ -782,25 +801,25 @@ pub(crate) fn plan_time_format_error(s: &str) -> Option<&'static str> {
 /// TP-2：单任务定向补丁（通用状态变更：软删/恢复/归档/编辑/折叠/日程……）。
 /// 与 task_set_column 同架构：**同一把写锁内**读现值 → 白名单逐键应用（null=清空，
 /// 缺键=不动）→ 基线 = 锁内现读 → 写 → 广播。前端快照不参与。
-#[tauri::command]
-pub async fn task_patch(
-    app: AppHandle,
+pub async fn task_patch_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     id: String,
     patch: serde_json::Value,
 ) -> CommandResult<super::Task> {
-    let app_emit = app.clone();
+    let app_db = app.clone();
     let row = async_runtime::spawn_blocking(move || {
         let _g = super::lock_db_write();
-        let mut conn = super::open_db(&app)?;
+        let mut conn = super::open_db(&app_db)?;
         let now = crate::db::now_ms();
         task_patch_locked(&mut conn, &id, &patch, now)
     })
     .await
     .map_err(|e| CommandError::from(format!("数据库补丁线程 join 失败：{e}")))??;
+    crate::api::broadcast_task_change(app, "updated", &row);
     {
         use tauri::Emitter;
-        let _ = app_emit.emit("tasks-changed", ());
-        let _ = app_emit.emit_to(
+        let _ = app.emit("tasks-changed", ());
+        let _ = app.emit_to(
             "main",
             "tasks-updated",
             serde_json::json!({
@@ -813,26 +832,48 @@ pub async fn task_patch(
     Ok(row)
 }
 
-pub async fn db_upsert_for<R: tauri::Runtime>(
+#[tauri::command]
+pub async fn task_patch(
+    app: AppHandle,
+    id: String,
+    patch: serde_json::Value,
+) -> CommandResult<super::Task> {
+    task_patch_for(&app, id, patch).await
+}
+
+/// upsert 落库内核：返回每条任务的 (写前行是否存在, 写入行)，
+/// 供应用内写入口按 created/updated 分类广播。
+/// API 的 TauriStore 直写（db_upsert_store）与应用内入口（db_upsert_for）共用，
+/// 保证 RMW 冲突口径与事务边界一致。
+async fn db_upsert_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     tasks: Vec<super::Task>,
-) -> CommandResult<()> {
-    let app = app.clone();
-    async_runtime::spawn_blocking(move || {
-        if tasks.is_empty() {
-            return Ok(());
-        }
+) -> CommandResult<Vec<(bool, super::Task)>> {
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let app_db = app.clone();
+    async_runtime::spawn_blocking(move || -> CommandResult<Vec<(bool, super::Task)>> {
         let _g = super::lock_db_write();
-        let mut conn = super::open_db(&app)?;
+        let mut conn = super::open_db(&app_db)?;
         let tx = conn
             .transaction()
             .map_err(|e| CommandError::DbError(e.to_string()))?;
+        let mut existed = Vec::with_capacity(tasks.len());
+        for t in &tasks {
+            let has = tx
+                .query_row("SELECT 1 FROM tasks WHERE id = ?1", [&t.id], |_| Ok(()))
+                .optional()
+                .map_err(|e| CommandError::DbError(e.to_string()))?
+                .is_some();
+            existed.push(has);
+        }
         if let Err(e) = upsert_tasks(&tx, &tasks) {
             let msg = e.to_string();
             // TP-1：RMW 写冲突审计留痕（bot.log）——「其他写者」归因证据链
             if msg.starts_with(CONFLICT_ERR_PREFIX) {
                 crate::audit::write_event(
-                    &app,
+                    &app_db,
                     crate::audit::AuditLevel::Warn,
                     "rmw_conflict",
                     &[(
@@ -846,10 +887,33 @@ pub async fn db_upsert_for<R: tauri::Runtime>(
             return Err(upsert_failure(msg));
         }
         tx.commit()
-            .map_err(|e| CommandError::DbError(e.to_string()))
+            .map_err(|e| CommandError::DbError(e.to_string()))?;
+        Ok(existed.into_iter().zip(tasks).collect())
     })
     .await
     .map_err(|e| CommandError::from(format!("数据库 upsert 线程 join 失败：{e}")))?
+}
+
+/// 本地 HTTP API 的 TauriStore 直写：只落库不广播 SSE
+/// （API handler 的 after_change → store.notify_change 唯一广播，
+/// 这里再发会与它重复；应用内写路径走 db_upsert_for）。
+pub async fn db_upsert_store<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    tasks: Vec<super::Task>,
+) -> CommandResult<()> {
+    db_upsert_inner(app, tasks).await.map(|_| ())
+}
+
+pub async fn db_upsert_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    tasks: Vec<super::Task>,
+) -> CommandResult<()> {
+    let written = db_upsert_inner(app, tasks).await?;
+    for (existed, task) in written {
+        let op = if existed { "updated" } else { "created" };
+        crate::api::broadcast_task_change(app, op, &task);
+    }
+    Ok(())
 }
 
 /// upsert 失败 → CommandError。
@@ -866,17 +930,27 @@ pub(crate) fn upsert_failure(msg: String) -> CommandError {
     }
 }
 
-#[tauri::command]
-pub async fn db_delete(app: AppHandle, ids: Vec<String>) -> CommandResult<()> {
-    let app_emit = app.clone();
+pub async fn db_delete_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    ids: Vec<String>,
+) -> CommandResult<()> {
+    let app_db = app.clone();
     let ids_len = ids.len();
-    async_runtime::spawn_blocking(move || {
+    let deleted = async_runtime::spawn_blocking(move || -> CommandResult<Vec<super::Task>> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let _g = super::lock_db_write();
-        let conn = super::open_db(&app)?;
-        delete_tasks(&conn, &ids).map_err(CommandError::from)
+        let conn = super::open_db(&app_db)?;
+        // 删前取快照：SSE 删除事件要带被删任务载荷（硬删后行已不在库里）
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(t) = load_task(&conn, id).map_err(CommandError::from)? {
+                rows.push(t);
+            }
+        }
+        delete_tasks(&conn, &ids).map_err(CommandError::from)?;
+        Ok(rows)
     })
     .await
     .map_err(|e| CommandError::from(format!("数据库删除线程 join 失败：{e}")))??;
@@ -884,9 +958,17 @@ pub async fn db_delete(app: AppHandle, ids: Vec<String>) -> CommandResult<()> {
     // 自己补发闭环成立，但任何后端复用直调本命令都会静默漏发
     if ids_len > 0 {
         use tauri::Emitter;
-        let _ = app_emit.emit("tasks-changed", ());
+        let _ = app.emit("tasks-changed", ());
+    }
+    for row in &deleted {
+        crate::api::broadcast_task_change(app, "deleted", row);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn db_delete(app: AppHandle, ids: Vec<String>) -> CommandResult<()> {
+    db_delete_for(&app, ids).await
 }
 
 #[tauri::command]
@@ -929,20 +1011,22 @@ pub async fn tasks_import(app: AppHandle, path: String) -> CommandResult<usize> 
     crate::db::tasks::check_export_path_gate(path.clone()).await?;
     let path_for_audit = path.clone();
     let app_audit = app.clone();
-    let imported = async_runtime::spawn_blocking(move || -> CommandResult<usize> {
-        let raw = read_import_bounded(&path, MAX_IMPORT_BYTES)?;
-        if raw.trim().is_empty() {
-            return Ok(0);
-        }
-        // 本人 personId 先行（people 本人行落库 + 占位判定基准）
-        let (self_pid, _name) = crate::profile::ensure_person_id(&app);
-        let _g = super::lock_db_write();
-        let mut conn = super::open_db(&app)?;
-        import_tasks_conn(&mut conn, &raw, &self_pid).map_err(CommandError::from)
-    })
-    .await
-    .map_err(|e| CommandError::from(format!("任务导入线程 join 失败：{e}")))?;
-    let imported = imported?;
+    let imported_rows =
+        async_runtime::spawn_blocking(move || -> CommandResult<Vec<super::Task>> {
+            let raw = read_import_bounded(&path, MAX_IMPORT_BYTES)?;
+            if raw.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            // 本人 personId 先行（people 本人行落库 + 占位判定基准）
+            let (self_pid, _name) = crate::profile::ensure_person_id(&app);
+            let _g = super::lock_db_write();
+            let mut conn = super::open_db(&app)?;
+            import_tasks_conn(&mut conn, &raw, &self_pid).map_err(CommandError::from)
+        })
+        .await
+        .map_err(|e| CommandError::Internal(format!("任务导入线程 join 失败：{e}")))?;
+    let imported_rows = imported_rows?;
+    let imported = imported_rows.len();
     // 数据面变更留审计（谁何时导入了多少条）+ 落库必广播（同 db_delete 口径）
     if imported > 0 {
         crate::audit::write_event(
@@ -956,6 +1040,9 @@ pub async fn tasks_import(app: AppHandle, path: String) -> CommandResult<usize> 
         );
         use tauri::Emitter;
         let _ = app_audit.emit("tasks-changed", ());
+        for row in &imported_rows {
+            crate::api::broadcast_task_change(&app_audit, "updated", row);
+        }
     }
     Ok(imported)
 }

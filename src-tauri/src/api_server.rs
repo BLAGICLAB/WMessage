@@ -49,6 +49,9 @@ pub struct RunningApi {
     /// 在飞 worker 计数（并发上限的同一个计数器）：退出路径排空等待用——
     /// api_stop_for_exit 拒新请求后等它归零再放进程退出（F163）
     pub active: Arc<std::sync::atomic::AtomicUsize>,
+    /// 本服务实例的 SSE 中枢（与 store.event_hub() 同一个 Arc）。
+    /// 挂在这里供应用内写路径经 ApiState 取用广播，API 停止/换代时随实例自然回收。
+    pub hub: Arc<EventHub>,
 }
 
 /// SSE 事件中枢：客户端列表（bounded 256） + 自增事件 id + 历史环形缓冲（断线重放）
@@ -224,6 +227,8 @@ pub fn start_api(
     // 安全红线：只绑回环地址，绝不 0.0.0.0
     let server = Server::http(("127.0.0.1", port))
         .map_err(|e| format!("HTTP 服务启动失败（端口 {port}）：{e}"))?;
+    // store 随后 move 进 accept 线程；hub 引用先克隆出来随 RunningApi 返回
+    let hub = store.event_hub().clone();
     let shutdown = Arc::new(AtomicBool::new(false));
     let sd = shutdown.clone();
     // A5: hub 由 store 持有（store.event_hub() 访问），不在此处构造
@@ -312,6 +317,7 @@ pub fn start_api(
         handle: Some(handle),
         token,
         active: active_for_api,
+        hub,
     })
 }
 

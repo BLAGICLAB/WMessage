@@ -39,9 +39,14 @@ fn delete_non_self_filters_owner_hard_deletes() {
     )
     .unwrap();
 
-    let (count, ids) = delete_non_self_locked(&conn, "self-pid").unwrap();
+    let (count, rows) = delete_non_self_locked(&conn, "self-pid").unwrap();
     assert_eq!(count, 3, "other-1/other-2/other-trashed 全删");
-    assert_eq!(ids.len(), 3);
+    assert_eq!(rows.len(), 3, "删除快照应含全部被删行");
+    assert_eq!(
+        rows.iter().filter(|t| t.id.starts_with("other")).count(),
+        3,
+        "快照应只含非本人卡"
+    );
 
     let remaining: Vec<String> = load_all(&conn)
         .unwrap()
@@ -66,8 +71,8 @@ fn delete_non_self_noop() {
     let conn = setup_conn();
     insert_owned_task(&conn, "mine", Some("self-pid"));
     insert_owned_task(&conn, "null-owner", None);
-    let (count, ids) = delete_non_self_locked(&conn, "self-pid").unwrap();
-    assert_eq!((count, ids.len()), (0, 0));
+    let (count, rows) = delete_non_self_locked(&conn, "self-pid").unwrap();
+    assert_eq!((count, rows.len()), (0, 0));
     assert_eq!(load_all(&conn).unwrap().len(), 2);
 }
 

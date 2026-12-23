@@ -137,6 +137,9 @@ async fn tags_consolidate_scan(
 /// 行级事件走 `tasks-updated`（前端合并 UI 态），`tasks-changed` 让其余页面重读。
 fn broadcast_rewritten_tasks(app: &tauri::AppHandle, rows: &[crate::db::Task]) {
     let _ = app.emit("tasks-changed", ());
+    for row in rows {
+        crate::api::broadcast_task_change(app, "updated", row);
+    }
     if rows.is_empty() {
         return;
     }

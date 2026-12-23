@@ -75,6 +75,7 @@ fn api_canary_port_tracks_running_api_liveness() {
         handle: Some(std::thread::spawn(std::thread::park)),
         token: "t".to_string(),
         active: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        hub: crate::api_server::EventHub::new(),
     })));
     let app2 = tauri::test::mock_app();
     app2.manage(alive);
@@ -95,6 +96,7 @@ fn api_canary_port_tracks_running_api_liveness() {
         handle: Some(dead_handle),
         token: "t".to_string(),
         active: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        hub: crate::api_server::EventHub::new(),
     })));
     let app3 = tauri::test::mock_app();
     app3.manage(dead);

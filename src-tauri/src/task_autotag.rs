@@ -229,6 +229,7 @@ pub async fn task_autotag(app: AppHandle, id: String) -> CommandResult<Option<Ve
     .map_err(|e| autotag_write_error(e, &id_err))?;
 
     // 广播：tasks-changed 让各页重读收敛；tasks-updated 行级合并
+    crate::api::broadcast_task_change(&app, "updated", &row);
     let _ = app.emit("tasks-changed", ());
     let _ = app.emit_to(
         "main",

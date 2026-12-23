@@ -352,6 +352,244 @@ mod tests {
         assert!(ok, "SSE 未收到任务变更事件，实际内容：{acc}");
     }
 
+    /// API 写路径（POST/PUT/DELETE）每次只广播一条 SSE 事件：
+    /// TauriStore 必须走无广播直写，由 after_change 唯一发一次，
+    /// 否则应用内写路径的 SSE 桥接会让 API 写重复出两条事件。
+    #[test]
+    fn api_writes_broadcast_exactly_one_event_each() {
+        let hub = EventHub::new();
+        let store: Arc<dyn TaskStore> = Arc::new(MemStore {
+            tasks: Mutex::new(vec![]),
+            hub: hub.clone(),
+        });
+        let token = "test-token-123".to_string();
+        let port = free_port();
+        let _running =
+            ApiGuard(start_api(port, token.clone(), store.clone(), None, None, None).unwrap());
+
+        let (st, body) = http(
+            port,
+            "POST",
+            "/api/tasks",
+            Some(&token),
+            Some(r#"{"title":"计数任务"}"#),
+        );
+        assert_eq!(st, 201);
+        assert_eq!(hub.last_id(), 1, "POST 应只广播一条 tasks-changed");
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (st, _) = http(
+            port,
+            "PUT",
+            &format!("/api/tasks/{id}"),
+            Some(&token),
+            Some(r#"{"title":"计数任务改"}"#),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(hub.last_id(), 2, "PUT 应只广播一条 tasks-changed");
+
+        let (st, _) = http(
+            port,
+            "DELETE",
+            &format!("/api/tasks/{id}"),
+            Some(&token),
+            None,
+        );
+        assert_eq!(st, 200);
+        assert_eq!(hub.last_id(), 3, "DELETE 应只广播一条 tasks-changed");
+
+        let events: Vec<String> = hub.replay(0).into_iter().map(|(_, msg)| msg).collect();
+        assert_eq!(events.len(), 3, "三条写操作应恰好三条事件");
+        assert!(events[0].contains("\"op\":\"created\""), "{}", events[0]);
+        assert!(events[1].contains("\"op\":\"updated\""), "{}", events[1]);
+        assert!(events[2].contains("\"op\":\"deleted\""), "{}", events[2]);
+    }
+
+    /// 极简 SSE 订阅端：持久缓冲 + 按帧解析 data JSON，避免 TCP 分片误判。
+    struct SseStream {
+        stream: std::net::TcpStream,
+        buf: String,
+    }
+
+    impl SseStream {
+        fn connect(port: u16, token: &str) -> Self {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .unwrap();
+            Self {
+                stream,
+                buf: String::new(),
+            }
+        }
+
+        fn next_json(
+            &mut self,
+            what: &str,
+            pred: impl Fn(&serde_json::Value) -> bool,
+        ) -> serde_json::Value {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                while let Some(pos) = self.buf.find("\n\n") {
+                    let frame: String = self.buf.drain(..pos + 2).collect();
+                    for line in frame.lines() {
+                        let Some(data) = line.strip_prefix("data: ") else {
+                            continue;
+                        };
+                        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+                            continue;
+                        };
+                        if pred(&v) {
+                            return v;
+                        }
+                    }
+                }
+                if Instant::now() >= deadline {
+                    panic!("SSE 未等到 {what}，已收缓冲：{}", self.buf);
+                }
+                let mut b = [0u8; 4096];
+                match self.stream.read(&mut b) {
+                    Ok(0) => panic!("SSE 连接已关闭，未等到 {what}"),
+                    Ok(n) => self.buf.push_str(&String::from_utf8_lossy(&b[..n])),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(e) => panic!("SSE 读失败（{what}）：{e}"),
+                }
+            }
+        }
+
+        fn next_tasks_changed(&mut self, id: &str, op: &str, what: &str) -> serde_json::Value {
+            self.next_json(what, |v| {
+                v["type"].as_str() == Some("tasks-changed")
+                    && v["op"].as_str() == Some(op)
+                    && v["task"]["id"].as_str() == Some(id)
+            })
+        }
+    }
+
+    /// UI 写任务路径（新建 / 编辑 / 软删 / 硬删）落库后必须桥接到 SSE 中枢：
+    /// 订阅端依次收到带任务载荷的 tasks-changed，且每次写只广播一条。
+    #[tokio::test]
+    async fn ui_task_writes_broadcast_tasks_changed_to_sse() {
+        use tauri::Manager;
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let hub = EventHub::new();
+        let store: Arc<dyn TaskStore> = Arc::new(MemStore {
+            tasks: Mutex::new(vec![]),
+            hub: hub.clone(),
+        });
+        let token = "test-token-123".to_string();
+        let port = free_port();
+        let running = start_api(port, token.clone(), store.clone(), None, None, None).unwrap();
+        assert_eq!(
+            running.hub.hub_id(),
+            hub.hub_id(),
+            "RunningApi 应持有与 store 相同的 SSE 中枢"
+        );
+        app.manage(ApiState(Mutex::new(Some(running))));
+
+        let mut sse = SseStream::connect(port, &token);
+        let connected = sse.next_json("首事件 connected", |v| v["type"] == "connected");
+        assert_eq!(connected["type"], "connected");
+
+        let id = format!("ui-sse-{}", uuid::Uuid::new_v4().simple());
+        let mut task = bare_task("UI-SSE 创建");
+        task.id = id.clone();
+        task.order = Some(1.0);
+        task.updated_at = Some(1_000);
+        task.created_at = Some(1_000);
+
+        // 新建：UI「新建任务」命令内核 db_upsert_for
+        crate::db::db_upsert_for(&handle, vec![task]).await.unwrap();
+        let ev = sse.next_tasks_changed(&id, "created", "UI 创建");
+        assert_eq!(
+            ev["task"]["title"].as_str(),
+            Some("UI-SSE 创建"),
+            "创建事件应带任务标题：{ev}"
+        );
+        assert_eq!(hub.last_id(), 1, "UI 创建只应广播一条事件");
+
+        // 编辑：UI 定向补丁命令内核 task_patch_for
+        let row = crate::db::task_patch_for(
+            &handle,
+            id.clone(),
+            serde_json::json!({"title": "UI-SSE 更新"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.title, "UI-SSE 更新");
+        let ev = sse.next_tasks_changed(&id, "updated", "UI 更新");
+        assert_eq!(
+            ev["task"]["title"].as_str(),
+            Some("UI-SSE 更新"),
+            "更新事件应带新标题：{ev}"
+        );
+        assert_eq!(hub.last_id(), 2, "UI 更新只应广播一条事件");
+
+        // 列状态切换：UI 完成/拖拽命令内核 task_set_column_for
+        let row = crate::db::task_set_column_for(&handle, id.clone(), "doing".into())
+            .await
+            .unwrap();
+        assert_eq!(row.column, crate::db::TaskStatus::Doing);
+        let ev = sse.next_tasks_changed(&id, "updated", "UI 列状态切换");
+        assert_eq!(
+            ev["task"]["status"].as_str(),
+            Some("doing"),
+            "列切换事件应带 status：{ev}"
+        );
+        assert_eq!(hub.last_id(), 3, "UI 列切换只应广播一条事件");
+
+        // 软删（回收站）：UI 删除任务卡走 task_patch deletedAt
+        let deleted_at = 2_000i64;
+        crate::db::task_patch_for(
+            &handle,
+            id.clone(),
+            serde_json::json!({"deletedAt": deleted_at}),
+        )
+        .await
+        .unwrap();
+        let ev = sse.next_tasks_changed(&id, "updated", "UI 软删");
+        assert_eq!(
+            ev["task"]["deletedAt"].as_i64(),
+            Some(deleted_at),
+            "软删事件应带 deletedAt：{ev}"
+        );
+        assert_eq!(hub.last_id(), 4, "UI 软删只应广播一条事件");
+
+        // 彻底删除：回收站硬删命令内核 db_delete_for
+        crate::db::db_delete_for(&handle, vec![id.clone()])
+            .await
+            .unwrap();
+        let ev = sse.next_tasks_changed(&id, "deleted", "UI 硬删");
+        assert_eq!(
+            ev["task"]["id"].as_str(),
+            Some(id.as_str()),
+            "硬删事件应带被删任务快照：{ev}"
+        );
+        assert_eq!(hub.last_id(), 5, "UI 硬删只应广播一条事件");
+
+        // 收尾：停 SSE writer 与 API 线程，避免遗留后台线程
+        let state = app.state::<ApiState>();
+        let mut g = crate::db::lock::lock_or_recover(&state.0, "ui-sse-test state");
+        if let Some(mut running) = g.take() {
+            stop_sse_writers(running.hub.hub_id(), SSE_STOP_JOIN_TIMEOUT, &mut |_| {});
+            shutdown_server(&mut running);
+        }
+        drop(g);
+    }
+
     /// 换令牌后旧 token 必须立刻 401、新 token 200——
     /// api_rotate_token 的核心动作就是「停旧服务 → 以新 token 同端口重启」，
     /// 这里在服务器层钉住旧凭证不会因旧连接/旧状态被继续接受。

@@ -128,6 +128,7 @@ pub(crate) fn files_audit_kv(args: &str) -> Option<(usize, bool)> {
 }
 
 /// 改库后广播：各页重读（tasks-changed）+ App 合并 UI 不回写（tasks-updated, source: Bot）
+/// upserts 的 SSE 广播由落库入口 `db_upsert_for` 统一发出，这里只管 Tauri 事件（避免重复）。
 pub fn broadcast_after_mutation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     upserts: Vec<crate::db::Task>,
