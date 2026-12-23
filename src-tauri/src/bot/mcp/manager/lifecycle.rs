@@ -189,6 +189,7 @@ impl McpManager {
                             ("tools", tool_count.to_string()),
                         ],
                     );
+                    self.touch_tools_generation();
                     return;
                 }
                 self.slots().insert(
@@ -237,6 +238,9 @@ impl McpManager {
                 );
             }
         }
+        // 槽位/工具清单变了：mount 侧动态段缓存以代数失效，不 bump 的话
+        // 模型仍看到上一代清单（新发现的工具要等到下次无关调用才出现）。
+        self.touch_tools_generation();
     }
 
     /// 工具清单落盘（快照 = 「工具可见性」与「活连接」解耦的载体）。

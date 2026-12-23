@@ -129,6 +129,9 @@ impl McpManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
         }
+        // 配置对齐会摘槽 / 换指纹 / 用盘上快照重建 Idle：任何一项都改变
+        // 可挂载清单，必须让 mount 动态段缓存失效。
+        self.touch_tools_generation();
         stale
     }
 }
