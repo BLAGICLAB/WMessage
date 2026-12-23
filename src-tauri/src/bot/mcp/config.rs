@@ -645,6 +645,29 @@ mod tests {
         assert!(validate_server(&s).is_ok());
     }
 
+    /// 内网地址在**保存口**就被拒（不是等到连接时才拒）：公网 URL 才允许落配置表。
+    #[test]
+    fn upsert_rejects_private_http_url_at_save() {
+        let mut cfg = BotConfig::default();
+        let mut s = stdio_server("remote");
+        s.transport = "http".into();
+        s.command = None;
+        s.args = Vec::new();
+        s.url = Some("http://192.168.1.10/mcp".into());
+        let err = upsert_in_config(&mut cfg, s.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("内网"), "内网地址保存口必须被拒：{err}");
+        s.url = Some("http://127.0.0.1:8080/mcp".into());
+        let err = upsert_in_config(&mut cfg, s.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("内网"), "环回地址保存口必须被拒：{err}");
+        assert!(cfg.mcp_servers.is_none(), "被拒的保存不得把条目写进配置表");
+        s.url = Some("https://mcp.example.com/mcp".into());
+        assert!(upsert_in_config(&mut cfg, s).is_ok(), "公网地址应能保存");
+    }
+
     // ── URL host 安全闸（阶段 7，Mimosa 约束） ──
 
     #[test]

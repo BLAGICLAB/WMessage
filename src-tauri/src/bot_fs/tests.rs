@@ -879,3 +879,34 @@ fn read_page_notice_carries_offset_and_byte_budget_reason() {
     let truncated = read_page_notice(100, 100, true, false).unwrap();
     assert!(truncated.contains("文件超 100KB 只读了前部"), "{truncated}");
 }
+
+/// 接线守卫：`tool_grep_files` 不再保留目录型拒绝（旧实现回「不是目录」= Denied，
+/// 技能会因此判死），而是按 `grep_target` 分派目录 walk / 单文件 `grep_file_into`。
+#[test]
+fn tool_grep_files_routes_single_file_without_dir_only_denial() {
+    let src = include_str!("read.rs");
+    let body = src
+        .split_once("pub async fn tool_grep_files(")
+        .expect("tool_grep_files 应存在")
+        .1
+        .split("\n}\n")
+        .next()
+        .expect("函数应以顶格 } 收尾");
+    let code: String = body
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("不是目录"),
+        "单文件路径不得再被目录型拒绝（技能会因此判死）"
+    );
+    assert!(
+        body.contains("grep_target("),
+        "必须按路径类型走 grep_target 分派"
+    );
+    assert!(
+        body.contains("GrepTarget::File("),
+        "单文件分支必须调 grep_file_into 搜那一个文件"
+    );
+}

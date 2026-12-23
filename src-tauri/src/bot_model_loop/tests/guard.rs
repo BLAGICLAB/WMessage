@@ -568,6 +568,20 @@ mod hallucination_guard_tests {
         assert_eq!(effective_output_cap("use_skill", 1_000), per_tool);
     }
 
+    /// 行为面：全局 cap 很小也不会把长技能正文转存/节选——整段原样回灌。
+    #[tokio::test]
+    async fn use_skill_long_body_bypasses_global_cap_without_spill() {
+        let app = tauri::test::mock_app();
+        let body = "流程章节".repeat(2000);
+        assert!(
+            body.len() > 1_000 && body.len() < 65_536,
+            "正文要大于全局 cap、小于 per-tool 预算：{}",
+            body.len()
+        );
+        let out = apply_output_cap(app.handle(), Some(1_000), "use_skill", body.clone()).await;
+        assert_eq!(out, body, "文档类工具不得按全局 cap 转存或节选");
+    }
+
     /// 恰好等于 cap 的输出不得转存：边界是严格大于。等号判成超限会把
     /// 正好压线的输出白白转存一次（多一次 IO + 节选换指针）。
     #[tokio::test]

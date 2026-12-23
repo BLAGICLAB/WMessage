@@ -132,6 +132,27 @@ fn meta_frontmatter_budget_can_exceed_default() {
     assert_eq!(m.max_steps, 80);
 }
 
+/// timeout_secs 已废弃：解析时忽略该行，数值形态产生一次告警，非数值不告警。
+#[test]
+fn timeout_secs_is_ignored_and_warns_deprecated() {
+    let m = parse_meta(
+        "---\nname: legacy\ndescription: d\nmode: auto\nmax_steps: 3\ntimeout_secs: 30\n---\n正文",
+        "",
+    );
+    assert_eq!(m.mode, "auto");
+    assert_eq!(m.max_steps, 3, "废弃字段不得影响其他预算字段");
+    let warn =
+        timeout_secs_deprecated_warning("legacy", "30").expect("数值 timeout_secs 应产生废弃告警");
+    assert!(
+        warn.contains("timeout_secs 已废弃") && warn.contains("legacy"),
+        "告警文案应带技能名与废弃说明：{warn}"
+    );
+    assert!(
+        timeout_secs_deprecated_warning("legacy", "abc").is_none(),
+        "非数值不告警（解析器早先只对可解析值提示）"
+    );
+}
+
 #[test]
 fn meta_high_risk_forces_interactive() {
     let t = "---\nrisk_level: high\nmode: auto\n---\n";

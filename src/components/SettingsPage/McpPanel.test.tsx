@@ -104,6 +104,45 @@ describe("McpPanel", () => {
     expect(dot.className).toContain("bg-emerald-500");
   });
 
+  it("状态点三态：静默待命蓝 / 断开红带错误 tooltip / 待发现 / 禁用", async () => {
+    const base = {
+      transport: "stdio",
+      error: null,
+      toolCount: 0,
+    };
+    mocks.invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "mcp_status"
+        ? [
+            { ...base, id: "a", name: "静默机", enabled: true, state: "idle" },
+            {
+              ...base,
+              id: "b",
+              name: "坏机",
+              enabled: true,
+              state: "down",
+              error: "连接超时",
+            },
+            { ...base, id: "c", name: "待发现机", enabled: true, state: "pending" },
+            { ...base, id: "d", name: "禁用机", enabled: false, state: "absent" },
+          ]
+        : null,
+    );
+    render(<McpPanel />);
+    await flush();
+    const idle = screen.getByTitle(
+      "静默待命：已启用但没有子进程在跑，大模型真正调用时才拉起，用完即关",
+    );
+    expect(idle.className).toContain("bg-sky-500");
+    const down = screen.getByTitle("不可用：连接超时");
+    expect(down.className).toContain("bg-red-500");
+    expect(
+      screen.getByTitle(
+        "待发现工具：已启用，工具清单还没取过——第一次对话时按需连一次",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByTitle("已禁用")).toBeInTheDocument();
+  });
+
   it("添加流：填表单 → 确认弹窗展示完整命令 → 确认后按 payload 调 mcp_server_save", async () => {
     render(<McpPanel />);
     await flush();

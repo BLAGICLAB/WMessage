@@ -240,6 +240,18 @@ fn take_over_switched_runs(
     switched
 }
 
+/// `skill.start` 审计载荷里的 max_steps：只报生效值。
+///
+/// interactive 无步数闸（步数闸/软警告仅 auto），max_steps 对它不是预算；
+/// 照抄数字会让审计读者以为还挂着一道不存在的闸。
+fn audit_max_steps_value(meta: &SkillMeta) -> String {
+    if meta.mode == "auto" {
+        meta.max_steps.to_string()
+    } else {
+        "不限".into()
+    }
+}
+
 /// 启动 Skill：use_skill 工具调用即启动生命周期（预审 → 参数校验 → Running），
 /// 返回文档 + 运行约束提示。
 /// session_id：记录触发会话，活动判定/暂停/确认/推进按会话过滤（会话隔离）。
@@ -354,13 +366,7 @@ pub fn start_skill(
         "name" => meta.name.clone(),
         "risk" => meta.risk_level.clone(),
         "mode" => meta.mode.clone(),
-        // interactive 无步数闸（步数闸/软警告仅 auto），max_steps 对它不是预算；
-        // 照抄数字会让审计读者以为还挂着一道不存在的闸。
-        "max_steps" => if meta.mode == "auto" {
-            meta.max_steps.to_string()
-        } else {
-            "不限".into()
-        },
+        "max_steps" => audit_max_steps_value(&meta),
         "rollback" => meta.rollback.clone(),
     );
     Ok((meta, body))

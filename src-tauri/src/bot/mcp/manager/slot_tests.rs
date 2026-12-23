@@ -42,3 +42,60 @@ fn connecting_slot_is_stale_only_after_the_window() {
         "非 Connecting 槽位一律不算停滞"
     );
 }
+
+/// 发现失败后的冷却：冷却期内本轮不再把该服务器列入发现目标（不反复重连），
+/// 用户显式动作（改配置 / 点「工具」清冷却 / 开关）解除后恢复发现。
+#[tokio::test]
+async fn discovery_cooldown_blocks_retry_and_explicit_actions_clear_it() {
+    let cfg = McpServerConfig {
+        id: "cool".into(),
+        name: "cool".into(),
+        transport: "stdio".into(),
+        command: Some("python3".into()),
+        enabled: true,
+        ..Default::default()
+    };
+    let mgr = McpManager::default();
+    let cache = crate::bot::mcp::tool_cache::ToolCache::default();
+    mgr.apply_config(std::slice::from_ref(&cfg), &cache).await;
+    assert_eq!(mgr.status_of("cool").state, "pending");
+    assert_eq!(
+        mgr.servers_needing_discovery().len(),
+        1,
+        "待发现的启用服务器默认进入发现目标"
+    );
+
+    let now = crate::db::now_ms();
+    let set_cooling = |until: i64| {
+        mgr.discovery_retry_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("cool".into(), until);
+    };
+    set_cooling(now + DISCOVERY_RETRY_COOLDOWN_MS);
+    assert!(mgr.discovery_cooling("cool"), "冷却窗口内必须视为冷却");
+    assert!(
+        mgr.servers_needing_discovery().is_empty(),
+        "冷却期内不再发起发现（不反复重连）"
+    );
+
+    // 改配置（含开关）→ 清冷却
+    mgr.apply_config(std::slice::from_ref(&cfg), &cache).await;
+    assert!(!mgr.discovery_cooling("cool"), "配置重载应解除冷却");
+    assert_eq!(mgr.servers_needing_discovery().len(), 1);
+
+    // 点「工具」显式清冷却
+    set_cooling(now + DISCOVERY_RETRY_COOLDOWN_MS);
+    mgr.clear_discovery_cooldown("cool");
+    assert!(!mgr.discovery_cooling("cool"), "显式清冷却必须生效");
+
+    // 冷却到点后自然放行
+    set_cooling(now - 1);
+    assert!(!mgr.discovery_cooling("cool"), "过期冷却不得继续拦发现");
+    assert_eq!(mgr.servers_needing_discovery().len(), 1);
+
+    // 断连同样是显式动作：一并清冷却
+    set_cooling(now + DISCOVERY_RETRY_COOLDOWN_MS);
+    mgr.disconnect("cool").await;
+    assert!(!mgr.discovery_cooling("cool"), "disconnect 应解除冷却");
+}

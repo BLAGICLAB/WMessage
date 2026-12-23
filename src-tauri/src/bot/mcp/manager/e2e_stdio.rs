@@ -234,6 +234,56 @@ async fn a_tool_call_spawns_the_child_then_reaps_it() {
     mgr.shutdown().await;
 }
 
+/// 改 env（API token）后指纹变化：重载时断开旧连接、槽位退回待发现，
+/// 下一次调用按新配置重连——不是继续沿用旧凭据的连接。
+#[tokio::test]
+async fn env_change_drops_live_connection_and_returns_to_pending() {
+    if !ensure_python3().await {
+        eprintln!("[skip] 无 python3，跳过 MCP 改 env 重连 e2e");
+        return;
+    }
+    let _serial = SHARED_MCP_TEST_LOCK.lock().await;
+    shared().shutdown().await;
+    let mgr = shared();
+    let mut cfg_old = echo_cfg("e2e-env");
+    cfg_old.env.insert("TOKEN".into(), "old".into());
+    mgr.ensure_connected(&cfg_old)
+        .await
+        .expect("旧配置连接应成功");
+    assert_eq!(mgr.status_of("e2e-env").state, "connected");
+    assert!(!mgr.connected_children().is_empty(), "连接期应有子进程");
+    let mut cfg_new = cfg_old.clone();
+    cfg_new.env.insert("TOKEN".into(), "new".into());
+    assert_ne!(
+        fingerprint(&cfg_old),
+        fingerprint(&cfg_new),
+        "env 变了必须换指纹"
+    );
+    mgr.apply_config(std::slice::from_ref(&cfg_new), &ToolCache::default())
+        .await;
+    assert_eq!(
+        mgr.status_of("e2e-env").state,
+        "pending",
+        "指纹变了 → 旧连接断开并退回待发现"
+    );
+    assert!(
+        mgr.connected_children().is_empty(),
+        "旧配置的子进程必须已被回收"
+    );
+    let result = mgr
+        .call_tool(&cfg_new, "echo", serde_json::json!({ "text": "新token" }))
+        .await
+        .expect("新配置应能重连并调用成功");
+    let text = result
+        .content
+        .iter()
+        .find_map(|c| c.as_text().map(|t| t.text.clone()))
+        .unwrap_or_default();
+    assert_eq!(text, "echo: 新token");
+    assert_eq!(mgr.status_of("e2e-env").state, "idle");
+    mgr.shutdown().await;
+}
+
 /// 按需启停 · 核心断言 3：**工具可见性与活连接解耦**。
 ///
 /// 盘上快照里的工具清单，在没有任何进程的情况下照样挂进主 agent 清单——

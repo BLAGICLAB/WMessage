@@ -157,6 +157,17 @@ fn strip_annotations(rest: &str) -> String {
         .to_string()
 }
 
+/// 已废弃 `timeout_secs` 的告警文案：旧 frontmatter 里的数值行告警一次后忽略。
+fn timeout_secs_deprecated_warning(name: &str, value: &str) -> Option<String> {
+    if value.parse::<u64>().is_ok() {
+        Some(format!(
+            "[skills] {name} 的 frontmatter timeout_secs 已废弃（技能无墙钟），已忽略"
+        ))
+    } else {
+        None
+    }
+}
+
 /// 解析完整元数据（调度器用）：缺失字段走默认值；非法值回退默认
 pub fn parse_meta(text: &str, dir_name: &str) -> SkillMeta {
     let mut m = SkillMeta::default();
@@ -212,11 +223,8 @@ pub fn parse_meta(text: &str, dir_name: &str) -> SkillMeta {
             // timeout_secs 已废弃（技能无墙钟；寿命上限是常量）：解析时忽略并
             // 告警一次，旧 SKILL.md 里的这行不再有语义。
             "timeout_secs" => {
-                if v.parse::<u64>().is_ok() {
-                    eprintln!(
-                        "[skills] {} 的 frontmatter timeout_secs 已废弃（技能无墙钟），已忽略",
-                        m.name
-                    );
+                if let Some(msg) = timeout_secs_deprecated_warning(&m.name, v) {
+                    eprintln!("{msg}");
                 }
             }
             "max_rounds" => {

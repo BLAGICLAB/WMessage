@@ -93,7 +93,7 @@ impl McpManager {
     }
 
     /// 工具发现失败后的冷却期是否未过（未过则本轮不重试）。
-    fn discovery_cooling(&self, id: &str) -> bool {
+    pub(super) fn discovery_cooling(&self, id: &str) -> bool {
         let retry_at = self
             .discovery_retry_at
             .lock()
@@ -104,22 +104,28 @@ impl McpManager {
         }
     }
 
+    /// 本轮需要按需发现的启用服务器：工具清单未知、且不在失败冷却期内。
+    pub(super) fn servers_needing_discovery(&self) -> Vec<McpServerConfig> {
+        self.enabled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|cfg| !self.tools_known(&cfg.id) && !self.discovery_cooling(&cfg.id))
+            .cloned()
+            .collect()
+    }
+
     /// 按需发现工具清单：**只有快照缺失的启用服务器才连一次**。
     ///
     /// 由主 agent 会话进入模型循环前调用（子 agent 工具面静态、不挂 MCP 工具，
     /// 不该在这里拉起服务器）。发现完立刻断开连接——工具清单已落盘，
     /// 之后不必再连；模型真要调用时再按需拉起。
     pub async fn ensure_tools_known<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>) {
-        let targets: Vec<McpServerConfig> = self
-            .enabled
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
         // 待发现的并行连：串行时一台坏服务器拖 20s（连接+列工具各 10s）×N 台，
         // 回合首 token 被拖到分钟级。各台发现互不依赖，内部超时结构不变。
+        let targets = self.servers_needing_discovery();
         let futures: Vec<_> = targets
             .iter()
-            .filter(|cfg| !self.tools_known(&cfg.id) && !self.discovery_cooling(&cfg.id))
             .map(|cfg| self.discover_tools(app, cfg))
             .collect();
         futures_util::future::join_all(futures).await;

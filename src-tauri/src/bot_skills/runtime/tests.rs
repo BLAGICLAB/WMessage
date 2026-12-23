@@ -854,7 +854,15 @@ fn fail_decision_splits_auto_and_interactive() {
 /// 用户只看到「技能中断，不能继续」（实测：模型一次参数用错就搭上整轮）。
 #[test]
 fn interactive_skill_survives_single_tool_failure() {
+    // 读/删共享 bot.log，与 audit / config 同锁互斥
+    let _serial = crate::db::lock::lock_or_recover(
+        &crate::audit::BOT_LOG_TEST_LOCK,
+        "bot_skills::runtime::skill_runs",
+    );
     let app = tauri::test::mock_app();
+    let bot_log = crate::db::data_dir(app.handle()).join("bot.log");
+    let _ = std::fs::remove_file(&bot_log);
+    let read_log = || std::fs::read_to_string(&bot_log).unwrap_or_default();
     let sid = "sess-int-fail";
     let name = "test-interactive-fail";
     insert_running_skill(app.handle(), name, sid, "interactive");
@@ -871,6 +879,11 @@ fn interactive_skill_survives_single_tool_failure() {
         run_state(app.handle(), name),
         SkillState::Running,
         "一次失败不该判死——模型还能换个工具继续"
+    );
+    let first_fail = read_log();
+    assert!(
+        first_fail.contains("skill_step_fail") && first_fail.contains("暂不判死"),
+        "未到阈值时审计要写「暂不判死」措辞：{first_fail}"
     );
     // 成功一次 → 连续失败计数清零
     skill_on_step_post(
@@ -907,6 +920,49 @@ fn interactive_skill_survives_single_tool_failure() {
         run_state(app.handle(), name),
         SkillState::Failed,
         "连续失败到阈值必须判死"
+    );
+    let killed = read_log();
+    assert!(
+        killed.contains("连续失败 3 次，判死"),
+        "判死时审计要写「判死」措辞：{killed}"
+    );
+}
+
+/// skill.start 审计载荷的 max_steps 必须是生效值：auto 报钳后步数，
+/// interactive 无步数闸报「不限」。
+#[test]
+fn skill_start_audit_max_steps_reports_effective_value() {
+    let parse_meta = crate::bot_skills::parse::parse_meta;
+    let clamped = parse_meta(
+        "---\nname: a\ndescription: d\nmode: auto\nmax_steps: 9999\n---\n正文",
+        "",
+    );
+    assert_eq!(
+        clamped.max_steps,
+        crate::bot::constants::SKILL_MAX_STEPS_LIMIT
+    );
+    assert_eq!(audit_max_steps_value(&clamped), "200");
+    let small = parse_meta(
+        "---\nname: b\ndescription: d\nmode: auto\nmax_steps: 3\n---\n正文",
+        "",
+    );
+    assert_eq!(audit_max_steps_value(&small), "3");
+    let interactive = parse_meta(
+        "---\nname: c\ndescription: d\nmode: interactive\nmax_steps: 2\n---\n正文",
+        "",
+    );
+    assert_eq!(audit_max_steps_value(&interactive), "不限");
+    let src = include_str!("../runtime.rs");
+    let start = src
+        .split_once("pub fn start_skill(")
+        .expect("start_skill 应存在")
+        .1
+        .split("\n}\n")
+        .next()
+        .expect("start_skill 应以顶格 } 收尾");
+    assert!(
+        start.contains("\"max_steps\" => audit_max_steps_value(&meta)"),
+        "skill.start 审计的 max_steps 必须走生效值助手"
     );
 }
 
