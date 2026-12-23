@@ -428,7 +428,7 @@
 ### ACC-P-23 · 自定义厂商与本地模型服务（免鉴权）
 
 - **SPEC**：6-129
-- **层级**：L1+L2（自动档 `src-tauri/src/bot/config/keyring.rs` vendor_is_no_auth 例 + `src-tauri/src/bot/config/types.rs` resolve_no_auth 两例 + `src-tauri/src/bot/config/commands.rs` no_auth_vendors 两例 + `src/components/SettingsPage.vendor.test.tsx` 3 例）+ 实机观察
+- **层级**：L1+L2（自动档 `src-tauri/src/bot/config/keyring.rs` vendor_is_no_auth 例 + `src-tauri/src/bot/config/types.rs` resolve_no_auth 两例 + `src-tauri/src/bot/config/commands.rs` no_auth_vendors 两例 + `src-tauri/src/bot_model_loop/tests/request.rs` 鉴权头 2 例 + `src/components/SettingsPage.vendor.test.tsx` 13 例）+ 实机观察
 - **历史卡**：—
 - **前置**：应用已启动；本机跑着一个 OpenAI 兼容本地服务（如 `ollama serve`，11434 端口）**且未开鉴权**
 - **步骤**：
@@ -442,7 +442,7 @@
   8. 互斥：免鉴权厂商页填 Key 保存 → `jq '.noAuthVendors'` 该厂商被移出名单（写 key = 要鉴权）。
   9. 对照组：不勾免鉴权添加同一个本地服务 → 保存后探活报「还没配 API Key：本次只探了端点连通性……不算连接测试通过」，不进聊天下拉（普通厂商匿名不转正语义未变）。
 - **判据**：
-  1. 【可核对】请求侧空 key = 完全不带鉴权头——`grep -n "api_key.trim().is_empty" src-tauri/src/bot_model_loop/request.rs` 命中条件跳过分支；`grep -n "read_llm_auth" src-tauri/src/bot_model_loop/shell.rs` 命中主循环装配。
+  1. 【可核对】请求侧空 key = 完全不带鉴权头——`grep -n "apply_request_auth" src-tauri/src/bot_model_loop/request.rs` 命中鉴权头按协议分支且空 key 跳过（`grep -n "empty_api_key_sends_no_auth_headers" src-tauri/src/bot_model_loop/tests/request.rs` 命中无头断言）；`grep -n "read_llm_auth" src-tauri/src/bot_model_loop/shell.rs` 命中主循环装配。
   2. 【可核对】名单判定先于 keyring I/O——`grep -n "vendor_is_no_auth" src-tauri/src/bot/config/keyring.rs` 命中，且 `read_llm_auth` 中名单命中分支不调用 read_vendor_key。
   3. 【可核对】探活转正分叉——`grep -n "authenticated || no_auth" src-tauri/src/bot/config/commands.rs` 命中 `bot_test_connection` 的 verified 判定；免鉴权厂商匿名通过不给「去填 key」提示（`grep -n "anon_probe_hint" -A 6 src-tauri/src/bot/config/commands.rs` 命中 no_auth 分支返回 None）。
   4. 【可核对】互斥——`grep -n "drop_vendor_from_no_auth(config.no_auth_vendors" src-tauri/src/bot/config/commands.rs` 命中 bot_set_config 的 key 覆盖移出分支（原锚随逻辑抽成纯函数漂移，按现码重锚）。
@@ -450,12 +450,12 @@
   6. 【可观测】步骤 9：对照组探活失败文案如实（普通厂商「匿名 2xx 不转正」回归未破）。
 - **证据**：bot-config.json 的 noAuthVendors/modelsByProvider 输出 + 厂商页与详情页截图 + Ollama 侧（`ollama ps`）请求到达记录 + 对照组探活失败截图
 - **失败处置**：先分「功能坏了」还是「环境坏了」——Ollama 未起/端口不对时探活失败属环境；`grep -n "no_auth_vendors" src-tauri/src/bot/config/types.rs` 命中 = 字段在；聊天下拉不出现先查 verified_vendors 是否转正（探活是否匿名通过）
-- **缺口补验**：**L1 已验（2026-11-25）**：免鉴权名单优先于 keyring I/O（resolve_no_auth_vendor_returns_empty_key_without_keyring / resolve_vendor_not_in_no_auth_list_still_requires_key）、探活匿名转正分叉（anon_probe_hint_skipped_for_no_auth_vendors）、写 key 即移出名单、厂商面 13 例（SettingsPage.vendor.test.tsx）；**仍缺**：判据 1 的「完全不带鉴权头」只有源码 grep（bot_model_loop/request.rs 的空 key 分支跳过 bearer_auth / apply_anthropic_auth），没有断言覆盖——bot_anthropic 模块内的单测覆盖的是消息形态（thinking 块、tool_result 配对）不是鉴权头；绿点 + 聊天下拉可见 + 真对话不带鉴权头这条闭环与对照组失败文案也无用例；实机全流程未跑（Ollama 真服务对话、Anthropic 格式本地端点、删除厂商同步清名单）；Windows 侧钥匙串路径未验
+- **缺口补验**：**L1 已验（2026-11-25，缺口 2026-12-23 补齐）**：免鉴权名单优先于 keyring I/O（resolve_no_auth_vendor_returns_empty_key_without_keyring / resolve_vendor_not_in_no_auth_list_still_requires_key）、探活匿名转正分叉（anon_probe_hint_skipped_for_no_auth_vendors）、写 key 即移出名单、厂商面 13 例（SettingsPage.vendor.test.tsx）；判据 1 的「完全不带鉴权头」已断言（request.rs 抽出 apply_request_auth，tests/request.rs 两例覆盖空/空白 key 两协议均无 authorization/x-api-key/anthropic-version、非空 Openai Bearer 与 Anthropic x-api-key+anthropic-version 且值 trim）；**仍缺实机**：Ollama 真服务对话、Anthropic 格式本地端点、删除厂商同步清名单、判据 5/6 绿点 + 聊天下拉可见 + 真对话不带鉴权头与对照组失败文案；Windows 侧钥匙串路径未验
 
 ### ACC-P-24 · 已结束的一次性作业区（执行记录留档 30 天）
 
 - **SPEC**：6-130
-- **层级**：L1+L2（自动档 `src-tauri/src/db/schedule_jobs.rs` 3 例 + `src/components/SchedulePage/SchedulePage.test.tsx` 3 例）+ 实机观察
+- **层级**：L1+L2（自动档 `src-tauri/src/db/schedule_jobs.rs` 9 例 + `src/components/SchedulePage/SchedulePage.test.tsx` 4 例）+ 实机观察
 - **历史卡**：—（口径来自 2026-11-04 冒烟的 F-4「一次性作业清理级联删执行历史」，2026-11-24 拍板留档区分）
 - **前置**：应用已启动；定时模块里有一个 `at:` 一次性作业（到点已执行过）
 - **步骤**：
@@ -476,12 +476,12 @@
   7. 【可观测】读取失败时留错误行 + 「重试」钮，不渲染成「没有已结束的作业」（空态会被读成「从没跑过」）。
 - **证据**：已结束区截图（含展开的记录）+ scheduled_job_runs 查询输出 + 手动删除前后的对比查询
 - **失败处置**：先分「功能坏了」还是「数据没了」——查 `scheduled_job_runs` 有行但界面不显示 = 界面问题；表里没行 = 执行记录本就没落（查 bot.log 的 `sched_job_finalize_skip`）
-- **缺口补验**：实机未跑（一次性作业到点消费后的已结束区、失败重试的聚合展示、手动删除级联）；30 天保留期的到期清扫未实机验证
+- **缺口补验**：**L1 已验（2026-12-23）**：DB 侧快照/按作业聚合/无快照兜底/手动删级联 vs 自动消费只删行/孤儿且超 30 天 9 例 + 已结束区 3 例 + 消费事件流转用例（sched-status(done) 后作业行卡片撤掉、已结束区出现内容/状态/尝试次数留档快照）；**仍缺实机**：一次性作业到点消费后的已结束区、失败重试的聚合展示、手动删除级联、30 天保留期到期清扫
 
 ### ACC-P-25 · 整库备份与恢复
 
 - **SPEC**：6-131
-- **层级**：L1（自动档 `src-tauri/src/db/backup.rs` + `src-tauri/src/db/tests/backup.rs` 11 例 + `src/components/SettingsPage/DbBackupPanel.test.tsx` 3 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/db/backup.rs` + `src-tauri/src/db/tests/backup.rs`（含本轮新增 4 例）+ `src/components/SettingsPage/DbBackupPanel.test.tsx` 3 例）+ 实机观察
 - **前置**：应用已启动，设置页「数据管理」分区可见「数据备份与导出」卡
 - **步骤**：
   1. 点「备份」→ 存盘对话框默认名 `wmessage-backup-YYYYMMDD.zip` → 保存。结果行报表数/总行数/包大小与「密钥 N/M 项在场」。
@@ -498,12 +498,12 @@
   5. 【可核对】sha 闸 fail-closed——`grep -n "备份包已损坏" src-tauri/src/db/backup.rs` 命中拒收路径。
 - **证据**：备份包清单输出 + 预览弹窗截图 + 重启前后数据对比查询
 - **失败处置**：恢复没生效先查 flag 是否还在 flags/（SwapFailed 会保留待重试）；查 bot.log 的 `db.restore_*` 事件
-- **缺口补验**：实机未跑（真库 zip、重启替换、版本不匹配提示）；真钥匙串在场性探测单测走注入桩未验
+- **缺口补验**：**L1 已验（2026-12-23）**：命令壳泛型化后直测 backup/inspect/restore roundtrip 与审计（注入 stub secrets，不碰真钥匙串；含空路径拒绝、暂存恢复 pending/flag 清理、失败审计），另有备份/预览 roundtrip、篡改拒收、暂存与标记、启动替换五态；**仍缺实机**：真库 zip 落盘、重启替换、版本不匹配提示；真钥匙串在场性探测单测走注入桩未验
 
 ### ACC-P-26 · 聊天记录导出
 
 - **SPEC**：6-132
-- **层级**：L1（自动档 `src-tauri/src/db/tests/backup.rs` 1 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/db/tests/backup.rs` 3 例）+ 实机观察
 - **前置**：至少一个含数条消息的会话
 - **步骤**：
   1. 设置页「数据备份与导出」卡 →「导出聊天记录」→ 存盘对话框默认名 `wmessage-chat-YYYYMMDD.json`。
@@ -513,7 +513,7 @@
   2. 【可观测】审计 `bot_history_export` 在 bot.log 可查。
   3. 【可核对】单向导出无导入——`grep -rn "bot_history_import" src-tauri/src` 0 命中（判据要求：恢复走整库备份恢复）。
 - **证据**：导出文件内容节选 + bot.log 审计行
-- **缺口补验**：实机未跑（save 对话框落盘、文件可读）
+- **缺口补验**：**L1 已验（2026-12-23）**：export_chat_json 按序全导出 + run_json_export 壳坏路径写前拒绝、成功落盘 JSON 并写审计；**仍缺实机**：save 对话框落盘、文件可读
 
 ### ACC-P-27 · 定时作业与提醒导出
 
@@ -530,7 +530,7 @@
 ### ACC-P-28 · 数据库完整性自检与打开失败告警
 
 - **SPEC**：6-134
-- **层级**：L1（自动档 `src-tauri/src/db/integrity.rs` 3 例 + `src-tauri/src/db/tests/schema_tx.rs` 3 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/db/integrity.rs` + `src-tauri/src/db/integrity/tests.rs` 6 例 + `src-tauri/src/db/tests/schema_tx.rs` 3 例）+ 实机观察
 - **前置**：应用已启动
 - **步骤**：
   1. 正常启动：通知中心无 db_integrity 告警（quick_check 干净时收掉历史告警）。
@@ -545,12 +545,12 @@
   5. 【可核对】journal replay 提前——`grep -n "replay_pending_at_startup" src-tauri/src/startup/background.rs` 命中 setup 段。
 - **证据**：告警截图 + bot.log 事件行 + 损坏注入前后的备份对照
 - **失败处置**：告警没弹先查通知中心的 service_alert 过滤；损坏注入误伤真实库时用 ACC-P-25 的备份恢复
-- **缺口补验**：实机未跑（损坏注入/打开失败注入两条注入路径）
+- **缺口补验**：**L1 已验（2026-12-23）**：quick_check 三态/告警分类/汇总截断 4 例 + schema 事务 3 例 + startup_selfcheck 告警面 2 例（打开失败插告警、打开成功收掉、重复失败仅单 pending；quick_check 问题行/执行失败均告警并写审计、干净结论转 done）；**仍缺实机**：损坏注入/打开失败注入两条注入路径
 
 ### ACC-P-29 · MCP 能力层收编
 
 - **SPEC**：6-135
-- **层级**：L1（自动档 `src-tauri/src/bot/mcp/mount.rs` 5 例 + `src-tauri/src/bot/dispatch.rs` 1 例 + `src/components/SettingsPage/BotApiSection.test.tsx` 2 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/bot/mcp/mount.rs` 7 例（含 confirm_server_once/destination_gate_for_mcp 接线 2 例）+ `src-tauri/src/bot/dispatch.rs` 1 例 + `src/components/SettingsPage/BotApiSection.test.tsx` 2 例）+ 实机观察
 - **前置**：设置页有一台启用的外部 MCP 服务器（如 Playwright 浏览器条目）
 - **步骤**：
   1. 聊天里让模型调用该服务器任意工具 → 首次调用弹确认窗（正文点名服务器与工具）→ 批准。
@@ -566,12 +566,12 @@
   5. 【可观测】被拒的调用在 bot.log 有 tool.return denied 行。
 - **证据**：确认弹窗截图 + bot.log 审计行 + 规则编辑器下拉截图
 - **失败处置**：首调确认没弹先查 permMode 是否 yolo（yolo 显式全放行跳过确认，是设计不是缺陷）
-- **缺口补验**：实机未跑（确认弹窗在屏/导航类拦截/yolo 跳过/脱敏审计行）
+- **缺口补验**：**L1 已验（2026-12-23）**：confirm_server_once 接线（无人值守拒/无可见主窗确认不可用拒/会话 grant 缓存放行）与 destination_gate_for_mcp 目的地闸（导航类入参 URL 过闸拒/非导航类不过闸/产品出口放行/交互确认拒绝拦）已直测；**仍缺实机**：确认弹窗在屏/导航类拦截/yolo 跳过/脱敏审计行
 
 ### ACC-P-30 · 远程技能准入收编
 
 - **SPEC**：6-136
-- **层级**：L1（自动档 `src-tauri/src/bot_skills/remote.rs` 3 例 + `manage.rs` 清单读取 + `manage/create.rs` 正文黑名单）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/bot_skills/remote.rs` 7 例（含二次确认判定/文案/确认不可用拒绝 3 例 + 默认只读集兜底 1 例）+ `manage.rs` 清单读取 + `manage/create.rs` 正文黑名单）+ 实机观察
 - **前置**：可联网；找一个 GitHub 技能仓库
 - **步骤**：
   1. install_skill 装一个远程技能 → 确认窗列四项事实：intents、mode、allowed-tools（未声明的技能显示只读默认集 8 个）、脚本附件数。
@@ -586,12 +586,12 @@
   4. 【可观测】skill_install 审计行带 sha256。
 - **证据**：确认窗截图 + manifest 文件内容 + 二次确认截图
 - **失败处置**：二次确认没弹先看旧技能是否有 manifest（无清单按「不同」处理，必弹）
-- **缺口补验**：实机未跑（四项事实在屏/二次确认/设置页指纹展示/默认集拒写）
+- **缺口补验**：**L1 已验（2026-12-23）**：指纹不同才二次确认（同内容不二次确认/不同或旧技能无清单必二次确认）、确认文案含新旧双指纹、确认不可用拒绝、allowed-tools 未声明回退默认只读集已直测；**仍缺实机**：四项事实在屏/二次确认/设置页指纹展示/默认集拒写
 
 ### ACC-P-31 · UI 自动化应用级白名单
 
 - **SPEC**：6-137
-- **层级**：L1（自动档 `src-tauri/src/bot_ui.rs` 3 例 + `src-tauri/src/bot/config/commands.rs` 1 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/bot_ui.rs` 4 例 + `src-tauri/src/bot/config/commands.rs` 1 例）+ 实机观察
 - **前置**：UI 自动化开关已开启；一个白名单外应用（如浏览器）开着窗口
 - **步骤**：
   1. 让模型对白名单外应用窗口点击 → 弹确认，文案含应用名与「加入设置页信任应用后可免确认」。
@@ -605,12 +605,12 @@
   4. 【可核对】敏感闸独立——`grep -n "gate_sensitive" src-tauri/src/bot_ui.rs` 在 ui_type 仍先于确认闸执行。
 - **证据**：白名单外确认弹窗截图 + 名单编辑截图 + 敏感输入拒绝行
 - **失败处置**：免确认没生效先核对名单应用名与 list_windows 报的 app 字段是否逐字一致（含大小写）
-- **缺口补验**：实机未跑（白名单外弹窗/加入后免确认/敏感输入仍拒）
+- **缺口补验**：**L1 已验（2026-12-23）**：app_is_trusted 经 load_config 读 uiTrustedApps（改配置即时生效、文件缺失默认全员确认）已直测；**仍缺实机**：白名单外弹窗/加入后免确认/敏感输入仍拒
 
 ### ACC-P-32 · 静默失败转服务告警与 mac 模型解析链
 
 - **SPEC**：6-138
-- **层级**：L1（自动档 `src-tauri/src/memory/embed.rs` 解析链 1 例 + `bot_desktop.rs` 录屏预检源码路径 + `notifications.rs` frontend_service_alert）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/memory/embed.rs` 解析链 1 例 + 启动自检告警 1 例 + `src/components/App/notifyPermission.test.ts` 4 例 + `bot_desktop.rs` 录屏预检源码路径 + `notifications.rs` frontend_service_alert）+ 实机观察
 - **前置**：一台缺权限/缺模型的机器（或临时移走模型目录）
 - **步骤**：
   1. 系统设置拒绝本应用的通知 → 重启 → 通知中心出现「系统通知未授权」服务告警。
@@ -620,16 +620,16 @@
 - **判据**：
   1. 【可核对】打包版解析链——`grep -n "Contents/Resources\|bundle" src-tauri/src/memory/embed.rs` 命中 pick_model_dir 的资源档；`grep -n "pick_model_dir_falls_back_to_bundle_resources" src-tauri/src/memory/embed.rs` 命中锚点。
   2. 【可核对】录屏预检——`grep -n "CGPreflightScreenCaptureAccess" src-tauri/src/bot_desktop.rs` 命中 platform_capture 内的预检分支（未授权先于 screencapture 返回）。
-  3. 【可核对】通知授权上报——`grep -n "frontend_service_alert" src-tauri/src/notifications.rs` 命中命令 + `grep -n "frontend_service_alert" src/components/App/useAppStartup.ts` 命中未授权分支调用。
+  3. 【可核对】通知授权上报——`grep -n "frontend_service_alert" src-tauri/src/notifications.rs` 命中命令 + `grep -n "ensureNotifyPermission" src/components/App/useAppStartup.ts` 命中启动调用 + `grep -n "frontend_service_alert" src/components/App/notifyPermission.ts` 命中未授权分支调用。
   4. 【可观测】三条告警都是 KIND_SERVICE_ALERT（通知中心「服务告警」分类可见）。
 - **证据**：三条告警截图 + 无权限截图的工具返回文本
 - **失败处置**：告警没弹先查通知中心 service_alert 过滤；录屏预检误拦先确认系统设置里勾的是否是本应用（开发态签名变化要重勾）
-- **缺口补验**：实机未跑（三条告警在屏/打包版检索）
+- **缺口补验**：**L1 已验（2026-12-23）**：记忆启动自检告警插入/撤收/单 pending 1 例 + 前端通知授权流程 4 例（已授权不告警/拒绝告警/请求后通过不告警/抛错仅 console）已直测；**仍缺实机**：三条告警在屏/打包版检索
 
 ### ACC-P-33 · 首启检查卡与托盘图标自适应
 
 - **SPEC**：6-139
-- **层级**：L1（自动档 `src/components/SettingsPage/OnboardingCard.test.tsx` 2 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/bot_desktop.rs` onboarding_probe 1 例 + `src/components/SettingsPage/OnboardingCard.test.tsx` 2 例）+ 实机观察
 - **前置**：新装机或清掉 localStorage 的 `wmessage-onboarding-dismissed`
 - **步骤**：
   1. 进设置页「基础设置」→ 检查卡列五项状态（通知/辅助功能/屏幕录制/API Key/模型目录），未就绪项带授权路径提示。
@@ -640,23 +640,23 @@
   2. 【可核对】一次性关闭——`grep -n "wmessage-onboarding-dismissed" src/components/SettingsPage/OnboardingCard.tsx` 命中 localStorage 口径。
   3. 【可核对】托盘 template——`grep -n "icon_as_template" src-tauri/src/startup/services.rs` 命中。
 - **证据**：检查卡截图（含未就绪项）+ 深浅色菜单栏对比截图
-- **缺口补验**：实机未跑（新装机流程/托盘观感）
+- **缺口补验**：**L1 已验（2026-12-23）**：onboarding_probe 本体直测（恰返回 accessibility/screenRecording/modelDir 三键且均为布尔值）；**仍缺实机**：新装机流程/托盘观感
 
 ### ACC-P-34 · 数据目录占用展示
 
 - **SPEC**：6-140
-- **层级**：L1（自动档 `src/components/SettingsPage/DbBackupPanel.test.tsx` 1 例）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/db/backup.rs` + `src-tauri/src/db/tests/backup.rs` disk_usage_report 1 例 + `src/components/SettingsPage/DbBackupPanel.test.tsx` 1 例）+ 实机观察
 - **步骤**：设置页「数据备份与导出」卡底部 → 占用行（库/产物/程序/overflow/快照各多大，打开面板时快照）。
 - **判据**：
   1. 【可核对】命令——`grep -n "disk_usage_report" src-tauri/src/db/backup.rs` 命中递归统计与五个条目。
   2. 【可核对】前端渲染——`grep -n "disk_usage_report" src/storage.ts` 命中挂载拉取。
 - **证据**：占用行截图 + `du -sh <data_dir>` 对照
-- **缺口补验**：实机未跑（数字核对）
+- **缺口补验**：**L1 已验（2026-12-23）**：disk_usage_report_in 内核直测（db 三件 + 四目录递归求和）；**仍缺实机**：数字核对
 
 ### ACC-P-35 · 长会话分页加载与通知 LIMIT
 
 - **SPEC**：6-141
-- **层级**：L1（自动档 `src-tauri/src/db/tests/history.rs` 分页 1 例 + ChatPanel 组件测试多文件的 mock 覆盖）+ 实机观察
+- **层级**：L1（自动档 `src-tauri/src/db/tests/history.rs` 分页 1 例 + `src/components/ChatPanel/ChatPanel.pager.test.tsx` 3 例）+ 实机观察
 - **前置**：一个超 200 条消息的会话（或临时把 PAGE_SIZE 调小验证）
 - **步骤**：
   1. 打开长会话 → 首屏只渲染最近 200 条，顶部出现「加载更早的消息」按钮。
@@ -668,4 +668,4 @@
   3. 【可核对】通知 LIMIT——`grep -n "NOTIF_LIST_LIMIT" src-tauri/src/notifications.rs` 命中 500 上限与 LIMIT 参数。
 - **证据**：长会话首屏截图 + 点「加载更早」前后对比 + 通知页
 - **失败处置**：按钮不出现先确认会话行数确实超 200（分页 has_more 由后端判定）
-- **缺口补验**：实机未跑（长会话流程/通知页）
+- **缺口补验**：**L1 已验（2026-12-23）**：前端 loadOlder 专测 3 例（游标翻页预插顺序与按钮消失/失败复位保留游标/切会话丢弃过期页）；**仍缺实机**：长会话流程/通知页
