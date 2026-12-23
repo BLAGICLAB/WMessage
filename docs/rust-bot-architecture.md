@@ -190,7 +190,7 @@ src-tauri/src/
 │   │                                    轮内工具结果滑动窗 / 用户意图抽取
 │   ├── bot_model_loop/evidence.rs (324)  证据来源层：从消息抽文本·来源，数字是否可溯源
 │   ├── bot_model_loop/tests.rs (76)     单元测试六桶的入口 + prod_src() 生产代码全景扫描源
-│   ├── bot_model_loop/tests/guard.rs (1478)   幻觉守卫 / 熔断 / 接线类测试
+│   ├── bot_model_loop/tests/guard.rs (1492)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
 │   ├── bot_model_loop/tests/tool_window.rs (233) 轮内工具结果滑动窗测试（裁剪口径 / 护栏 / 桩子）
@@ -266,8 +266,8 @@ src-tauri/src/
 │   │                            子进程资源采样（5s TTL 缓存，口径同 bot/procs：
 │   │                            RSS / CPU / 监听 socket，整棵进程树合计）；
 │   │                            生命周期与配置重载拆在同目录子模块
-│   ├── bot/mcp/manager/lifecycle.rs (451)  连接生命周期：按需连接 / 工具发现 / 调用回收 / 标记失败与退出清理
-│   ├── bot/mcp/manager/config.rs (134)     配置重载合流去抖 / reload_from_config / 槽位对齐 apply_config
+│   ├── bot/mcp/manager/lifecycle.rs (461)  连接生命周期：按需连接 / 工具发现 / 调用回收 / 标记失败与退出清理
+│   ├── bot/mcp/manager/config.rs (137)     配置重载合流去抖 / reload_from_config / 槽位对齐 apply_config
 │   ├── bot/mcp/manager/send_probe.rs        Send/Sync 断言 + stdio 允许清单与共享构造一致性
 │   ├── bot/mcp/manager/fingerprint_tests.rs  配置指纹稳定性（含 env/headers 变化换指纹）
 │   ├── bot/mcp/manager/http_gate.rs         HTTP 分支两道闸单测（字面量闸 + DNS 闸 + 钉 IP）
@@ -280,7 +280,7 @@ src-tauri/src/
 │   ├── bot/mcp/tool_cache.rs    工具清单磁盘快照（mcp-tool-cache.json）：按服务器 id 存
 │   │                            「配置指纹 + 工具清单」——按需启停下「工具可见性」与
 │   │                            「活连接」解耦的载体（没有它，模型看不见未连接的服务器）
-│   ├── bot/mcp/mount.rs (479)   挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
+│   ├── bot/mcp/mount.rs (497)   挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
 │   │                            上限）+ dispatch miss 反查 execute_mcp_tool（带超时/结果整形）；
 │   │                            函数名走进程级登记簿（名字 ↔ 服务器跨断连稳定，不随重连漂移）；
 │   │                            外部工具结果超限（MAX_RESULT_BYTES 30K）同发
@@ -288,7 +288,7 @@ src-tauri/src/
 │   │                            留痕；但外部工具**不进**幻觉守卫（claims_mutation 只从内置
 │   │                            注册表派生，外部落盘行为宿主不可知，无从给判据）
 │   ├── bot/mcp/mount/catalog.rs (375)  工具分类与挂载条目构建（NameRegistry 名字登记簿 / schema 整形 / 动态 tools JSON 段）
-│   ├── bot/mcp/mount/tests.rs (569)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
+│   ├── bot/mcp/mount/tests.rs (604)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
 │   ├── bot/mcp/secrets.rs       B4-6 机密存储：env/headers blob 走 keyring `mcp:<id>` 条目
 │   │                            （Linux 降级单文件 0600）+ 进程内缓存 + load_config 水合 +
 │   │                            迁移判据；配置永不明文（skip_serializing 收口）
@@ -565,7 +565,7 @@ src-tauri/src/
 │   ├── bot_fs/read.rs (780)      读取面：glob / 目录遍历 / 二进制判定 / inode 复核 +
 │   │                             只读工具 read_text_file/grep_files/list_files
 │   ├── bot_fs/receipt.rs (176)   文件变更凭证面：unified diff / sha256 / before 快照 / 回执
-│   ├── bot_fs/tests.rs (881)     读写闸与编辑内核单测
+│   ├── bot_fs/tests.rs (912)     读写闸与编辑内核单测
 │   ├── bot_fs/file_change_tests.rs (218) 变更凭证单测
 │   ├── bot_fs/read_path_single_open_tests.rs (70) 读路径只开一次 fd 的源码守卫
 │   └── bot_fs/tool_rule_tests.rs (108)      per-tool 规则表单测
