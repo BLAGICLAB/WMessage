@@ -317,6 +317,60 @@ fn install_skill_dir_rolls_back_on_failure() {
     assert!(!root.join("too-big").exists(), "失败后不得留下半份目录");
 }
 
+/// 同名重装：旧目录整体替换为新内容，不是确认完还报「已存在」。
+#[test]
+fn replace_skill_dir_overwrites_existing_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old_src = tmp.path().join("old");
+    write_skill_md(&old_src, "same");
+    std::fs::write(old_src.join("old.txt"), "v1").unwrap();
+    let new_src = tmp.path().join("new");
+    write_skill_md(&new_src, "same");
+    std::fs::write(new_src.join("new.txt"), "v2").unwrap();
+    let root = tmp.path().join("skills");
+    install_skill_dir(&old_src, &root, "same").unwrap();
+    let (files, _) = replace_skill_dir(&new_src, &root, "same").unwrap();
+    assert_eq!(files, 2, "SKILL.md + new.txt");
+    let dest = root.join("same");
+    assert!(dest.join("SKILL.md").is_file());
+    assert!(dest.join("new.txt").is_file(), "新内容要装上");
+    assert!(!dest.join("old.txt").exists(), "旧内容要被替换掉");
+    let leftovers: Vec<_> = std::fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with(".wmessage-skill-backup-"))
+        .collect();
+    assert!(leftovers.is_empty(), "备份目录应清理：{leftovers:?}");
+}
+
+/// 同名重装失败回滚：新内容装到一半失败时旧技能原样保留（不留半份/不丢旧版）。
+#[test]
+fn replace_skill_dir_restores_old_on_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old_src = tmp.path().join("old");
+    write_skill_md(&old_src, "same");
+    std::fs::write(old_src.join("keep.txt"), "v1").unwrap();
+    let bad_src = tmp.path().join("bad");
+    write_skill_md(&bad_src, "same");
+    std::fs::write(bad_src.join("huge.bin"), vec![0u8; 17 * 1024 * 1024]).unwrap();
+    let root = tmp.path().join("skills");
+    install_skill_dir(&old_src, &root, "same").unwrap();
+    let err = replace_skill_dir(&bad_src, &root, "same").unwrap_err();
+    assert!(err.contains("单文件上限"), "{err}");
+    let dest = root.join("same");
+    assert!(dest.join("SKILL.md").is_file(), "旧技能必须原样恢复");
+    assert!(dest.join("keep.txt").is_file(), "旧文件不能被弄丢");
+    assert!(!dest.join("huge.bin").exists(), "半份新内容不得残留");
+    let backups: Vec<_> = std::fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with(".wmessage-skill-backup-"))
+        .collect();
+    assert!(backups.is_empty(), "备份目录应被挪回而不残留：{backups:?}");
+}
+
 // ── 描述截断 ──
 
 #[test]

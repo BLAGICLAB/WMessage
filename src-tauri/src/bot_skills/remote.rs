@@ -442,6 +442,42 @@ fn install_skill_dir(src: &Path, dest_root: &Path, name: &str) -> Result<(usize,
     Ok((files, bytes))
 }
 
+/// 同名重装落盘：先把现有技能目录挪到技能根同级的隐藏备份，再按新内容重装；
+/// 新内容装到一半失败（超限/复制失败）时把旧目录原样挪回——现有技能保持原样。
+fn replace_skill_dir(src: &Path, dest_root: &Path, name: &str) -> Result<(usize, u64), String> {
+    let dest = dest_root.join(name);
+    if !dest.exists() {
+        return install_skill_dir(src, dest_root, name);
+    }
+    let backup = dest_root.parent().unwrap_or(dest_root).join(format!(
+        ".wmessage-skill-backup-{name}-{}",
+        crate::db::now_ms()
+    ));
+    std::fs::rename(&dest, &backup)
+        .map_err(|e| format!("备份现有技能「{name}」失败，未覆盖：{e}"))?;
+    match install_skill_dir(src, dest_root, name) {
+        Ok(r) => {
+            if let Err(e) = std::fs::remove_dir_all(&backup) {
+                eprintln!(
+                    "[install_skill] 旧技能备份清理失败（{}）：{e}",
+                    backup.display()
+                );
+            }
+            Ok(r)
+        }
+        Err(e) => {
+            if let Err(restore_err) = std::fs::rename(&backup, &dest) {
+                eprintln!(
+                    "[install_skill] 恢复旧技能失败（{} → {}）：{restore_err}",
+                    backup.display(),
+                    dest.display()
+                );
+            }
+            Err(e)
+        }
+    }
+}
+
 /// 复制技能目录内容（软链不落盘；SKILL.md 统一改名成大写形态）。
 fn copy_skill_tree(
     src: &Path,
@@ -541,7 +577,7 @@ fn resolve_skill_name(frontmatter_name: &str, fallback: &str) -> String {
 /// 远程来源默认限权（纯函数可测）：allowed-tools 未声明 = 全工具面（parse.rs
 /// 口径），对「装上即生效、正文进系统提示」的第三方内容等于把本机能力全交出去
 /// ——未声明就按只读默认集兜底；作者想放宽必须显式声明（声明值原样生效）。
-fn apply_remote_default_tools(allowed_tools: &mut Vec<String>) {
+pub(crate) fn apply_remote_default_tools(allowed_tools: &mut Vec<String>) {
     if allowed_tools.is_empty() {
         *allowed_tools = crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
             .iter()
@@ -842,7 +878,7 @@ pub async fn tool_install_skill(
         let src = skill_dir.clone();
         let root = dest_root.clone();
         let name = name.clone();
-        move || install_skill_dir(&src, &root, &name)
+        move || replace_skill_dir(&src, &root, &name)
     })
     .await
     {

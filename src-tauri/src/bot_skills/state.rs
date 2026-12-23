@@ -240,6 +240,18 @@ pub fn clear_terminal_skill_runs<R: tauri::Runtime>(app: &AppHandle<R>, session_
     });
 }
 
+/// 技能元数据解析 + 远程安装技能的只读默认工具面兜底（与安装确认同口径）：
+/// 带安装清单的远程技能未声明 allowed-tools 时，运行期按只读默认集限权，
+/// 不能因为 frontmatter 没写就退化成空集合（空 = 不限制，等于把全工具面交给第三方）。
+/// 本地技能（无安装清单）不受影响：空仍表示不限制。
+fn parse_skill_meta_for_dir(text: &str, name: &str, skill_dir: &std::path::Path) -> SkillMeta {
+    let mut meta = parse_meta(text, name);
+    if crate::bot_skills::read_skill_manifest(skill_dir).is_some() {
+        super::remote::apply_remote_default_tools(&mut meta.allowed_tools);
+    }
+    meta
+}
+
 /// 读取技能正文 + 完整元数据 + 技能目录（多目录 fallback）
 /// 遍历 `skill_search_paths(app)`：数据目录找不到 → dev 模式 fallback target/debug/skills。
 /// 数据目录优先（用户已修改的 Skill 优先于 dev mock 版本）。
@@ -286,9 +298,10 @@ pub(crate) fn load_skill_meta<R: tauri::Runtime>(
                 });
             }
         };
-        let meta = parse_meta(&text, name);
+        let skill_dir = dir.join(name);
+        let meta = parse_skill_meta_for_dir(&text, name, &skill_dir);
         let body: String = text.chars().take(MAX_SKILL_BODY).collect();
-        return Ok((meta, body, dir.join(name)));
+        return Ok((meta, body, skill_dir));
     }
     Err(CommandError::DomainRule {
         domain: "skill".to_string(),
@@ -410,6 +423,46 @@ pub(crate) fn test_run(max_steps: usize) -> SkillRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 远程安装技能（有安装清单）未声明 allowed-tools：运行期必须套只读默认集，
+    /// 否则空集合在 dispatch 闸里等于「不限制」，第三方技能可任意调 write_file。
+    /// 本地技能（无清单）与显式声明不受影响。
+    #[test]
+    fn remote_installed_skill_gets_default_tools_but_local_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "---\nname: demo-skill\ndescription: demo\n---\n正文\n";
+        let local = tmp.path().join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        assert!(
+            parse_skill_meta_for_dir(text, "demo-skill", &local)
+                .allowed_tools
+                .is_empty(),
+            "本地技能未声明 allowed-tools 保持不限制"
+        );
+        let remote = tmp.path().join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::write(
+            remote.join(".wmessage-manifest.json"),
+            r#"{"format":"wmessage-skill-manifest","format_version":1,"installed_at":1,"source":"GitHub o/r","sha256":"abc"}"#,
+        )
+        .unwrap();
+        let meta = parse_skill_meta_for_dir(text, "demo-skill", &remote);
+        assert_eq!(
+            meta.allowed_tools,
+            crate::bot_skills::runtime::REMOTE_SKILL_DEFAULT_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+            "远程技能未声明 allowed-tools 按只读默认集兜底"
+        );
+        assert!(!meta.allowed_tools.iter().any(|t| t == "write_file"));
+        let declared =
+            "---\nname: demo-skill\ndescription: demo\nallowed-tools:\n  - write_file\n---\n正文\n";
+        assert_eq!(
+            parse_skill_meta_for_dir(declared, "demo-skill", &remote).allowed_tools,
+            vec!["write_file".to_string()],
+            "显式声明原样生效"
+        );
+    }
 
     /// 注入独立 `AppState` 的 mock handle（SKILL_RUNS 随 AppState 隔离）
     fn test_handle() -> AppHandle<tauri::test::MockRuntime> {
