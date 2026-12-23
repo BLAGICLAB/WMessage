@@ -8,9 +8,9 @@
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
 ├── lib.rs (803)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
-├── startup/mod.rs (19)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
+├── startup/mod.rs (46)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
-├── startup/background.rs (263) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
+├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
 ├── startup/commands.rs (206) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
