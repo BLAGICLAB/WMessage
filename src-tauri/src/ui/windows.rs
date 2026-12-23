@@ -22,11 +22,13 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, VIRTUAL_KEY,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    GetSystemMetrics, GetWindowRect, SetCursorPos, SetForegroundWindow, ShowWindow,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
 };
 
 use super::{NodeIdentity, UiNode, UiWindow};
@@ -466,6 +468,117 @@ pub fn type_text(text: &str) -> Result<(), String> {
         return Err(format!(
             "注入文本失败（SendInput 只发出 {sent}/{} 条——多半是被 UIPI 拦了：目标程序权限更高）",
             inputs.len()
+        ));
+    }
+    Ok(())
+}
+
+/// 白名单键 → 虚拟键码（VK_* 常量）+ 是否 Ctrl 组合键
+///
+/// F / A 没有 VK 常量，用 ASCII 码（'F' = 0x46、'A' = 0x41，键盘扫描与虚拟键
+/// 对字母数字同值）。
+fn key_to_vk(key: super::UiKey) -> (VIRTUAL_KEY, bool) {
+    match key {
+        super::UiKey::Enter => (VK_RETURN, false),
+        super::UiKey::Tab => (VK_TAB, false),
+        super::UiKey::Escape => (VK_ESCAPE, false),
+        super::UiKey::Backspace => (VK_BACK, false),
+        super::UiKey::Delete => (VK_DELETE, false),
+        super::UiKey::Home => (VK_HOME, false),
+        super::UiKey::End => (VK_END, false),
+        super::UiKey::PageUp => (VK_PRIOR, false),
+        super::UiKey::PageDown => (VK_NEXT, false),
+        super::UiKey::Up => (VK_UP, false),
+        super::UiKey::Down => (VK_DOWN, false),
+        super::UiKey::Left => (VK_LEFT, false),
+        super::UiKey::Right => (VK_RIGHT, false),
+        super::UiKey::Find => (VIRTUAL_KEY(0x46), true), // Ctrl+F
+        super::UiKey::SelectAll => (VIRTUAL_KEY(0x41), true), // Ctrl+A
+    }
+}
+
+/// 往前台应用注入一个白名单键
+///
+/// 按下与抬起成对发出；Ctrl 组合键按「Ctrl 下 → 键下 → 键上 → Ctrl 上」的
+/// 顺序，不读键盘当前状态（SendInput 不重置键盘状态，组合键两侧都自己发）。
+pub fn send_key(key: super::UiKey) -> Result<(), String> {
+    let (vk, ctrl) = key_to_vk(key);
+    let key_event = |v: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: v,
+                wScan: 0,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(if ctrl { 4 } else { 2 });
+    if ctrl {
+        inputs.push(key_event(VK_CONTROL, false));
+    }
+    inputs.push(key_event(vk, false));
+    inputs.push(key_event(vk, true));
+    if ctrl {
+        inputs.push(key_event(VK_CONTROL, true));
+    }
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(format!(
+            "注入按键失败（SendInput 只发出 {sent}/{} 条——多半是被 UIPI 拦了：目标程序权限更高）",
+            inputs.len()
+        ));
+    }
+    Ok(())
+}
+
+/// 滚动窗口内容：先把光标移到窗口中心（滚轮事件路由给光标下的窗口），再发
+/// MOUSEEVENTF_WHEEL。方向符号约定：正 mouseData = 向上滚（往回看）。
+///
+/// 窗口矩形用 GetWindowRect（含标题栏的外接矩形）——不用 UIA 的
+/// BoundingRectangle，省一次 COM 初始化。
+pub fn scroll_window(
+    window_id: &str,
+    direction: super::UiScrollDirection,
+    lines: i64,
+) -> Result<(), String> {
+    let hwnd = parse_hwnd(window_id)?;
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }
+        .map_err(|e| format!("读不到窗口位置（窗口已关闭？）：{e}"))?;
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    if unsafe { SetCursorPos(cx, cy) }.is_err() {
+        return Err("无法移动光标到窗口中心".to_string());
+    }
+    // WHEEL_DELTA = 120（滚轮一行 / 齿的标准增量）
+    let amount: i32 = (lines.clamp(1, 30) * 120) as i32;
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: match direction {
+                    super::UiScrollDirection::Up => amount,
+                    super::UiScrollDirection::Down => -amount,
+                },
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    if sent != 1 {
+        return Err(format!(
+            "注入滚轮失败（SendInput 只发出 {sent}/1 条——多半是被 UIPI 拦了：目标程序权限更高）"
         ));
     }
     Ok(())

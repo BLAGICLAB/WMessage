@@ -143,7 +143,7 @@
 | `resume_subagent` | 宿主进程内（事务：行翻 queued + 派发待办同事务） | 读 sidecar（session_history.json）校验原料 | 主 agent 专属（子 agent 递归禁用同款）+ 仅 budget_exceeded 行 + sidecar 可装载 | reopen_subagent_for_resume（终态转移的唯一显式例外） |
 
 
-### G9 桌面与系统（10 个）
+### G9 桌面与系统（12 个）
 
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
@@ -152,6 +152,7 @@
 | `open_url` | 宿主进程内 | 把链接丢给系统浏览器（仅公网 http/https） | 公网地址 | 无 |
 | `reveal_path` | 宿主进程内 | 在访达/资源管理器显示文件 | 白名单目录内 | 无 |
 | `clipboard_write` | 宿主进程内 | 写系统剪贴板 | — | 无 |
+| `ui_key` / `ui_scroll` | 宿主进程内（**驱动别的应用**：按键 / 滚轮注入） | 前台窗口焦点控件注入白名单键（enter=确认/发送；find/selectAll=Cmd/Ctrl 组合键）；窗口中心滚动 | ① 同组独立开关；② 白名单外应用弹确认；语音会话里回车一律确认（VOICE-CONTROL 方案 §4.6）；③ 前台判定 fail-closed + 注入持全局互斥 | 无 |
 
 ### G10 受管服务（3 个）
 

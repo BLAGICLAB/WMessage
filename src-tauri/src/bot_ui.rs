@@ -545,15 +545,24 @@ pub async fn tool_ui_click(
     };
     // 控件身份：闸门审的就是这个节点，动作必须落在同一个控件上
     let identity = crate::ui::NodeIdentity::of(&node);
-    // 危险动作闸（应用级白名单）：信任名单内应用的窗口点击免确认，其余一律
-    // 确认——关键词表追不完变体，用户对哪个应用放心就该由哪个应用说了算
+    // 危险动作闸（应用级白名单 + 语音会话不可逆底线）：信任名单内应用的窗口
+    // 点击免确认，其余一律确认——关键词表追不完变体，用户对哪个应用放心就该
+    // 由哪个应用说了算。语音会话在白名单之下加一道底线：命中不可逆词表
+    // （发送 / 支付 / 删除……）的控件一律确认——语音多一层识别误差，而用户的
+    // 双手不在键盘上
     let trusted = app_is_trusted(app, &w.app);
+    let vc = crate::vc::is_vc_session(session_id);
+    let needs_confirm = click_needs_confirm(trusted)
+        || (vc
+            && crate::vc::policy::action_is_irreversible(&crate::vc::policy::node_action_text(
+                &node,
+            )));
     let detail = click_confirm_detail(&w.title, &w.app, &node.title, &node.role, trusted);
     if let Some(t) = gate_dangerous(
         app,
         "ui_click",
         &detail,
-        click_needs_confirm(trusted),
+        needs_confirm,
         interactive,
         session_id,
     )
@@ -648,8 +657,15 @@ pub async fn tool_ui_type(
         return ToolResult::denied(msg);
     }
     // 危险动作闸：往「发送 / 提交」框里打字同样要确认（点了发送就是发出去）。
-    // 信任名单内应用的窗口操作免确认（应用级白名单与 ui_click 同口径）。
+    // 信任名单内应用的窗口操作免确认（应用级白名单与 ui_click 同口径）；语音
+    // 会话叠加不可逆底线（命中词表的控件一律确认）
     let trusted = app_is_trusted(app, &w.app);
+    let vc = crate::vc::is_vc_session(session_id);
+    let needs_confirm = click_needs_confirm(trusted)
+        || (vc
+            && crate::vc::policy::action_is_irreversible(&crate::vc::policy::node_action_text(
+                &node,
+            )));
     let detail = format!(
         "在「{}」（应用 {}）的「{}」里输入：{}",
         w.title,
@@ -665,7 +681,7 @@ pub async fn tool_ui_type(
         app,
         "ui_type",
         &detail,
-        click_needs_confirm(trusted),
+        needs_confirm,
         interactive,
         session_id,
     )
@@ -793,6 +809,220 @@ pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
             );
         }
         tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS)).await;
+    }
+}
+
+/// ui_key：往前台窗口的焦点控件注入一个白名单键
+///
+/// 只接受 `parse_ui_key` 白名单内的键名（不接受任意组合键——组合键空间太大且
+/// 不可审）。回车等于确认 / 发送：语音会话里一律弹窗确认（`vc::policy` 的
+/// 底线口径），普通聊天随应用级白名单。
+pub async fn tool_ui_key(
+    app: &AppHandle,
+    args: &str,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> ToolResult {
+    if let Some(t) = gate_enabled(app).await {
+        return t;
+    }
+    let v = crate::bot::parse_args(args);
+    let window_id = v["windowId"].as_str().unwrap_or("").trim().to_string();
+    if window_id.is_empty() {
+        return ToolResult::denied("ui_key 缺少 windowId 参数（先用 list_windows 拿窗口 id）");
+    }
+    let key_name = v["key"].as_str().unwrap_or("").trim().to_string();
+    let key = match crate::ui::parse_ui_key(&key_name) {
+        Some(k) => k,
+        None => {
+            return ToolResult::denied(format!(
+                "不支持的键名「{key_name}」。允许的键名：enter、tab、escape、backspace、delete、\
+                 home、end、pageup、pagedown、up、down、left、right、find（查找）、selectAll（全选）。\
+                 不接受任意组合键。"
+            ));
+        }
+    };
+    let w = match gate_window(&window_id) {
+        Ok(w) => w,
+        Err(t) => return t,
+    };
+    // 前台闸（fail-closed）：键盘事件路由给前台应用的焦点控件，目标窗口不在
+    // 前台就会打进用户正在用的另一个应用。同 ui_type 口径。
+    if let Err(msg) = foreground_verdict(crate::ui::window_is_foreground(&window_id)) {
+        return ToolResult::denied(msg);
+    }
+    // 危险动作闸：白名单口径 ∪（语音会话里的回车——回车等于确认 / 发送）
+    let trusted = app_is_trusted(app, &w.app);
+    let vc = crate::vc::is_vc_session(session_id);
+    let detail = format!(
+        "在「{}」（应用 {}）里按下 {}",
+        w.title,
+        w.app,
+        key.display_name()
+    );
+    if let Some(t) = gate_dangerous(
+        app,
+        "ui_key",
+        &detail,
+        crate::vc::policy::key_needs_confirm(trusted, vc, key),
+        interactive,
+        session_id,
+    )
+    .await
+    {
+        return t;
+    }
+    let before = trace_shot(app, "before").await;
+    // 窗口复用闸：确认弹窗可能等了很久，期间窗口可能已经换了——注入前再核一次
+    if let Err(t) = gate_window_unchanged(&window_id, &w) {
+        return t;
+    }
+    let wid = window_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        with_inject_lock(|| {
+            // 锁内复检前台：确认弹窗（最长 60s）与截图期间用户可能切走前台
+            foreground_verdict(crate::ui::window_is_foreground(&wid))?;
+            crate::ui::send_key(key)
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("按键线程失败：{e}")));
+    match res {
+        Ok(()) => {
+            let after = trace_shot(app, "after").await;
+            crate::bot::audit_log(
+                app,
+                &format!(
+                    "ui.key | window: {window_id} | key: {} | app: {}",
+                    key.display_name(),
+                    w.app
+                ),
+            );
+            let mut out = format!("已按下 {}（窗口「{}」）", key.display_name(), w.title);
+            if let Some(b) = &before {
+                out.push_str(&format!("\n动作前截图：{}", b.display()));
+            }
+            if let Some(a) = &after {
+                out.push_str(&format!("\n动作后截图：{}", a.display()));
+            }
+            ToolResult::ok(out, Vec::new())
+        }
+        Err(e) => ToolResult::error(format!("按键失败：{e}"), Vec::new()),
+    }
+}
+
+/// ui_scroll：滚动窗口内容
+///
+/// 滚轮事件路由给光标下的窗口：工具先把光标移到窗口中心再滚（用户会看见光标
+/// 动一下）。前台闸挡住「滚错窗口」的大多数情况——被别的窗口盖住时滚的就是
+/// 盖住它的那扇，与坐标兜底点击同款风险，如实告知不假装没这回事。
+pub async fn tool_ui_scroll(
+    app: &AppHandle,
+    args: &str,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> ToolResult {
+    if let Some(t) = gate_enabled(app).await {
+        return t;
+    }
+    let v = crate::bot::parse_args(args);
+    let window_id = v["windowId"].as_str().unwrap_or("").trim().to_string();
+    if window_id.is_empty() {
+        return ToolResult::denied("ui_scroll 缺少 windowId 参数（先用 list_windows 拿窗口 id）");
+    }
+    let direction = match v["direction"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
+        .as_str()
+    {
+        "up" => crate::ui::UiScrollDirection::Up,
+        "down" => crate::ui::UiScrollDirection::Down,
+        other => {
+            return ToolResult::denied(format!(
+                "direction 只接受 up（上滚，往回看）或 down（下滚），收到「{other}」"
+            ));
+        }
+    };
+    let lines = v["lines"].as_i64().unwrap_or(5).clamp(1, 30);
+    let w = match gate_window(&window_id) {
+        Ok(w) => w,
+        Err(t) => return t,
+    };
+    // 前台闸（fail-closed）：与坐标兜底点击同一理由——前台窗口才值得信任
+    // 「光标落点就是目标窗口」
+    if let Err(msg) = foreground_verdict(crate::ui::window_is_foreground(&window_id)) {
+        return ToolResult::denied(msg);
+    }
+    // 危险动作闸：滚动不改状态，随应用级白名单口径（语音会话不叠加底线——
+    // 滚动不在不可逆词表语义里）
+    let trusted = app_is_trusted(app, &w.app);
+    let detail = format!(
+        "在「{}」（应用 {}）里{} {} 行",
+        w.title,
+        w.app,
+        if direction == crate::ui::UiScrollDirection::Up {
+            "上滚"
+        } else {
+            "下滚"
+        },
+        lines
+    );
+    if let Some(t) = gate_dangerous(
+        app,
+        "ui_scroll",
+        &detail,
+        click_needs_confirm(trusted),
+        interactive,
+        session_id,
+    )
+    .await
+    {
+        return t;
+    }
+    if let Err(t) = gate_window_unchanged(&window_id, &w) {
+        return t;
+    }
+    let dir = direction;
+    let wid = window_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        with_inject_lock(|| {
+            foreground_verdict(crate::ui::window_is_foreground(&wid))?;
+            crate::ui::scroll_window(&wid, dir, lines)
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("滚动线程失败：{e}")));
+    match res {
+        Ok(()) => {
+            crate::bot::audit_log(
+                app,
+                &format!(
+                    "ui.scroll | window: {window_id} | direction: {} | lines: {lines} | app: {}",
+                    if dir == crate::ui::UiScrollDirection::Up {
+                        "up"
+                    } else {
+                        "down"
+                    },
+                    w.app
+                ),
+            );
+            ToolResult::ok(
+                format!(
+                    "已{} {} 行（窗口「{}」）",
+                    if dir == crate::ui::UiScrollDirection::Up {
+                        "上滚"
+                    } else {
+                        "下滚"
+                    },
+                    lines,
+                    w.title
+                ),
+                Vec::new(),
+            )
+        }
+        Err(e) => ToolResult::error(format!("滚动失败：{e}"), Vec::new()),
     }
 }
 

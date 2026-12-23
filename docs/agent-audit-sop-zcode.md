@@ -140,7 +140,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 <!-- sop-counts:start -->
 
 ```
-工具总数 = 70
+工具总数 = 72
 调度早退点数 = 8
 子 agent profile 档数 = 3
 内置 onion 配置档数 = 3
@@ -148,7 +148,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 <!-- sop-counts:end -->
 
-- **工具总数 70**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
+- **工具总数 72**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
   （= `SCHEMA_*` 常量数；含组挂载元工具 `activate_tools`）。`read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
 - **调度早退点数 8** = `src-tauri/src/bot/dispatch.rs` 生产段 `ToolResult::denied(` 的出现次数。
   由 `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` 的计数断言锁住（断言值 8）。

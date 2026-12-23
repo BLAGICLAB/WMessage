@@ -1,10 +1,10 @@
-//! UI 自动化（跨平台）：窗口枚举 / 控件树读取 / 点击 / 输入。
+//! UI 自动化（跨平台）：窗口枚举 / 控件树读取 / 点击 / 输入 / 按键 / 滚动。
 //!
 //! 分层：
 //! - 本模块：跨平台数据模型 + 总开关（flag 文件）+ 平台分发；
 //! - `ui/macos.rs`：AX（Accessibility）读 UI 树 + CGEvent 注入；
 //! - `ui/windows.rs`：UIAutomation 读控件树 + SendInput 注入；
-//! - `bot_ui.rs`：机器人工具层（六件套）+ 安全闸。
+//! - `bot_ui.rs`：机器人工具层 + 安全闸。
 //!
 //! **默认关闭**：设置页开关打开前，所有工具直接拒绝执行。开关 = flag 文件
 //! `ui-enabled.flag` + 系统凭据存储里的随机令牌，**两者内容对得上才算开启**
@@ -570,6 +570,126 @@ pub fn type_text(text: &str) -> Result<(), String> {
     }
 }
 
+// ── 按键与滚动（ui_key / ui_scroll）────────────────────────────────────────
+
+/// 允许注入的键（白名单：不接受任意组合键——组合键空间太大且不可审）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiKey {
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    /// 查找（Cmd/Ctrl + F）
+    Find,
+    /// 全选（Cmd/Ctrl + A）
+    SelectAll,
+}
+
+impl UiKey {
+    /// 给模型看的键名（工具回执与错误提示用）
+    pub fn display_name(self) -> &'static str {
+        match self {
+            UiKey::Enter => "enter（回车）",
+            UiKey::Tab => "tab",
+            UiKey::Escape => "escape",
+            UiKey::Backspace => "backspace",
+            UiKey::Delete => "delete",
+            UiKey::Home => "home",
+            UiKey::End => "end",
+            UiKey::PageUp => "pageup",
+            UiKey::PageDown => "pagedown",
+            UiKey::Up => "up（↑）",
+            UiKey::Down => "down（↓）",
+            UiKey::Left => "left（←）",
+            UiKey::Right => "right（→）",
+            UiKey::Find => "find（查找）",
+            UiKey::SelectAll => "selectAll（全选）",
+        }
+    }
+}
+
+/// 键名 → 键。只认白名单内的名字（大小写不敏感）；其余一律 None。
+pub fn parse_ui_key(name: &str) -> Option<UiKey> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "enter" | "return" => Some(UiKey::Enter),
+        "tab" => Some(UiKey::Tab),
+        "escape" | "esc" => Some(UiKey::Escape),
+        "backspace" => Some(UiKey::Backspace),
+        "delete" | "del" => Some(UiKey::Delete),
+        "home" => Some(UiKey::Home),
+        "end" => Some(UiKey::End),
+        "pageup" => Some(UiKey::PageUp),
+        "pagedown" => Some(UiKey::PageDown),
+        "up" | "arrowup" => Some(UiKey::Up),
+        "down" | "arrowdown" => Some(UiKey::Down),
+        "left" | "arrowleft" => Some(UiKey::Left),
+        "right" | "arrowright" => Some(UiKey::Right),
+        "find" => Some(UiKey::Find),
+        "selectall" => Some(UiKey::SelectAll),
+        _ => None,
+    }
+}
+
+/// 滚动方向（首版只做纵向；横向滚动有真实需求再加）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiScrollDirection {
+    Up,
+    Down,
+}
+
+/// 往前台应用注入一个白名单键（键盘事件路由给前台应用的焦点控件；
+/// 前台判定在工具层做，这层只管把键发出去）
+pub fn send_key(key: UiKey) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::send_key(key)
+    }
+    #[cfg(windows)]
+    {
+        windows::send_key(key)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = key;
+        Err("当前平台不支持 UI 自动化".into())
+    }
+}
+
+/// 滚动窗口内容
+///
+/// 滚轮事件路由给**光标下的窗口**：先把光标移到目标窗口中心再滚（用户会看见
+/// 光标动一下）。目标窗口被别的窗口盖住时，光标落点在最上层窗口上、滚的就
+/// 是那个窗口——与坐标兜底点击同款风险，由工具层的前台闸挡住大多数情况。
+pub fn scroll_window(
+    window_id: &str,
+    direction: UiScrollDirection,
+    lines: i64,
+) -> Result<(), String> {
+    reject_own_window(window_id)?;
+    #[cfg(target_os = "macos")]
+    {
+        macos::scroll_window(window_id, direction, lines)
+    }
+    #[cfg(windows)]
+    {
+        windows::scroll_window(window_id, direction, lines)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (window_id, direction, lines);
+        Err("当前平台不支持 UI 自动化".into())
+    }
+}
+
 /// 屏幕像素坐标 → MOUSEEVENTF_ABSOLUTE 用的 0-65535 归一化值
 ///
 /// SendInput 的绝对鼠标坐标不是像素，是「虚拟桌面宽高的 65536 分之一」。把像素
@@ -656,7 +776,7 @@ mod tests {
         (app, handle)
     }
 
-    /// 接线守卫：六件套必须真的接进工具表（改了工具名而忘了登记，这里会红）
+    /// 接线守卫：八件套必须真的接进工具表（改了工具名而忘了登记，这里会红）
     #[test]
     fn ui_tools_are_wired_into_registry() {
         let src = include_str!("../bot/registry/schemas.rs");
@@ -667,6 +787,8 @@ mod tests {
             "ui_click",
             "ui_type",
             "wait_for_element",
+            "ui_key",
+            "ui_scroll",
         ] {
             assert!(
                 src.contains(&format!("name: \"{name}\"")),
@@ -866,6 +988,7 @@ mod tests {
             ("window_is_foreground", "pub fn window_is_foreground("),
             ("press_node", "pub fn press_node("),
             ("focus_node", "pub fn focus_node("),
+            ("scroll_window", "pub fn scroll_window("),
         ] {
             assert!(
                 fn_body(src, marker).contains("reject_own_window("),
@@ -1120,6 +1243,25 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600, "旧的宽权限 flag 也要被收紧（现在 {mode:o}）");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 键名白名单：白名单内的名字（含别名、大小写）都认，白名单外一律不认
+    #[test]
+    fn ui_key_names_are_whitelisted() {
+        assert_eq!(parse_ui_key("enter"), Some(UiKey::Enter));
+        assert_eq!(
+            parse_ui_key(" Enter "),
+            Some(UiKey::Enter),
+            "首尾空白是输入噪声"
+        );
+        assert_eq!(parse_ui_key("return"), Some(UiKey::Enter));
+        assert_eq!(parse_ui_key("ESC"), Some(UiKey::Escape));
+        assert_eq!(parse_ui_key("ArrowUp"), Some(UiKey::Up));
+        assert_eq!(parse_ui_key("pagedown"), Some(UiKey::PageDown));
+        assert_eq!(parse_ui_key("selectAll"), Some(UiKey::SelectAll));
+        for bad in ["", "cmd+c", "ctrl+a", "f5", "space", "a", "enter key"] {
+            assert_eq!(parse_ui_key(bad), None, "「{bad}」不在白名单内，必须拒绝");
+        }
     }
 
     /// 接线守卫：Windows 后端必须真读 UIA ValuePattern

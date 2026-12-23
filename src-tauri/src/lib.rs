@@ -59,6 +59,7 @@ pub mod task_out;
 pub mod tool_guard;
 pub mod trace_sink;
 mod ui;
+pub mod vc;
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, ShortcutState};

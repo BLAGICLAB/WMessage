@@ -504,6 +504,107 @@ pub fn type_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ── 按键与滚动 ─────────────────────────────────────────────────────────────
+
+/// ANSI 键盘的虚拟键码（Apple `kVK_*` 常量表；绑定层不导出，按字面量对齐）
+///
+/// F / A 只在 Cmd 组合键（find / selectAll）里用：kVK_ANSI_F = 3、kVK_ANSI_A = 0。
+fn keycode(key: super::UiKey) -> u16 {
+    match key {
+        super::UiKey::Enter => 36,     // kVK_Return
+        super::UiKey::Tab => 48,       // kVK_Tab
+        super::UiKey::Escape => 53,    // kVK_Escape
+        super::UiKey::Backspace => 51, // kVK_Delete（退格）
+        super::UiKey::Delete => 117,   // kVK_ForwardDelete
+        super::UiKey::Home => 115,     // kVK_Home
+        super::UiKey::End => 119,      // kVK_End
+        super::UiKey::PageUp => 116,   // kVK_PageUp
+        super::UiKey::PageDown => 121, // kVK_PageDown
+        super::UiKey::Up => 126,       // kVK_UpArrow
+        super::UiKey::Down => 125,     // kVK_DownArrow
+        super::UiKey::Left => 123,     // kVK_LeftArrow
+        super::UiKey::Right => 124,    // kVK_RightArrow
+        super::UiKey::Find => 3,       // kVK_ANSI_F
+        super::UiKey::SelectAll => 0,  // kVK_ANSI_A
+    }
+}
+
+/// 是否 Cmd 组合键（find / selectAll）
+fn is_cmd_combo(key: super::UiKey) -> bool {
+    matches!(key, super::UiKey::Find | super::UiKey::SelectAll)
+}
+
+/// 往前台应用注入一个白名单键
+///
+/// 按下与抬起成对发出；Cmd 组合键两侧都带 Command 标志（只按下 Cmd 不抬——
+/// 抬起事件同样要带标志，系统才把它算进同一次组合键）。
+pub fn send_key(key: super::UiKey) -> Result<(), String> {
+    use objc2_core_graphics::{
+        CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    };
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let source =
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("无法创建键盘事件源")?;
+    let code = keycode(key);
+    let cmd = is_cmd_combo(key);
+    for down in [true, false] {
+        let ev =
+            CGEvent::new_keyboard_event(Some(&source), code, down).ok_or("无法创建键盘事件")?;
+        if cmd {
+            CGEvent::set_flags(Some(&ev), CGEventFlags::MaskCommand);
+        }
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+    }
+    Ok(())
+}
+
+/// 滚动窗口内容：先把光标移到窗口中心（滚轮事件路由给光标下的窗口），再发
+/// 滚轮事件。行数走「行」单位——应用对像素的解释不一，行数最稳。
+///
+/// 方向符号约定（CGEventCreateScrollWheelEvent 的口径）：正值 = 向上滚（内容
+/// 回退、往回看），负值 = 向下滚。
+pub fn scroll_window(
+    window_id: &str,
+    direction: super::UiScrollDirection,
+    lines: i64,
+) -> Result<(), String> {
+    use objc2_core_graphics::{
+        CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+        CGMouseButton, CGScrollEventUnit,
+    };
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let win = resolve(window_id)?;
+    let (x, y) = point_attr(&win, AX_POSITION).ok_or("读不到窗口位置（AXPosition）")?;
+    let (w, h) = size_attr(&win, AX_SIZE).ok_or("读不到窗口尺寸（AXSize）")?;
+    let center = objc2_core_foundation::CGPoint {
+        x: x + w / 2.0,
+        y: y + h / 2.0,
+    };
+    let source =
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("无法创建鼠标事件源")?;
+    let mv = CGEvent::new_mouse_event(
+        Some(&source),
+        CGEventType::MouseMoved,
+        center,
+        CGMouseButton::Left,
+    )
+    .ok_or("无法创建鼠标移动事件")?;
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&mv));
+    let wheel1: i32 = match direction {
+        super::UiScrollDirection::Up => lines.clamp(1, 30) as i32,
+        super::UiScrollDirection::Down => -(lines.clamp(1, 30) as i32),
+    };
+    let ev =
+        CGEvent::new_scroll_wheel_event2(Some(&source), CGScrollEventUnit::Line, 1, wheel1, 0, 0)
+            .ok_or("无法创建滚轮事件")?;
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 386 个文件、约 17.0 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 388 个文件、约 17.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -514,8 +514,9 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1141) 桌面 UI 自动化工具层（六件套）：list_windows / activate_window /
-│                        ui_inspect / ui_click / ui_type / wait_for_element。
+├── bot_ui.rs (1365) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
+│                        ui_inspect / ui_click / ui_type / wait_for_element /
+│                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）。
 │                        四道闸——独立总开关（ui::ui_enabled，默认关闭）/ 窗口级授权
 │                        （动作必带 windowId 且窗口真实存在）/ 危险动作确认
 │                        （发送、提交、支付、删除类点击前弹窗，60s 无响应默认拒绝；
@@ -525,21 +526,28 @@ src-tauri/src/
 │                        注入全程持全局互斥；每次动作留审计 +
 │                        动作前后各一张截图（落 AI_Gen_Files）
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
-│   ├── ui/mod.rs (1177) UiWindow / UiNode / NodeIdentity 数据模型 + 总开关（ui_get_enabled /
+│   ├── ui/mod.rs (1319) UiWindow / UiNode / NodeIdentity 数据模型 + 键名白名单（UiKey /
+│   │                 parse_ui_key，不接受任意组合键）+ 总开关（ui_get_enabled /
 │   │                 ui_set_enabled：flag 内容必须与系统凭据存储里的随机令牌对得上才算开启，
 │   │                 unix 建即 0600；切换写 ui_automation_toggle、启动自检写
 │   │                 ui_automation_flag_rejected 审计）+
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
-│   │                 focus_node / type_text）+ 前台窗口判定（window_is_foreground）+
+│   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/macos.rs (610) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
-│   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件）；
+│   ├── ui/macos.rs (710) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
+│   │                 Cmd 组合键 / 窗口中心滚轮）；
 │   │                 需本进程获「辅助功能」权限（AXIsProcessTrusted）；
 │   │                 前台窗口按 NSWorkspace 实测（不恒为 false）
-│   └── ui/windows.rs (472) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
-│                     无 Invoke 才退回坐标点击）+ SendInput 注输入；
+│   └── ui/windows.rs (581) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
+│                     无 Invoke 才退回坐标点击）+ SendInput 注输入（Unicode / VK 键码 /
+│                     Ctrl 组合键 / MOUSEEVENTF_WHEEL 滚轮）；
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
+├── vc/                 语音操控（会话登记 + 确认策略内核；音频内核按 VOICE-INPUT 方案另批落地）
+│   ├── vc/mod.rs (80) 语音会话进程级登记（VC_SESSIONS：register / unregister / is_vc_session）
+│   └── vc/policy.rs (171) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
+│                     语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 ├── bot_desktop.rs (799) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
@@ -1027,6 +1035,8 @@ flowchart TD
 - `bot_slash.rs`
 - `bot_ui.rs`
 - `bot_web.rs`
+- `vc/mod.rs`
+- `vc/policy.rs`
 - `bot_web/destination.rs`
 - `bot_web/fetch.rs`
 - `bot_web/html.rs`

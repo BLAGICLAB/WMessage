@@ -431,6 +431,22 @@ pub(super) fn call_wait_for_element<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> 
     Box::pin(async move { crate::bot_ui::tool_wait_for_element(ctx.app, args).await })
 }
 
+pub(super) fn call_ui_key<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    let interactive = ctx.interactive;
+    let session_id = ctx.session_id;
+    Box::pin(
+        async move { crate::bot_ui::tool_ui_key(ctx.app, args, interactive, session_id).await },
+    )
+}
+
+pub(super) fn call_ui_scroll<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    let interactive = ctx.interactive;
+    let session_id = ctx.session_id;
+    Box::pin(
+        async move { crate::bot_ui::tool_ui_scroll(ctx.app, args, interactive, session_id).await },
+    )
+}
+
 pub(super) fn call_screenshot<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     Box::pin(async move { crate::bot_desktop::tool_screenshot(ctx.app, args).await })
 }

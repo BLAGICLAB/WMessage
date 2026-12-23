@@ -87,6 +87,8 @@ pub const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "ui_click",
             "ui_type",
             "wait_for_element",
+            "ui_key",
+            "ui_scroll",
         ],
     ),
     (

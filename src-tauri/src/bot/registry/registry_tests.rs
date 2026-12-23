@@ -95,6 +95,88 @@ fn spawn_subagent_schema_exposes_onion_and_makes_profile_optional() {
     );
 }
 
+/// 主可见工具的期望顺序（tools_json 的拼装顺序 = TOOLS_TABLE 顺序；
+/// 集合断言与顺序断言共用这一份，增删工具只改这里）
+const EXPECTED_MAIN_VISIBLE_ORDER: &[&str] = &[
+    "query_tasks",
+    "query_single_task",
+    "create_task",
+    "complete_task",
+    "delete_task",
+    "edit_task",
+    "add_subtask",
+    "toggle_subtask",
+    "remove_subtask",
+    "read_text_file",
+    "ocr_image",
+    "grep_files",
+    "list_files",
+    "link_file_to_task",
+    "extract_document",
+    "create_word",
+    "create_word_revisions",
+    "create_excel",
+    "create_ppt",
+    "create_pdf",
+    "run_python",
+    "web_search",
+    "fetch_url",
+    "http_request",
+    "get_current_time",
+    "lookup_receipt",
+    "remember_fact",
+    "recall_facts",
+    "record_lesson",
+    "use_skill",
+    "create_skill",
+    "install_skill",
+    "search_skills",
+    "spawn_subagent",
+    "check_subagent",
+    "cancel_subagent",
+    "reveal_path",
+    "open_url",
+    "clipboard_write",
+    "screenshot",
+    "edit_file",
+    "write_file",
+    "apps_list",
+    "apps_create",
+    "apps_update_files",
+    "ask_user",
+    "ast_inspect",
+    "unpack_archive",
+    "pack_archive",
+    "manage_file",
+    "copy_file_to_clipboard",
+    "schedule_reminder",
+    "list_reminders",
+    "cancel_reminder",
+    "list_windows",
+    "activate_window",
+    "ui_inspect",
+    "ui_click",
+    "ui_type",
+    "wait_for_element",
+    "start_service",
+    "stop_service",
+    "list_services",
+    "update_plan",
+    "activate_tools",
+    "resume_subagent",
+    "apps_invoke",
+    "ui_key",
+    "ui_scroll",
+];
+
+/// 主可见工具名的期望集合（与顺序无关）
+fn expected_main_visible_names() -> HashSet<String> {
+    EXPECTED_MAIN_VISIBLE_ORDER
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 #[test]
 fn tools_table_count_matches_constant() {
     let v: serde_json::Value =
@@ -143,78 +225,7 @@ fn tools_table_count_matches_constant() {
                 .to_string()
         })
         .collect();
-    let expected: HashSet<String> = [
-        "query_tasks",
-        "query_single_task",
-        "create_task",
-        "complete_task",
-        "delete_task",
-        "edit_task",
-        "add_subtask",
-        "toggle_subtask",
-        "remove_subtask",
-        "read_text_file",
-        "ocr_image",
-        "grep_files",
-        "list_files",
-        "link_file_to_task",
-        "extract_document",
-        "create_word",
-        "create_word_revisions",
-        "create_excel",
-        "create_ppt",
-        "create_pdf",
-        "run_python",
-        "web_search",
-        "fetch_url",
-        "http_request",
-        "get_current_time",
-        "lookup_receipt",
-        "remember_fact",
-        "recall_facts",
-        "record_lesson",
-        "use_skill",
-        "create_skill",
-        "install_skill",
-        "search_skills",
-        "spawn_subagent",
-        "check_subagent",
-        "cancel_subagent",
-        "reveal_path",
-        "open_url",
-        "clipboard_write",
-        "screenshot",
-        "edit_file",
-        "write_file",
-        "apps_list",
-        "apps_create",
-        "apps_update_files",
-        "ask_user",
-        "ast_inspect",
-        "unpack_archive",
-        "pack_archive",
-        "manage_file",
-        "copy_file_to_clipboard",
-        "schedule_reminder",
-        "list_reminders",
-        "cancel_reminder",
-        "list_windows",
-        "activate_window",
-        "ui_inspect",
-        "ui_click",
-        "ui_type",
-        "wait_for_element",
-        "start_service",
-        "stop_service",
-        "list_services",
-        "update_plan",
-        "activate_tools",
-        "resume_subagent",
-        "apps_invoke",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let expected = expected_main_visible_names();
     assert_eq!(names, expected, "工具名集合失配");
 
     let order: Vec<String> = arr
@@ -227,78 +238,10 @@ fn tools_table_count_matches_constant() {
                 .to_string()
         })
         .collect();
-    let expected_order: Vec<String> = [
-        "query_tasks",
-        "query_single_task",
-        "create_task",
-        "complete_task",
-        "delete_task",
-        "edit_task",
-        "add_subtask",
-        "toggle_subtask",
-        "remove_subtask",
-        "read_text_file",
-        "ocr_image",
-        "grep_files",
-        "list_files",
-        "link_file_to_task",
-        "extract_document",
-        "create_word",
-        "create_word_revisions",
-        "create_excel",
-        "create_ppt",
-        "create_pdf",
-        "run_python",
-        "web_search",
-        "fetch_url",
-        "http_request",
-        "get_current_time",
-        "lookup_receipt",
-        "remember_fact",
-        "recall_facts",
-        "record_lesson",
-        "use_skill",
-        "create_skill",
-        "install_skill",
-        "search_skills",
-        "spawn_subagent",
-        "check_subagent",
-        "cancel_subagent",
-        "reveal_path",
-        "open_url",
-        "clipboard_write",
-        "screenshot",
-        "edit_file",
-        "write_file",
-        "apps_list",
-        "apps_create",
-        "apps_update_files",
-        "ask_user",
-        "ast_inspect",
-        "unpack_archive",
-        "pack_archive",
-        "manage_file",
-        "copy_file_to_clipboard",
-        "schedule_reminder",
-        "list_reminders",
-        "cancel_reminder",
-        "list_windows",
-        "activate_window",
-        "ui_inspect",
-        "ui_click",
-        "ui_type",
-        "wait_for_element",
-        "start_service",
-        "stop_service",
-        "list_services",
-        "update_plan",
-        "activate_tools",
-        "resume_subagent",
-        "apps_invoke",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let expected_order: Vec<String> = EXPECTED_MAIN_VISIBLE_ORDER
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(order, expected_order, "工具名顺序失配");
 }
 
@@ -348,6 +291,8 @@ fn mutating_tools_matches_baseline() {
         "update_plan",
         // 真运行程序并落运行行/产物：「已运行程序」话术须有凭证归属
         "apps_invoke",
+        // 回车等于确认/发送（能在别的应用里产生真实副作用）：「已按下」话术须有凭证归属
+        "ui_key",
     ]
     .into_iter()
     .collect();
@@ -458,8 +403,8 @@ fn tools_json_matches_baseline() {
     );
     assert_eq!(
         der_arr.len(),
-        base_arr.len() + 39,
-        "主可见应为 28+3+4+2+1+1+3+1+13+3+2+1+1+1+1+1+1（末位 +13 = 归档两工具 + manage_file + copy_file_to_clipboard + 提醒三工具 + UI 六件套；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke）"
+        base_arr.len() + 41,
+        "主可见应为 28+3+4+2+1+1+3+1+13+3+2+1+1+1+1+1+1+2（末位 +13 = 归档两工具 + manage_file + copy_file_to_clipboard + 提醒三工具 + UI 六件套；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke；+2 = 按键与滚动 ui_key / ui_scroll）"
     );
 }
 
