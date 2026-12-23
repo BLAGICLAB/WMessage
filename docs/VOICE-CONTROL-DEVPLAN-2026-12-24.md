@@ -1,0 +1,78 @@
+# 语音操控开发计划（2026-12-24）
+
+> 状态：**执行中**。按 [VOICE-CONTROL-DESIGN-2026-12-23.md](./VOICE-CONTROL-DESIGN-2026-12-23.md) §12 的推荐值执行（D-1 路线 A / D-2 按住说话 / D-4 只看前台 / D-5 本地识别 / D-6 语音会话不可逆一律确认 / D-7 工具范围桌面组 / D-8 `ui_key`+`ui_scroll` / D-9 鼠标抢占 / D-10 留痕+一键清除 / D-11 指定模型+视觉探针 / D-12 先落内核 / D-13 胶囊在主窗口 / D-14 不播报）。
+> 代码现状按 2026-12-24 工作区（v0.7.0，头部 `6fe54955`）核对。本文件只记「怎么分批、每批动哪些文件、过哪些门禁」；设计与依据看方案与调研文档。
+
+## 0. 批次总览
+
+| 批 | 内容 | 交付形态 |
+|---|---|---|
+| 批 1 | 桌面工具八件套：`ui_key` / `ui_scroll`（含语音会话的不可逆确认底线、`vc/` 会话登记与策略内核） | 可独立交付：普通聊天立即能用按键与滚动；语音会话的判定内核就位 |
+| 批 2 | VC 会话内核（无音频）：runner（识别文本 → 装上下文 → 走聊天发送链）、工具范围闸、会话预算、动作后截图回图、`BotConfig.voiceControl` 配置块与命令 | 后端全链可测（识别与模型按方案 §9.1 用桩）；无音频入口，功能暂不可从界面发起 |
+| 批 3 | 前端：状态胶囊、设置分区（开关/热键/遮蔽名单/操控模型）、`vc-*` 事件、错误码 TS 同步 | 界面可见（入口仍待批 4 的音频） |
+| 批 4 | 语音内核（VOICE-INPUT-DESIGN 的 Phase 0/1）：cpal 采集、Silero VAD、SenseVoice ONNX、模型下载脚本、热键松开事件 | 依赖真机（麦克风权限）与模型下载，**不在本会话**；落地后 `vc_press` 即通 |
+
+分批的理由：批 1 与音频无关、对现有用户就有价值（机器人从此能按回车和滚动）；批 2 是纯后端管线，方案 §9.1 明确了「识别与模型都用桩」的测法；批 4 的模型下载（约 230MB）与麦克风权限只能在真机做。
+
+## 1. 批 1 明细
+
+**新文件**（均 ≤1500 行，测试同级）：
+
+| 文件 | 职责 |
+|---|---|
+| `src-tauri/src/vc/mod.rs` | 模块根：`VC_SESSIONS` 会话登记（register / unregister / is_vc_session）——批 1 只落登记与判定，runner 批 2 接入 |
+| `src-tauri/src/vc/policy.rs` | 纯函数：不可逆动作词表判定（中英文、英文整词）、`ui_key` 的不可逆判定、语音会话确认口径（可信应用里不可逆仍确认） |
+
+**改动文件**：
+
+| 文件 | 改动 |
+|---|---|
+| `src-tauri/src/ui/mod.rs` | `UiKey` 枚举 + `parse_ui_key`（键名白名单，纯函数）+ `send_key` / `scroll_window` 分发；接线守卫测试加两件 |
+| `src-tauri/src/ui/macos.rs` | 键码表（kVK_*）、Cmd 组合键（`set_flags`）、滚轮（先移光标到窗口中心再发滚轮事件）；AX 冒烟测试不动 |
+| `src-tauri/src/ui/windows.rs` | VK 码表、Ctrl 组合键、`SetCursorPos` + `MOUSEEVENTF_WHEEL` |
+| `src-tauri/src/bot_ui.rs` | `tool_ui_key` / `tool_ui_scroll`：总开关闸、窗口闸、前台闸（锁内复检）、确认闸（白名单 ∪ 语音会话不可逆）、留痕截图与审计；六件套点击/输入的确认判定接入 `vc::policy` |
+| `src-tauri/src/lib.rs` | `mod vc;` |
+| `src-tauri/src/bot/registry/schemas.rs` | `SCHEMA_UI_KEY` / `SCHEMA_UI_SCROLL` + 两行 `ToolDef`（追加表尾，`BUILTIN_TOOL_COUNT` 70 → 72） |
+| `src-tauri/src/bot/registry/handlers.rs` | 两个转发器 |
+| `src-tauri/src/bot/registry/groups.rs` | `desktop` 组 11 → 13 件 |
+| `src-tauri/src/bot/registry/registry_tests.rs` | +39 → +41（主可见 67 → 69） |
+
+**文档同步**（同批提交）：
+
+| 文档 | 改动 |
+|---|---|
+| `docs/agent-audit-sop-zcode.md` | 工具总数 70 → 72 与注记（`audit_sop_baseline` 对拍） |
+| `docs/rust-bot-architecture.md` | §1 树行更新（bot_ui / ui/* 行数与职责）、§6.4 加 `vc/mod.rs` / `vc/policy.rs`、文件总数（`audit_module_map` 对拍） |
+| `SPEC.md` | :136 与附录 :322/:325 的六件 → 八件、按键与滚轮语义、Enter 确认口径 |
+| `docs/TOOL-EXECUTION-FACT-SHEET-2026-10-30.md` | 工具表加两行（闸序不变：仍是「工具自己的闸」层） |
+| `docs/acceptance/event-names.md` | `ui.key` / `ui.scroll` 审计事件 |
+| `AGENTS.md` | 地图登记三份文档（方案标「已开始实施」） |
+
+**门禁**：`cargo test --lib`（新策略/白名单纯函数测试 + 既有 2000+ 全绿）、`cargo clippy -- -D warnings`、`bash scripts/test-fast.sh`。
+
+**不做**（批 1 内）：不改 dispatch 闸序（范围闸属批 2）；不动 `MAX_ROUNDS` 等常量（无 SOP 联动）。
+
+## 2. 批 2 明细（预计）
+
+- `src-tauri/src/vc/context.rs`：前台窗口树文本装配（150 行 / 6000 字符裁剪）+ 窗口内存截图（macOS `screencapture -l`、Windows 进程内截图）+ 缩放（复用 `image`）。
+- `src-tauri/src/vc/runner.rs`：识别文本 → `VC_SESSIONS` 登记 → 组装内容部件 → 走 `bot_chat` 发送链；回合结束注销。
+- `src-tauri/src/bot/dispatch.rs`：范围闸一步（VC 会话内非桌面组工具硬拒，位置在休眠组兜闸之后）；`docs/TOOL-EXECUTION-FACT-SHEET` 闸序同步。
+- `src-tauri/src/bot/constants.rs`：`VC_MAX_MUTATING_ACTIONS=12` / `VC_TURN_TIMEOUT_SECS=180`（SOP 常量表同步）。
+- `src-tauri/src/bot/config/types.rs` + `commands.rs`：`voiceControl` 块（开关、遮蔽名单、操控模型）+ `preserve_non_ui_fields`；`vc_settings_get/set` 命令注册。
+- `src-tauri/src/error.rs`：`VcDisabled` 等错误码 + 前端 `errorHandler.ts` 同步（`audit_error_codes` 对拍）。
+- `bot_ui.rs`：VC 会话里动作后截图放进 `ToolResult.images`（模型看得见自己点完的效果）。
+- 测试：policy/预算/范围闸单测 + 桩转录集成（方案 §9.1）。
+
+## 3. 批 3 明细（预计）
+
+`src/components/VoiceControl/`（VcPill、VcContext、useVoiceControl）、`SettingsPage/VoiceControlSection.tsx`、`SECTIONS`/`SectionKey`、`useSettingsToggles.toggleVoiceControl`、ChatPanel 🎙 标记；事件 `vc-state`/`vc-partial`/`vc-caption`/`vc-confirm`/`vc-error`；`App.navigation.test`、`SettingsPage.test` 同步。
+
+## 4. 批 4（不在本会话，依赖清单）
+
+cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD ONNX + SenseVoice ONNX（模型约 230MB，落数据目录不进仓库，下载与校验脚本随批）+ 识别解码（Fbank/LFR/CTC + token 表）+ 全局热键松开事件。按 [VOICE-INPUT-DESIGN-2026-12-17.md](./VOICE-INPUT-DESIGN-2026-12-17.md) Phase 0/1 执行；真机项（麦克风权限、延迟实测）完成后 `vc_press` 即通。
+
+## 5. 风险与边界（本会话内如实声明）
+
+- 批 2 之前，语音操控**没有可用的发起入口**：不产「看起来有开关但点了没反应」的半成品界面，前端（批 3）跟随批 2。
+- `ui_key`/`ui_scroll` 的平台注入（键码、滚轮）本机只能编译验证 + AX 冒烟；实机按键/滚动行为按批 4 验收卡一起跑。
+- 方案 §10 Phase 0 的实测项（截图耗时、树规模、模型一步延迟、抢占误报率）在批 4 真机阶段补。
