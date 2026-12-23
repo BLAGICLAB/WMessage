@@ -7,7 +7,7 @@
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (800)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
+├── lib.rs (803)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
 ├── startup/mod.rs (19)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
 ├── startup/background.rs (263) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
@@ -42,16 +42,16 @@ src-tauri/src/
 │   ├── db/ws_tests.rs  工作区（workspace / bind_files）单测
 │   ├── db/reset_tests.rs  reset 命令单测
 │   ├── db/atomic_write_tests.rs  原子写单测
-│   ├── db/tasks.rs (978)  Task / Subtask / TaskFile；task_patch 写口校验截止与排期时间格式
+│   ├── db/tasks.rs (1065) Task / Subtask / TaskFile；task_patch 写口校验截止与排期时间格式
 │   │                     （截止只认 YYYY-MM-DD 与 YYYY-MM-DDTHH:mm，解析不了的一律拒）
 │   ├── db/tasks_patch.rs (338)  task_patch / task_set_column 的锁内纯逻辑段（字段白名单应用器 +
 │   │                     锁内读改写段）；与 db/tasks.rs **同层**，`super::` 语义不变
 │   ├── db/tasks_transfer.rs (313) 导出/导入纯逻辑段（路径闸门 check_export_path + v2 信封组装 +
 │   │                     导入事务 + bounded 读）；与 db/tasks.rs **同层**，`super::` 语义不变
-│   ├── db/tasks/task_set_column_tests.rs (117)  列状态迁移单测
+│   ├── db/tasks/task_set_column_tests.rs (122)  列状态迁移单测
 │   ├── db/tasks/task_patch_tests.rs (354)       定向补丁单测
 │   ├── db/tasks/task_status_tests.rs (56)       TaskStatus 线格式单测
-│   ├── db/tasks/owner_graph_tests.rs (345)       归属归一 + 导入导出信封单测
+│   ├── db/tasks/owner_graph_tests.rs (348)       归属归一 + 导入导出信封单测
 │   └── db/tasks/import_bounded_tests.rs (23)    导入文件 bounded 读单测
 │   ├── bot_sessions.rs   BotSession / 会话归属
 │   ├── bot_history.rs (762)   会话聊天记录（断代删除已退役，整段覆盖/追加/upsert/drop/
@@ -375,7 +375,7 @@ src-tauri/src/
 │   ├── bot/services/tests/adjudicate.rs (168) 就绪失败的归因（先判后停）：退出码取停止前的快照、
 │   │                        端口违规文案压过超时、非法 readyPattern 不报成超时、
 │   │                        审计行分得清「我们杀的」与「它自己退的」
-│   ├── bot/services/tests/canary.rs (291) 采集金丝雀：采样自称成功却看不见宿主必在监听的端口
+│   ├── bot/services/tests/canary.rs (293) 采集金丝雀：采样自称成功却看不见宿主必在监听的端口
 │   │                        = 采集失明；盲 / 空的区分、转折审计、巡检先过金丝雀再进判定
 │   ├── bot/services/tests/integration.rs (406) 集成用例：真起一个受管服务、真停它、
 │   │                        setsid 逃逸子孙回收、不继承 run_python 的 rlimit
@@ -412,7 +412,7 @@ src-tauri/src/
 │   ├── bot/tools/task.rs (1238)   任务面：查询族（view/过滤/渲染/query）+ 管理族（增删改/子任务/绑文件）
 │   ├── bot/tools/doc.rs (901)     文档面：提取文档 / Word·Excel·PPT·PDF 生成 / 联网搜索 / 抓页 / 自由 Python
 │   ├── bot/tools/service.rs (270) 受管服务面：start/stop/list 长驻进程 + 集成测试钩子
-│   ├── bot/tools/common.rs (153)  公共杂项面：时间工具 / files 参数解析与安全校验 / 审计补充 kv / 改库广播
+│   ├── bot/tools/common.rs (154)  公共杂项面：时间工具 / files 参数解析与安全校验 / 审计补充 kv / 改库广播
 │   ├── bot/tools/trace.rs (246)    凭证召回面：按 tool_call_id/span_id/trace_id 调回历史工具结果（只读、零新表）
 │   ├── bot/tools/trace_detail_tests.rs  凭证回显上限跟存档字节上限对齐 + 字符边界截断单测
 │   ├── bot/tools/http.rs (669)     专用 HTTP 工具面：http_request（方法/请求体/自定义头/下载落产物目录；
@@ -722,8 +722,8 @@ src-tauri/src/
 | 类型 | 位置 |
 |---|---|
 | `RouteAction` / `IntentRule` | intent_router.rs:23 / :185 |
-| `TaskStore` trait / `MemStore` / `TauriStore` | api.rs:35 / :53 / :104 |
-| `Task` / `Subtask` / `TaskFile` | db/tasks.rs:154 / :22 / :34 |
+| `TaskStore` trait / `MemStore` / `TauriStore` | api.rs:78 / :91 / :148 |
+| `Task` / `Subtask` / `TaskFile` | db/tasks.rs:153 / :22 / :34 |
 | `BotSession` | db/bot_sessions.rs:24 |
 | `CommandError` / `CommandErrorCode` / `CommandResult` | error.rs:151 / :36 |
 | `ChatMsg` / `TaskRef` / `BotChatResult` / `TaskExecOrigin` | bot_chat.rs:39 / :111 / :119 / bot_chat/exec.rs:138 |
