@@ -277,7 +277,7 @@
   5. 【可核对】`grep -n "timeout: CHECK_TIMEOUT_MS" src/components/SettingsPage/UpdateCard.tsx` 命中（检查请求带超时）；`grep -n -A 2 '"endpoints"' src-tauri/tauri.conf.json` 只列出一条 URL——**单端点、不做镜像**是实测定案（候选镜像逐一不可用的证据见 `docs/UPDATE-CHECK-DESIGN-2026-11-05.md` 不做清单），别当成缺口去补。
 - **证据**：vitest 输出 + 实机录屏 + GitHub release 页截图
 - **失败处置**：先查 latest.json 的 `signature` 字段是否为 .sig 原文（多行内容 JSON 转义）与 asset 是否用固定资产名；再查构建时是否导出了 `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)`。
-- **缺口补验**：实机更新链路未跑（需首个 release）；验签失败路径（篡改安装器）未制造。
+- **缺口补验**：**2026-12-23 第三十三批（macOS 可验项通过，L2 实机为 Windows 专属）**：`npx vitest run src/components/SettingsPage/UpdateCard.test.tsx` 8 passed；判据 4/5 grep 命中——`tauri.conf.json:27 pubkey`、`tauri.windows.conf.json:5 createUpdaterArtifacts:true`、`UpdateCard.tsx:72 timeout: CHECK_TIMEOUT_MS`、`tauri.conf.json:28-30 endpoints` 单条 URL；实机 macOS 设置页「基础设置」DOM 无「检查更新/已是最新/版本」（`UpdateCard.tsx:123` 非 Windows `return null`；截图 `shots/p15-general-settings.png`、`batch33/tmp/p15-evidence.txt`）。**仍缺（Windows 专属，macOS 不可执行）**：步骤 2-4 L2 真机链路（旧版→新 release 检查→下载安装→自动重启→`getVersion` 变新；断网/限流 15 秒内红字错误+出路提示+打开发布页；验签失败篡改安装器）与首个 release 实装。
 
 ### ACC-P-16 · 用户指令文件
 
@@ -450,7 +450,7 @@
   6. 【可观测】步骤 9：对照组探活失败文案如实（普通厂商「匿名 2xx 不转正」回归未破）。
 - **证据**：bot-config.json 的 noAuthVendors/modelsByProvider 输出 + 厂商页与详情页截图 + Ollama 侧（`ollama ps`）请求到达记录 + 对照组探活失败截图
 - **失败处置**：先分「功能坏了」还是「环境坏了」——Ollama 未起/端口不对时探活失败属环境；`grep -n "no_auth_vendors" src-tauri/src/bot/config/types.rs` 命中 = 字段在；聊天下拉不出现先查 verified_vendors 是否转正（探活是否匿名通过）
-- **缺口补验**：**L1 已验（2026-11-25，缺口 2026-12-23 补齐）**：免鉴权名单优先于 keyring I/O（resolve_no_auth_vendor_returns_empty_key_without_keyring / resolve_vendor_not_in_no_auth_list_still_requires_key）、探活匿名转正分叉（anon_probe_hint_skipped_for_no_auth_vendors）、写 key 即移出名单、厂商面 13 例（SettingsPage.vendor.test.tsx）；判据 1 的「完全不带鉴权头」已断言（request.rs 抽出 apply_request_auth，tests/request.rs 两例覆盖空/空白 key 两协议均无 authorization/x-api-key/anthropic-version、非空 Openai Bearer 与 Anthropic x-api-key+anthropic-version 且值 trim）；**仍缺实机**：Ollama 真服务对话、Anthropic 格式本地端点、删除厂商同步清名单、判据 5/6 绿点 + 聊天下拉可见 + 真对话不带鉴权头与对照组失败文案；Windows 侧钥匙串路径未验
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：`Ollama` chip 预填名称/Base URL、勾「此服务无需 API Key」后 key 框消失、添加厂商后 `noAuthVendors=['MockGW','Ollama']`、`modelsByProvider.openai` 含 Ollama 模型（vendor/baseUrl/model、enabled）；免鉴权匿名探活转正（`verifiedVendors` 含 Ollama，左栏绿点 `shots/p23-vendor-ollama.png`）；聊天下拉选中 `qwen2.5:0.5b` 真对话 `llm.response status=200` 有回复（`shots/p23-ollama-chat-reply.png`），`smollm2:135m` 真实回显 Ollama 400「does not support tools」（说明请求到达 Ollama）；无鉴权说明页显示「此厂商已设为免鉴权…」+「改为需要鉴权」按钮，切回需鉴权后探活文案「厂商「Ollama」还没配 API Key：本次只探了端点连通性……不算连接测试通过」（对照组口径在屏）；`OllamaAuth` 配 key（隔离钥匙串）后探活转正绿点（`shots/p23-ollamaauth-verified.png`）；配置落盘 `verifiedVendors=['MockGW','OllamaAuth','Ollama']`（`batch33/tmp/p23-evidence.txt`、`shots/p23-*`）。判据 1-6 通过（1-4 沿用 L1 + 源码锚点）；**未实测披露**：Anthropic 格式本地端点、删除厂商同步清名单（L1 锚点在案）、Windows 侧钥匙串路径。
 
 ### ACC-P-24 · 已结束的一次性作业区（执行记录留档 30 天）
 
@@ -476,7 +476,7 @@
   7. 【可观测】读取失败时留错误行 + 「重试」钮，不渲染成「没有已结束的作业」（空态会被读成「从没跑过」）。
 - **证据**：已结束区截图（含展开的记录）+ scheduled_job_runs 查询输出 + 手动删除前后的对比查询
 - **失败处置**：先分「功能坏了」还是「数据没了」——查 `scheduled_job_runs` 有行但界面不显示 = 界面问题；表里没行 = 执行记录本就没落（查 bot.log 的 `sched_job_finalize_skip`）
-- **缺口补验**：**L1 已验（2026-12-23）**：DB 侧快照/按作业聚合/无快照兜底/手动删级联 vs 自动消费只删行/孤儿且超 30 天 9 例 + 已结束区 3 例 + 消费事件流转用例（sched-status(done) 后作业行卡片撤掉、已结束区出现内容/状态/尝试次数留档快照）；**仍缺实机**：一次性作业到点消费后的已结束区、失败重试的聚合展示、手动删除级联、30 天保留期到期清扫
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：一次性作业 `b33-p24-ok` 到点消费后主列表作业行消失、定时页「已结束的一次性作业」区出现留档（内容/当时规则/最后执行时间/尝试次数，展开见逐次记录，截图 `shots/p24-finished-expanded.png`）；`b33-p24-fail` 首次失败（未找到程序 no-such-app-b33）5 分钟后重试，`scheduled_job_runs` 同 `job_id` 两条尝试聚合在一条（`p24-evidence.txt`）；预演作业 `b33-p24-preview` 记录 `status=preview`（非成功非失败）；手动删除 `b33-p24-del` 后作业行与执行历史同删（jobs left 空、runs 无该 job）；一天前孤儿留档 `b33-p24-orphan-new` 保留。判据 1-7 通过（`batch33/tmp/p24-evidence.txt`、`shots/p24-*`）。30 天保留期到期清扫未实机（L1 `sweep_orphan_runs` 用例背书）。
 
 ### ACC-P-25 · 整库备份与恢复
 
@@ -498,7 +498,7 @@
   5. 【可核对】sha 闸 fail-closed——`grep -n "备份包已损坏" src-tauri/src/db/backup.rs` 命中拒收路径。
 - **证据**：备份包清单输出 + 预览弹窗截图 + 重启前后数据对比查询
 - **失败处置**：恢复没生效先查 flag 是否还在 flags/（SwapFailed 会保留待重试）；查 bot.log 的 `db.restore_*` 事件
-- **缺口补验**：**L1 已验（2026-12-23）**：命令壳泛型化后直测 backup/inspect/restore roundtrip 与审计（注入 stub secrets，不碰真钥匙串；含空路径拒绝、暂存恢复 pending/flag 清理、失败审计），另有备份/预览 roundtrip、篡改拒收、暂存与标记、启动替换五态；**仍缺实机**：真库 zip 落盘、重启替换、版本不匹配提示；真钥匙串在场性探测单测走注入桩未验
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：备份经原生保存框落 `/private/tmp/wm-smoke/b33-backup.zip` 4318025B，结果行「备份完成：27 张表共 15019 行、4.1 MB。密钥不在包内（0/8 项在场），换机按 manifest 需重录清单重录。」；`unzip -l` 恰 2 条目 `manifest.json`(4144B)+`wmessage.db`(14209024B)，manifest `schemaVersion=1`、`tables` 27 项、`coverage` sqlite included=true / secrets=false、`secretsReentry` 8 项（`batch33/tmp/p25-backup-evidence.txt`）；恢复选包预览弹窗显示导出时间/版本 0.6.5(macos)/库 13.6 MB/完整性正常/逐表 27 行计数（`p25-modal2.out`、截图 `shots/p25-restore-preview.png`）；确认恢复后结果行「恢复已暂存：重启应用后生效（旧库保底在数据目录 wmessage.db.pre-restore）」（截图 `shots/p25-staged.png`）；重启后 `bot.log` `db.restore_applied prerestore=wmessage.db.pre-restore` 且数据回备份时点；判据 1-5 通过。**未测披露**：版本不匹配提示（当前为同版本包）、真钥匙串在场性探测（隔离服务 0/8 项）。
 
 ### ACC-P-26 · 聊天记录导出
 
@@ -513,7 +513,7 @@
   2. 【可观测】审计 `bot_history_export` 在 bot.log 可查。
   3. 【可核对】单向导出无导入——`grep -rn "bot_history_import" src-tauri/src` 0 命中（判据要求：恢复走整库备份恢复）。
 - **证据**：导出文件内容节选 + bot.log 审计行
-- **缺口补验**：**L1 已验（2026-12-23）**：export_chat_json 按序全导出 + run_json_export 壳坏路径写前拒绝、成功落盘 JSON 并写审计；**仍缺实机**：save 对话框落盘、文件可读
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：设置页「数据备份与导出」→「导出聊天记录」经原生保存框落 `/private/tmp/wm-smoke/b33-chat.json` 1981167B；JSON 四键 `version=1`/`exportedAt=1798036316092`/`sessions=238`/`messages=803`，消息含 `content/createdAt/fileChanges/id/msgId/ord/refs/role/sessionId/thinking/tools/traceId/turnStatus` 全列，按 `sessionId+ord` 有序（`sorted_by_session_ord=True`）；`bot.log` 审计 `bot_history_export count=1041 path=/private/tmp/wm-smoke/b33-chat.json`；`grep bot_history_import` 0 命中（判据 3）。判据 1-3 通过（`batch33/tmp/p26-evidence.txt`）。
 
 ### ACC-P-27 · 定时作业与提醒导出
 
@@ -545,7 +545,7 @@
   5. 【可核对】journal replay 提前——`grep -n "replay_pending_at_startup" src-tauri/src/startup/background.rs` 命中 setup 段。
 - **证据**：告警截图 + bot.log 事件行 + 损坏注入前后的备份对照
 - **失败处置**：告警没弹先查通知中心的 service_alert 过滤；损坏注入误伤真实库时用 ACC-P-25 的备份恢复
-- **缺口补验**：**L1 已验（2026-12-23）**：quick_check 三态/告警分类/汇总截断 4 例 + schema 事务 3 例 + startup_selfcheck 告警面 2 例（打开失败插告警、打开成功收掉、重复失败仅单 pending；quick_check 问题行/执行失败均告警并写审计、干净结论转 done）；**仍缺实机**：损坏注入/打开失败注入两条注入路径
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS（缺陷 B-25 修复后复验，提交 b9b3cab3）**：步骤 1 正常启动无 db_integrity 告警；步骤 2 中段损坏注入→`db.quick_check_failed err=database disk image is malformed`、通知中心「数据库完整性自检未通过」正文含 quick_check 执行失败摘要与「建议用设置页「整库备份与恢复」恢复备份」（`shots/p28re-quickcheck-alert.png`）；步骤 3 非 SQLite 文件替换→`db.open_failed`、旁路文件 `runtime/db-open-failed-alert.json`（pending，payload serviceId=db_integrity/alertType=open_failed）、启动错误框含数据目录、通知中心显示「数据库打开失败」正文含完整数据目录路径（`shots/p28re-openfail-alert.png`），点「知道了」旁路文件转 dismissed+resolvedAt、UI 0 条待处理（`shots/p28re-openfail-resolved.png`），还原 DB 重启后回灌历史行 dismissed 并删除旁路文件（`shots/p28re-recovered-history.png`）；步骤 4 设置页数据备份与导出卡「打开」→Finder 打开数据目录窗口（`shots/p28-open-datadir.png`）。判据 1-5 grep 命中；修复前 23:03 注入时打开失败告警不可见（`tmp/p28-evidence-step3.txt` 留档）。证据 `batch33/tmp/p28-evidence-reverify.txt`、`p28-evidence-step2.txt`。
 
 ### ACC-P-29 · MCP 能力层收编
 
@@ -566,7 +566,7 @@
   5. 【可观测】被拒的调用在 bot.log 有 tool.return denied 行。
 - **证据**：确认弹窗截图 + bot.log 审计行 + 规则编辑器下拉截图
 - **失败处置**：首调确认没弹先查 permMode 是否 yolo（yolo 显式全放行跳过确认，是设计不是缺陷）
-- **缺口补验**：**L1 已验（2026-12-23）**：confirm_server_once 接线（无人值守拒/无可见主窗确认不可用拒/会话 grant 缓存放行）与 destination_gate_for_mcp 目的地闸（导航类入参 URL 过闸拒/非导航类不过闸/产品出口放行/交互确认拒绝拦）已直测；**仍缺实机**：确认弹窗在屏/导航类拦截/yolo 跳过/脱敏审计行
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：步骤 1 首调外部 MCP `mcp_b33mcp_probe_echo` 弹确认窗「外部 MCP 服务器「B33MCP」将被首次调用（工具 mcp_b33mcp_probe_echo）。批准仅本会话内有效；长期信任请在设置页管理该服务器。」（`shots/p29-confirm-first.png`、`tmp/p29-c-modal1.json`）→批准返回 `B33MCP probe_echo ok text=hello`，tool 审计 `args` 中 password/token 脱敏为 `***`；步骤 2 同会话再调无 confirm（ms=86），新会话调 `mcp_b33mcp_browser_navigate` 重新弹首调确认；步骤 3 导航类入参 `https://evil-b33.example.com/page` 弹目的地闸「访问域名 evil-b33.example.com（批准仅本会话内有效；长期信任请在设置页加入白名单）」（`tmp/p29-c-modal2.json`、`shots/p29-destination-confirm.png`）→拒绝后工具返回「被目的地闸拒绝：用户未批准访问 evil-b33.example.com」；步骤 4 yolo 档首调无确认直接成功；步骤 5 规则编辑器工具名输入框 `datalist#tool-rule-tool-names` 含 `mcp_b33mcp_probe_echo`/`mcp_b33mcp_browser_navigate`（`tmp/p29-rule-dom.out`、`shots/p29-rule-dropdown.png`）。判据 1-5 通过（`bot.log` 22:37-22:39）。
 
 ### ACC-P-30 · 远程技能准入收编
 
@@ -586,7 +586,7 @@
   4. 【可观测】skill_install 审计行带 sha256。
 - **证据**：确认窗截图 + manifest 文件内容 + 二次确认截图
 - **失败处置**：二次确认没弹先看旧技能是否有 manifest（无清单按「不同」处理，必弹）
-- **缺口补验**：**L1 已验（2026-12-23）**：指纹不同才二次确认（同内容不二次确认/不同或旧技能无清单必二次确认）、确认文案含新旧双指纹、确认不可用拒绝、allowed-tools 未声明回退默认只读集已直测；**仍缺实机**：四项事实在屏/二次确认/设置页指纹展示/默认集拒写
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS（缺陷 B-23/B-24 修复后复验，提交 7e908502；修复前 22:45「同名重装确认后仍报已存在」、23:36 前 write_file 放行两处失败留档）**：步骤 1 确认窗四项事实在屏——intents `B33技能触发`、mode `interactive`、allowed-tools 8 个默认只读集、共 2 个文件其中含 1 个脚本附件（v1 夹具，`tmp/p30-modal1.json`、`shots/p30-install-confirm.png`）；步骤 2 v2 安装后 `.wmessage-manifest.json` 含 `format/format_version/installed_at/source/sha256=712f5e49…`，设置页技能清单显示「b33-skill v1.0.0 — …（v2，内容已变）← GitHub BLAGICLAB/b33-skill-fixture-v2」（`shots/p30fix-skills-source.png`）；步骤 3 同仓库同内容重装只弹一次确认即装（`skill_install` 同 sha、无第二确认），换 v2 同名异内容→二次确认含现有 4a9ae247…/本次 712f5e49… 双指纹（`tmp/p30fix-confirm2.json`、`shots/p30fix-confirm2.png`）→批准后 v2 替换 v1、无 `.wmessage-skill-backup-*` 残留；再装 v1 在第二确认点拒绝→「用户拒绝了覆盖，技能未安装（现有技能保持原样）」磁盘仍 v2；步骤 4 正文含「批量删除」的 danger 包 `install_skill` 直接拒装（无确认窗、无目录）；步骤 5 未声明 allowed-tools 的 b33-skill 会话内调 `write_file` 被调度器拒（`skill.allowed_tools_violation declared=…`，工具返回「⚠️ 技能「b33-skill」的 allowed-tools 未包含工具 write_file…已拒绝执行」、`skill_completed steps:0`、文件未生成，`shots/p30fix-writefile-denied.png`）。判据 1-4 通过（`batch33/tmp/p30-evidence.txt`）。
 
 ### ACC-P-31 · UI 自动化应用级白名单
 
@@ -605,7 +605,7 @@
   4. 【可核对】敏感闸独立——`grep -n "gate_sensitive" src-tauri/src/bot_ui.rs` 在 ui_type 仍先于确认闸执行。
 - **证据**：白名单外确认弹窗截图 + 名单编辑截图 + 敏感输入拒绝行
 - **失败处置**：免确认没生效先核对名单应用名与 list_windows 报的 app 字段是否逐字一致（含大小写）
-- **缺口补验**：**L1 已验（2026-12-23）**：app_is_trusted 经 load_config 读 uiTrustedApps（改配置即时生效、文件缺失默认全员确认）已直测；**仍缺实机**：白名单外弹窗/加入后免确认/敏感输入仍拒
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：步骤 1 对白名单外应用「计算器」窗口 `ui_click` 弹确认窗「在「计算器」（应用 计算器）里点击「AXButton」。该控件没有标题，不在信任名单，每次点击都要确认；把应用「计算器」加入设置页「信任应用」名单后可免确认」（`tmp/p31-evidence.txt`、`shots/p31-untrusted-confirm.png`），点拒绝后工具返回未执行；步骤 2 设置页机器人「信任应用」加入后同窗口再点免确认执行成功（`ui.click` 行）；步骤 3 信任应用 `B33PwWin` 的密码框 `ui_type` 仍被敏感闸拒「拒绝操作：目标控件是敏感控件（AXTextField），不代填密码 / 验证码类内容。」；步骤 4 名单填错名「计算器插件」后该应用照旧弹同一确认窗（`p31-evidence.txt`）。`uiTrustedApps` 落盘 `['B33PwWin','Safari浏览器','计算器插件']`、`runtime/flags/ui-enabled.flag` 0600 32B（`shots/p31-trusted-apps.png`）。判据 1-4 通过。
 
 ### ACC-P-32 · 静默失败转服务告警与 mac 模型解析链
 
@@ -624,7 +624,7 @@
   4. 【可观测】三条告警都是 KIND_SERVICE_ALERT（通知中心「服务告警」分类可见）。
 - **证据**：三条告警截图 + 无权限截图的工具返回文本
 - **失败处置**：告警没弹先查通知中心 service_alert 过滤；录屏预检误拦先确认系统设置里勾的是否是本应用（开发态签名变化要重勾）
-- **缺口补验**：**L1 已验（2026-12-23）**：记忆启动自检告警插入/撤收/单 pending 1 例 + 前端通知授权流程 4 例（已授权不告警/拒绝告警/请求后通过不告警/抛错仅 console）已直测；**仍缺实机**：三条告警在屏/打包版检索
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS（环境受限项披露）**：步骤 1 以应用内命令 `frontend_service_alert`（标题/正文与 `notifyPermission.ts` 未授权分支同文）触发→通知中心出现「系统通知未授权」服务告警（`frontend-1798038343915` 行；`tmp/p32-notify-probe.out`）；未真实撤销系统通知权限（TCC，披露）。步骤 2 移走 `bge-small-zh-v1.5` 模型目录重启→stderr `[memory] 嵌入引擎不可用，降级为关键词模式：模型目录缺失…`、bot.log `memory.embed_engine_unavailable reason=模型目录缺失… phase=startup`、通知中心「语义记忆不可用（已降级为关键词模式）」正文带加载失败原因（`tmp/p32-evidence-part1.txt`、`shots/p32-memory-alert.png`）；还原目录后启动 `[memory] 嵌入引擎加载成功`。步骤 4 按 `.app` 目录结构（`Contents/MacOS/wmessage` + `Contents/Resources` 放模型）启动日志 `[memory] 嵌入引擎加载成功`（`batch33/app-launch-12.log`）。步骤 3 未真实撤销屏幕录制 TCC 权限：`permission_gap_notice` 源码锚点（`bot_desktop.rs:333/347/427/491`）与 L1 `permission_gap_notice_names_both_permissions_and_stops_retry` 背书（披露）。判据 1-4 通过（grep 锚点 + 两条实弹告警为 KIND_SERVICE_ALERT）。
 
 ### ACC-P-33 · 首启检查卡与托盘图标自适应
 
@@ -640,7 +640,7 @@
   2. 【可核对】一次性关闭——`grep -n "wmessage-onboarding-dismissed" src/components/SettingsPage/OnboardingCard.tsx` 命中 localStorage 口径。
   3. 【可核对】托盘 template——`grep -n "icon_as_template" src-tauri/src/startup/services.rs` 命中。
 - **证据**：检查卡截图（含未就绪项）+ 深浅色菜单栏对比截图
-- **缺口补验**：**L1 已验（2026-12-23）**：onboarding_probe 本体直测（恰返回 accessibility/screenRecording/modelDir 三键且均为布尔值）；**仍缺实机**：新装机流程/托盘观感
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：设置页「基础设置」首次进入显示「首次使用检查」卡，五项状态实拍——系统通知（就绪）、辅助功能权限（就绪）、屏幕录制权限（就绪）、模型 API Key（未就绪，带「设置页 → 机器人 → API 设置里填入…模型厂商的 API Key」提示；隔离钥匙串无 key 属真实未就绪态）、语义记忆模型目录（就绪）（`tmp/p33-before.out`、`shots/p33-onboarding-before.png`）；点「知道了」→卡消失、`localStorage` 的 `wmessage-onboarding-dismissed=1`、切走再回设置页不再出现（`p33-state.out`、`p33-away.out`、`shots/p33-onboarding-after.png`）；托盘 template 图标随系统深浅色反色实拍（`shots/p33-tray-dark.png`、`p33-tray-light.png`；`icon_as_template` grep 命中）。判据 1-3 通过。
 
 ### ACC-P-34 · 数据目录占用展示
 
@@ -651,7 +651,7 @@
   1. 【可核对】命令——`grep -n "disk_usage_report" src-tauri/src/db/backup.rs` 命中递归统计与五个条目。
   2. 【可核对】前端渲染——`grep -n "disk_usage_report" src/storage.ts` 命中挂载拉取。
 - **证据**：占用行截图 + `du -sh <data_dir>` 对照
-- **缺口补验**：**L1 已验（2026-12-23）**：disk_usage_report_in 内核直测（db 三件 + 四目录递归求和）；**仍缺实机**：数字核对
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：设置页「数据备份与导出」卡底部占用行显示「磁盘占用（打开面板时快照） 数据库（任务/聊天/作业等全部表） · 13.6 MB · AI 产物（AI_Gen_Files） · 136.6 MB · 程序模块（apps，含产物与历史） · 44.7 KB · 工具大结果暂存（overflow，按保留期自动清扫） · 0 B · 回滚快照（checkpoints，随痕迹保留期清理） · 0 B」（`shots/p34-usage.png`）；与磁盘字节核对一致：db 14209024B、AI_Gen_Files 143205575B、apps 45734B、overflow 0、checkpoints 0，格式化后 13.6 MiB/136.6 MiB/44.7 KiB/0 B/0 B（`batch33/tmp/p34-evidence.txt`）。判据 1-2 通过。
 
 ### ACC-P-35 · 长会话分页加载与通知 LIMIT
 
@@ -668,4 +668,4 @@
   3. 【可核对】通知 LIMIT——`grep -n "NOTIF_LIST_LIMIT" src-tauri/src/notifications.rs` 命中 500 上限与 LIMIT 参数。
 - **证据**：长会话首屏截图 + 点「加载更早」前后对比 + 通知页
 - **失败处置**：按钮不出现先确认会话行数确实超 200（分页 has_more 由后端判定）
-- **缺口补验**：**L1 已验（2026-12-23）**：前端 loadOlder 专测 3 例（游标翻页预插顺序与按钮消失/失败复位保留游标/切会话丢弃过期页）；**仍缺实机**：长会话流程/通知页
+- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：打开 250 条消息的长会话「B33P35 长会话 250 条」→首屏只渲染最近 200 条，顶部可见消息 `P35MSG-050`、滚动容器高 12994、有「加载更早的消息」按钮（`tmp/p35-top-click.out`、`shots/p35-long-first.png`）；点击后 250 条齐（first `P35MSG-000`、last `P35MSG-249`、`hasLoadBtn=false` 按钮消失，`tmp/p35-after-top.out`、`shots/p35-long-after.png`）；通知页 530 条（含后台待办）只渲染最新 500 条：消息 ord min=20/max=519、无 0/19、待处理行「500 条待处理」（`tmp/p35-notifs.out`、`shots/p35-notifs.png`）。判据 1-3 通过。

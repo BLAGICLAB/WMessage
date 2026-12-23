@@ -507,7 +507,7 @@ src-tauri/src/
 ├── bot_artifacts.rs     产物登记：link_file_to_task → 收尾按 TaskExecOrigin 分流 →
 │                        落「通知中心」artifact_bind 消息（原 artifact-batch-ready 挂件弹窗已下线）→
 │                        通知页勾选 → confirm_artifact_batch 落库 + notif_resolve_artifact 回写
-├── notifications.rs (911) Agent 通知中心：notifications 表持久化消息（INSERT OR IGNORE 幂等，
+├── notifications.rs (1027) Agent 通知中心：notifications 表持久化消息（INSERT OR IGNORE 幂等，
 │                        memory_proposal / artifact_bind / task_question 三类决策事件 +
 │                        service_alert 一类服务告警——只告知不决策，条件消失时按
 │                        (serviceId, alertType, warning) 三元组自动撤收）+
