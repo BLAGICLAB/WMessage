@@ -36,6 +36,41 @@ fn load_mcp_servers_strict_three_states() {
     assert_eq!(servers[0].id, "s1");
 }
 
+/// dispatch 读配置后必须把 keyring 机密水合回来：按需拉起的 stdio 子进程
+/// 与 HTTP 请求头都依赖 env/headers（只读 bare 配置会让调用期子进程拿空
+/// env / 请求丢鉴权头）。缓存种子避开真实钥匙串读写。
+#[test]
+fn dispatch_loader_hydrates_secrets_for_on_demand_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bot-config.json");
+    std::fs::write(
+        &path,
+        r#"{"schemaVersion":2,"mcpServers":[{"id":"dispatch-hydrate-test","name":"t04","transport":"stdio","command":"python3","args":["x.py"],"enabled":true}]}"#,
+    )
+    .unwrap();
+    let mut secrets = crate::bot::mcp::secrets::McpSecrets::default();
+    secrets
+        .env
+        .insert("B29_TOKEN".into(), "fixture-token".into());
+    secrets
+        .headers
+        .insert("Authorization".into(), "Bearer fixture".into());
+    crate::bot::mcp::secrets::seed_cache_for_test("dispatch-hydrate-test", Some(secrets.clone()));
+    let app = tauri::test::mock_app();
+    let loaded = super::load_servers_for_dispatch(app.handle(), path);
+    crate::bot::mcp::secrets::seed_cache_for_test("dispatch-hydrate-test", None);
+    let servers = loaded.expect("好配置应读取成功");
+    assert_eq!(servers.len(), 1);
+    assert_eq!(
+        servers[0].env, secrets.env,
+        "调用期子进程的 env 必须来自水合"
+    );
+    assert_eq!(
+        servers[0].headers, secrets.headers,
+        "调用期 HTTP 请求头必须来自水合"
+    );
+}
+
 fn tool(name: &str, desc: &str) -> Tool {
     serde_json::from_value(json!({
         "name": name,

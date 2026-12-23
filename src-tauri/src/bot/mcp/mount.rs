@@ -233,7 +233,9 @@ async fn destination_gate_for_mcp(
 /// - 文件不存在 / 空文件 → `Ok(vec![])`（首次安装 = 无配置，空语义正确）；
 /// - 解析失败 → `Err`（坏文件响亮上报，模型拿到可行动的错误而不是误导）；
 /// - 解析成功 → 解析出的服务器列表（直接解析 BotConfig，不走会吞错的
-///   `load_config`——水合缺失对 dispatch 面无害：stdio 连接参数不依赖它）。
+///   `load_config`；返回的服务器尚未水合 env/headers——调用方必须走
+///   `load_servers_for_dispatch` 补水合，否则调用期子进程与 HTTP 请求头
+///   拿不到 keyring 里的机密）。
 pub(crate) fn load_mcp_servers_strict(
     path: std::path::PathBuf,
 ) -> Result<Vec<crate::bot::mcp::config::McpServerConfig>, String> {
@@ -246,6 +248,22 @@ pub(crate) fn load_mcp_servers_strict(
     serde_json::from_str::<crate::bot::BotConfig>(&raw)
         .map(|cfg| cfg.mcp_servers.unwrap_or_default())
         .map_err(|e| format!("配置解析失败（文件损坏？）：{e}"))
+}
+
+/// dispatch 用：严格读取 + 安全水合 keyring 里的 env/headers。
+/// 按需拉起的 stdio 子进程与 HTTP 请求头都依赖这些机密（只读 bare 配置
+/// 会丢 token / 监听端口等环境变量）；与 `load_config` 同源水合，读失败
+/// 仍留空 + WARN，不吞配置解析错误。同步 IO（文件 + 钥匙串），调用方必须
+/// 在 blocking 线程上跑。
+fn load_servers_for_dispatch<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: std::path::PathBuf,
+) -> Result<Vec<crate::bot::mcp::config::McpServerConfig>, String> {
+    let mut servers = load_mcp_servers_strict(path)?;
+    for s in &mut servers {
+        crate::bot::mcp::secrets::hydrate_server_secrets(app, s);
+    }
+    Ok(servers)
 }
 
 /// dispatch 查表 miss 时的 MCP 兜底路由。
@@ -267,11 +285,11 @@ pub(crate) async fn execute_mcp_tool(
     let Some(mounted) = find_mounted(name) else {
         return crate::bot::registry::ToolResult::error(format!("未知工具：{name}"), Vec::new());
     };
-    // load_config 是同步文件读（ 评审 HIGH）：挪 spawn_blocking，不阻塞
+    // 配置读取 + 钥匙串水合是同步 IO：挪 spawn_blocking，不阻塞
     // tokio worker——dispatch 的工具调用全在 runtime 线程上 await 这里
     let app_cfg = app.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        load_mcp_servers_strict(crate::bot::config::io::config_path(&app_cfg))
+        load_servers_for_dispatch(&app_cfg, crate::bot::config::io::config_path(&app_cfg))
     })
     .await
     .map_err(|e| e.to_string());

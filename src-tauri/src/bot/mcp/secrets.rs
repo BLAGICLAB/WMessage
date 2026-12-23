@@ -142,10 +142,18 @@ fn cache_remove(id: &str) {
     crate::db::lock::lock_or_recover(cache(), "mcp::secrets cache").remove(id);
 }
 
+#[cfg(test)]
+pub(crate) fn seed_cache_for_test(id: &str, secrets: Option<McpSecrets>) {
+    match secrets {
+        Some(s) => cache_put(id, Some(s)),
+        None => cache_remove(id),
+    }
+}
+
 // 后端分发
 
 /// 降级单文件存储路径（仅 key_backend() == PlaintextFile 时使用）
-fn fallback_file(app: &tauri::AppHandle) -> PathBuf {
+fn fallback_file<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> PathBuf {
     paths::data_dir(app).join("bot-mcp-secrets.json")
 }
 
@@ -181,7 +189,10 @@ fn keyring_entry(id: &str) -> Result<::keyring::Entry, String> {
 
 /// 读一台服务器的机密（缓存命中不敲后端）。Ok(None) = 无值；
 /// 后端读取故障 → Err（hydrate 层转空 + WARN，不炸配置加载）
-fn read_backend(app: &tauri::AppHandle, id: &str) -> Result<Option<McpSecrets>, String> {
+fn read_backend<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: &str,
+) -> Result<Option<McpSecrets>, String> {
     let backend = crate::bot::config::keyring::key_backend();
     let file = fallback_file(app);
     let _g = (backend == KeyBackend::PlaintextFile).then_some(fallback_lock_guard());
@@ -521,34 +532,43 @@ pub(crate) fn hydrate_mcp_servers(app: &tauri::AppHandle, cfg: &mut crate::bot::
         return;
     };
     for s in servers.iter_mut() {
-        if s.env.is_empty() && s.headers.is_empty() {
-            // 文件里本就没值：可能服务器本来无机密，也可能还没水合过——
-            // 查一次缓存（未读过才敲后端），有值就回填
-            match cache_get(&s.id) {
-                Some(Some(secrets)) => {
-                    s.env = secrets.env;
-                    s.headers = secrets.headers;
-                }
-                Some(None) => {}
-                None => match read_backend(app, &s.id) {
-                    Ok(Some(secrets)) if !secrets.is_empty() => {
-                        s.env = secrets.env.clone();
-                        s.headers = secrets.headers.clone();
-                        // 查重与写入在同一把锁内完成（check-then-act 原子化）：
-                        // 键已存在（含并发 store 刚写入的新值）则不覆盖，
-                        // 杜绝本线程读到的旧值把新值冲掉
-                        let mut g = crate::db::lock::lock_or_recover(cache(), "mcp::secrets cache");
-                        g.entry(s.id.clone()).or_insert(Some(secrets));
-                    }
-                    Ok(_) => cache_put(&s.id, None),
-                    Err(e) => {
-                        // 评审 HIGH 采纳：读取故障**不缓存**——缓存 None 会把
-                        // 瞬时故障固化成永久丢机密；不缓存 = 下次 load 重试
-                        eprintln!("[mcp] 机密读取失败（id: {}，下次重试）：{e}", s.id);
-                    }
-                },
-            }
+        hydrate_server_secrets(app, s);
+    }
+}
+
+/// 单台服务器水合（`load_config` 与 MCP 调用 dispatch 路共用）。
+/// 文件里本就没值：可能服务器本来无机密，也可能还没水合过——
+/// 查一次缓存（未读过才敲后端），有值就回填。
+pub(crate) fn hydrate_server_secrets<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    s: &mut crate::bot::mcp::config::McpServerConfig,
+) {
+    if !s.env.is_empty() || !s.headers.is_empty() {
+        return;
+    }
+    match cache_get(&s.id) {
+        Some(Some(secrets)) => {
+            s.env = secrets.env;
+            s.headers = secrets.headers;
         }
+        Some(None) => {}
+        None => match read_backend(app, &s.id) {
+            Ok(Some(secrets)) if !secrets.is_empty() => {
+                s.env = secrets.env.clone();
+                s.headers = secrets.headers.clone();
+                // 查重与写入在同一把锁内完成（check-then-act 原子化）：
+                // 键已存在（含并发 store 刚写入的新值）则不覆盖，
+                // 杜绝本线程读到的旧值把新值冲掉
+                let mut g = crate::db::lock::lock_or_recover(cache(), "mcp::secrets cache");
+                g.entry(s.id.clone()).or_insert(Some(secrets));
+            }
+            Ok(_) => cache_put(&s.id, None),
+            Err(e) => {
+                // 评审 HIGH 采纳：读取故障**不缓存**——缓存 None 会把
+                // 瞬时故障固化成永久丢机密；不缓存 = 下次 load 重试
+                eprintln!("[mcp] 机密读取失败（id: {}，下次重试）：{e}", s.id);
+            }
+        },
     }
 }
 
