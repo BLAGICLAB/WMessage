@@ -6,6 +6,28 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-24（周四）v0.7.0 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `4339e21c`）：
+- `wmessage_0.7.0_x64-setup.exe` 91,995,005 B，SHA256
+  `32dc7d1869ec3db896d98c8dc96b150aab4e424a51a64fbc3ce6907955b9dfb6`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.7.0 → 固定资产 URL）；Release v0.7.0
+  已建并标 Latest（v0.6.5 用户应用内检查更新可达）
+
+**覆盖范围**：v0.6.5 之后 123 个提交（30 fix / 23 refactor / 16 test / 50 docs /
+4 chore）的质量收口——B-18～B-27 全部修复闭环（MCP OAuth 登录后发现 401 与过期角标、
+远程技能同名覆盖与默认只读工具面、DB 打开失败旁路告警、SSE 广播 UI 写路径、聊天
+回放/会话/记忆/计划/截止时间/老配置密钥迁移等），C-11 实机验收 34 批收口、矩阵
+139/141 通过（余 ACC-P-12 缺真实 DeepSeek key、ACC-P-15 需 Windows 实机更新链路）；
+另含 23 个模块/文件拆分重构。
+
+**校验**：`stage-windows-bundle.sh` 一次过（staging 191 文件 + Windows 目标类型检查
+通过，`cargo check --bins --target x86_64-pc-windows-gnu`）；带签名密钥构建一次过
+（前端 + Rust + NSIS + `.sig`）；7z 清单 206 条，`wmessage.exe` / bge / pp-ocr-v6 /
+dotnet 侧车 / onnx 双 dll 均在，无 `_up_`、无 `.DS_Store`；GitHub 资产回下载对拍
+逐字一致。B5（Windows 实机装机冒烟）继续挂账。
+
 ## 2026-12-17（周四）v0.6.5 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `00cc0d10`）：
