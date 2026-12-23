@@ -550,13 +550,30 @@ fn apply_remote_default_tools(allowed_tools: &mut Vec<String>) {
     }
 }
 
+/// 同名重装是否要二次确认（纯函数可测）：仅当安装目录已存在且内容指纹
+/// 与现有清单不同（含旧版安装无清单）时为真——同指纹重装一次确认即可。
+fn reinstall_changes_content(
+    dir_exists: bool,
+    existing_sha: Option<&str>,
+    fingerprint: &str,
+) -> bool {
+    dir_exists && existing_sha.map(|s| s != fingerprint).unwrap_or(true)
+}
+
+/// 同名异内容二次确认文案（纯函数可测）：两项指纹都可核对
+fn reinstall_confirm_text(name: &str, existing_note: &str, fingerprint: &str) -> String {
+    format!(
+        "技能目录已有同名「{name}」且内容指纹不同（现有 {existing_note}，本次 {fingerprint}）。确认用本次内容覆盖现有技能？"
+    )
+}
+
 /// 安装确认（一次安装确认 + 同名异内容二次确认）。返回 Some = 被拒（调用方
 /// 直接返回该 denied）；None = 放行。确认窗给用户看的全部是结构化事实：
 /// intents（装上后哪些话会被路由进该技能）、mode（命中后是否绕开 LLM 直接
 /// 执行步骤——第三方宽触发词 + auto 等于免审执行）、allowed-tools（技能能
 /// 用到的工具面，未声明已按只读默认集兜底）、脚本附件数。
-async fn confirm_install(
-    app: &tauri::AppHandle,
+async fn confirm_install<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     name: &str,
     source_desc: &str,
     files_note: &str,
@@ -584,9 +601,7 @@ async fn confirm_install(
         return Some(ToolResult::denied("用户拒绝了安装，技能未安装"));
     }
     if overwrites_differently {
-        let second = format!(
-            "技能目录已有同名「{name}」且内容指纹不同（现有 {existing_note}，本次 {fingerprint}）。确认用本次内容覆盖现有技能？"
-        );
+        let second = reinstall_confirm_text(name, existing_note, fingerprint);
         let ok = crate::bot_slash::ask_user_confirm(
             app,
             "install_skill",
@@ -769,12 +784,13 @@ pub async fn tool_install_skill(
     // 同名重装比对：已装同名技能与本次内容不同（或旧版装的、没有清单）→
     // 二次确认，防「看着是重装、实际是换内容」的静默覆盖
     let dest_root = crate::bot_skills::skills_dir(app);
-    let existing = crate::bot_skills::read_skill_manifest(&dest_root.join(&name));
-    let overwrites_differently = dest_root.join(&name).is_dir()
-        && existing
-            .as_ref()
-            .map(|m| m.sha256 != fingerprint)
-            .unwrap_or(true);
+    let dest_dir = dest_root.join(&name);
+    let existing = crate::bot_skills::read_skill_manifest(&dest_dir);
+    let overwrites_differently = reinstall_changes_content(
+        dest_dir.is_dir(),
+        existing.as_ref().map(|m| m.sha256.as_str()),
+        &fingerprint,
+    );
 
     // 安装前确认（辅助函数见下）：确认窗给用户看的都是结构化事实——
     // intents（装上后哪些话被路由）、mode（命中后是否绕开 LLM 直接执行）、

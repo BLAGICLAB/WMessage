@@ -435,3 +435,64 @@ fn undeclared_allowed_tools_fall_back_to_readonly_set() {
         "显式声明原样生效，不被默认集覆盖"
     );
 }
+
+/// 同名重装比对（纯函数）：仅「目录已存在且指纹不同/无清单」才需二次确认
+/// ——同指纹重装只问一次，旧版无清单按不同处理。
+#[test]
+fn reinstall_requires_second_confirm_only_when_content_differs() {
+    assert!(
+        !reinstall_changes_content(false, None, "sha-new"),
+        "首次安装无需二次确认"
+    );
+    assert!(
+        reinstall_changes_content(true, None, "sha-new"),
+        "旧版安装无清单：按内容不同处理，必弹二次确认"
+    );
+    assert!(
+        !reinstall_changes_content(true, Some("sha-same"), "sha-same"),
+        "同指纹重装一次确认即可"
+    );
+    assert!(
+        reinstall_changes_content(true, Some("sha-old"), "sha-new"),
+        "同名异内容必须二次确认"
+    );
+}
+
+/// 二次确认文案可核对两项指纹 + 技能名 + 覆盖语义
+#[test]
+fn reinstall_confirm_text_names_both_fingerprints() {
+    let text = reinstall_confirm_text("daily-report", "sha-existing", "sha-incoming");
+    assert!(text.contains("daily-report"), "点名技能：{text}");
+    assert!(text.contains("sha-existing"), "带现有指纹：{text}");
+    assert!(text.contains("sha-incoming"), "带本次指纹：{text}");
+    assert!(text.contains("覆盖"), "写明覆盖语义：{text}");
+}
+
+/// confirm_install 直调（MockRuntime）：确认流未通过即拒装，绝不落到写盘。
+/// 默认只读集兜底由 undeclared_allowed_tools_fall_back_to_readonly_set 锁定。
+#[test]
+fn confirm_install_denies_when_confirmation_unavailable() {
+    use crate::bot::registry::ToolStatus;
+    let app = tauri::test::mock_app();
+    let denied = tauri::async_runtime::block_on(confirm_install(
+        app.handle(),
+        "demo-skill",
+        "https://github.com/example/demo",
+        "2 个文件",
+        "未声明（不会自动触发）",
+        "interactive",
+        "8 个（read_file、grep）",
+        true,
+        "无清单（本地创建或旧版安装）",
+        "sha-incoming",
+        true,
+        Some("p30-confirm"),
+    ))
+    .expect("确认未通过必须拒装");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(
+        denied.text.contains("用户拒绝了安装"),
+        "确认被拒文案：{}",
+        denied.text
+    );
+}

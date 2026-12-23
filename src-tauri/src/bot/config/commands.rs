@@ -33,7 +33,7 @@ pub(crate) use sanitize::{
 // perm_mode
 
 /// 当前授权模式（读 bot-config.json；缺文件/缺字段/非法值都回 Ask）
-pub fn perm_mode(app: &AppHandle) -> PermMode {
+pub fn perm_mode<R: tauri::Runtime>(app: &AppHandle<R>) -> PermMode {
     PermMode::from_cfg(io::load_config(app).perm_mode.as_deref())
 }
 

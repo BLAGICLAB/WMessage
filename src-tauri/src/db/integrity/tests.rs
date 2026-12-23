@@ -54,3 +54,146 @@ fn problems_summary_caps_display_at_three() {
         .collect();
     assert_eq!(problems_summary(&problems), "4 处异常：p1; p2; p3");
 }
+
+// ── 启动自检告警落地面（startup_selfcheck 的插入/撤收直测） ──────────────────
+
+fn clear_service_alerts<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Ok(conn) = crate::db::open_db(app) {
+        let _ = conn.execute("DELETE FROM notifications WHERE kind = 'service_alert'", []);
+    }
+}
+
+fn service_alert_rows<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Vec<(String, String, String, String, String)> {
+    let conn = crate::db::open_db(app).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, status, title, body, payload FROM notifications
+             WHERE kind = 'service_alert' ORDER BY id",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+        .unwrap();
+    rows.collect::<Result<Vec<_>, _>>().unwrap()
+}
+
+#[test]
+fn open_failure_raises_alert_then_open_success_clears_it() {
+    let _serial =
+        crate::db::lock::lock_or_recover(&crate::audit::BOT_LOG_TEST_LOCK, "db::integrity::alerts");
+    let app = tauri::test::mock_app();
+    clear_service_alerts(app.handle());
+
+    report_open_failure(app.handle(), "/fake/data-dir", "disk full");
+    let rows = service_alert_rows(app.handle());
+    assert_eq!(rows.len(), 1, "打开失败必须落一条服务告警");
+    let (_, status, title, body, payload) = &rows[0];
+    assert_eq!(status, "pending");
+    assert_eq!(title, "数据库打开失败");
+    assert!(body.contains("/fake/data-dir"), "正文要带数据目录：{body}");
+    assert!(body.contains("disk full"), "正文要带错误原因：{body}");
+    let v: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(v["serviceId"], "db_integrity");
+    assert_eq!(v["alertType"], "open_failed");
+
+    // 打开恢复成功：历史打开失败告警被收掉（转 done，不删除）
+    clear_open_alert(app.handle());
+    let rows = service_alert_rows(app.handle());
+    assert!(
+        rows.iter().all(|(_, status, _, _, _)| status == "done"),
+        "打开恢复后 open_failed 告警必须转 done：{rows:?}"
+    );
+
+    let log = std::fs::read_to_string(crate::db::data_dir(app.handle()).join("bot.log"))
+        .unwrap_or_default();
+    assert!(
+        log.lines().any(|l| l.contains("db.open_failed")
+            && l.contains("dir=/fake/data-dir")
+            && l.contains("disk full")),
+        "打开失败要记 Error 审计：{log}"
+    );
+
+    // 再次失败会再插一条新一集（幂等 id 带毫秒），条件恢复后旧集仍保留 done
+    report_open_failure(app.handle(), "/fake/data-dir", "still broken");
+    let pending = service_alert_rows(app.handle())
+        .into_iter()
+        .filter(|(_, s, _, _, _)| s == "pending")
+        .count();
+    assert_eq!(pending, 1, "失败再报只保留一条 pending");
+    clear_service_alerts(app.handle());
+}
+
+#[test]
+fn quick_check_outcomes_raise_and_clear_alerts_with_audit() {
+    let _serial =
+        crate::db::lock::lock_or_recover(&crate::audit::BOT_LOG_TEST_LOCK, "db::integrity::alerts");
+    let app = tauri::test::mock_app();
+    clear_service_alerts(app.handle());
+
+    // 问题行 → 告警 + 审计（摘要最多列 3 条）
+    apply_quick_check_outcome(
+        app.handle(),
+        CheckOutcome::Problems(vec!["p1".into(), "p2".into()]),
+    );
+    let rows = service_alert_rows(app.handle());
+    assert_eq!(rows.len(), 1);
+    let (_, status, title, body, payload) = &rows[0];
+    assert_eq!(status, "pending");
+    assert_eq!(title, "数据库完整性自检未通过");
+    assert!(body.contains("2 处异常：p1; p2"), "正文带问题摘要：{body}");
+    let v: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(v["serviceId"], "db_integrity");
+    assert_eq!(v["alertType"], "quick_check");
+
+    // 干净 → 收掉告警
+    apply_quick_check_outcome(app.handle(), CheckOutcome::Clean);
+    assert!(
+        service_alert_rows(app.handle())
+            .iter()
+            .all(|(_, s, _, _, _)| s == "done"),
+        "自检干净必须收掉 quick_check 告警"
+    );
+
+    // quick_check 执行失败 → 同样告警 + 审计带 err
+    apply_quick_check_outcome(
+        app.handle(),
+        CheckOutcome::Errored("database disk image is malformed".into()),
+    );
+    let rows = service_alert_rows(app.handle());
+    let pending: Vec<_> = rows
+        .iter()
+        .filter(|(_, s, _, _, _)| s == "pending")
+        .collect();
+    assert_eq!(pending.len(), 1);
+    assert!(
+        pending[0]
+            .3
+            .contains("quick_check 执行失败：database disk image is malformed"),
+        "正文要点名执行失败原因：{}",
+        pending[0].3
+    );
+
+    let log = std::fs::read_to_string(crate::db::data_dir(app.handle()).join("bot.log"))
+        .unwrap_or_default();
+    assert!(
+        log.lines().any(|l| l.contains("db.quick_check_failed")
+            && l.contains("problems=2 处异常：p1; p2")),
+        "问题行结论要记审计：{log}"
+    );
+    assert!(
+        log.lines().any(|l| l.contains("db.quick_check_failed")
+            && l.contains("err=database disk image is malformed")),
+        "执行失败结论要记审计：{log}"
+    );
+    clear_service_alerts(app.handle());
+}

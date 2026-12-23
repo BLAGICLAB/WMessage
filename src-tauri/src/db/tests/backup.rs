@@ -5,8 +5,10 @@
 //! 内核。命令层依赖具体 Wry 句柄，不可直调。
 
 use crate::db::backup::{
-    apply_pending_restore_in, backup_core_in, inspect_core, restore_stage_in, ApplyRestoreOutcome,
-    BackupManifest, CoverageItem, PackagedDb, SecretSlot, EXTRACT_DB_MAX_BYTES, MANIFEST_MAX_BYTES,
+    apply_pending_restore_in, backup_core_in, db_backup_with_secrets, db_inspect_backup,
+    db_restore, disk_usage_report_in, inspect_core, restore_stage_in, run_json_export,
+    ApplyRestoreOutcome, BackupManifest, CoverageItem, PackagedDb, SecretSlot,
+    EXTRACT_DB_MAX_BYTES, MANIFEST_MAX_BYTES,
 };
 use rusqlite::Connection;
 use std::io::Write;
@@ -618,4 +620,190 @@ fn backup_write_failure_keeps_existing_target_intact() {
         .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(tmp_residue.is_empty(), "临时文件不得残留：{tmp_residue:?}");
+}
+
+// ── 占用统计内核（disk_usage_report 命令体） ────────────────────────────────
+
+#[test]
+fn disk_usage_report_sums_db_three_and_recurses_four_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // 库三件合计；同目录其他文件不参与
+    std::fs::write(root.join("wmessage.db"), vec![0u8; 100]).unwrap();
+    std::fs::write(root.join("wmessage.db-wal"), vec![0u8; 20]).unwrap();
+    std::fs::write(root.join("wmessage.db-shm"), vec![0u8; 7]).unwrap();
+    std::fs::write(root.join("bot.log"), vec![0u8; 55]).unwrap();
+    // 目录递归：子目录文件要计入
+    std::fs::create_dir_all(root.join("AI_Gen_Files/sub")).unwrap();
+    std::fs::write(root.join("AI_Gen_Files/a.txt"), vec![0u8; 10]).unwrap();
+    std::fs::write(root.join("AI_Gen_Files/sub/b.txt"), vec![0u8; 5]).unwrap();
+    std::fs::create_dir_all(root.join("apps")).unwrap();
+    std::fs::write(root.join("apps/c.bin"), vec![0u8; 3]).unwrap();
+    // overflow / checkpoints 缺失按 0
+
+    let report = disk_usage_report_in(root);
+    let keys: Vec<&str> = report.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec!["db", "gen_files", "apps", "overflow", "checkpoints"],
+        "固定五条且顺序稳定"
+    );
+    let bytes = |key: &str| report.iter().find(|e| e.key == key).unwrap().bytes;
+    assert_eq!(bytes("db"), 127, "库三件合计，不把 bot.log 算进去");
+    assert_eq!(bytes("gen_files"), 15, "递归子目录");
+    assert_eq!(bytes("apps"), 3);
+    assert_eq!(bytes("overflow"), 0, "目录不存在按 0");
+    assert_eq!(bytes("checkpoints"), 0, "目录不存在按 0");
+    assert!(
+        report.iter().all(|e| !e.label.is_empty()),
+        "每项都要有展示标签"
+    );
+
+    // 空目录全 0
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        disk_usage_report_in(empty.path())
+            .iter()
+            .all(|e| e.bytes == 0),
+        "空目录各项均 0"
+    );
+}
+
+// ── 导出命令壳（run_json_export）与备份/恢复命令壳（P-25 / P-26） ──────────
+
+/// 导出壳路径闸：坏路径在落盘前拒绝，不产生文件也不写审计
+#[test]
+fn run_json_export_rejects_bad_path_before_writing() {
+    let app = tauri::test::mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("export.txt");
+    let res = tauri::async_runtime::block_on(run_json_export(
+        app.handle().clone(),
+        bad.to_string_lossy().into_owned(),
+        "bot_history_export",
+        "聊天记录导出",
+        |_| Ok(("{\"ok\":true}".to_string(), 1)),
+    ));
+    assert!(res.is_err(), "非 .json 后缀必须被路径闸拒绝");
+    assert!(!bad.exists(), "被拒路径不得产生任何文件");
+    assert!(
+        !dir.path().join("export.txt.tmp").exists(),
+        "不得留下临时文件"
+    );
+}
+
+/// 导出壳 happy path：经 open_db 取连接、原子写落盘、返计数、写审计事件
+#[test]
+fn run_json_export_writes_json_and_audits_success() {
+    let _serial = crate::db::lock::lock_or_recover(
+        &crate::audit::BOT_LOG_TEST_LOCK,
+        "db::tests::backup::run_json_export",
+    );
+    let app = tauri::test::mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("history.json");
+    let res = tauri::async_runtime::block_on(run_json_export(
+        app.handle().clone(),
+        target.to_string_lossy().into_owned(),
+        "bot_history_export",
+        "聊天记录导出",
+        |conn| {
+            // 闭包确实拿到可用连接（能执行查询）
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM bot_messages", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            Ok((format!("{{\"messages\":{n}}}"), n as usize))
+        },
+    ))
+    .unwrap();
+    assert_eq!(res, 0, "空测试库导出计数为 0");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "{\"messages\":0}",
+        "JSON 必须完整落盘"
+    );
+    let log = std::fs::read_to_string(crate::db::data_dir(app.handle()).join("bot.log"))
+        .unwrap_or_default();
+    let hit = log
+        .lines()
+        .filter(|l| l.contains("bot_history_export") && l.contains("count=0"))
+        .count();
+    assert!(hit >= 1, "导出成功必须写审计事件（含 count）：{log}");
+}
+
+/// 备份/预览/恢复命令壳整链（MockRuntime + 注入密钥清单，不碰真实钥匙串）：
+/// 备份落 zip → 预览 → 暂存恢复写 pending 标记 → 审计各留一行
+#[test]
+fn backup_inspect_restore_command_shell_roundtrip_and_audit() {
+    let _serial = crate::db::lock::lock_or_recover(
+        &crate::audit::BOT_LOG_TEST_LOCK,
+        "db::tests::backup::command_shell",
+    );
+    let app = tauri::test::mock_app();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("wmessage-backup.zip");
+    let target_str = target.to_string_lossy().into_owned();
+
+    let report = tauri::async_runtime::block_on(db_backup_with_secrets(
+        app.handle().clone(),
+        target_str.clone(),
+        |_| stub_secrets(),
+    ))
+    .expect("备份命令壳应成功");
+    assert_eq!(report.entries, 2, "zip 恰含 manifest + db 两个条目");
+    assert!(target.is_file(), "备份包必须落盘");
+    assert_eq!(report.secrets_total, 1, "注入的密钥清单原样进报告");
+    assert_eq!(report.secrets_configured, 0);
+
+    // 空路径在壳入口就被拒，不跑备份内核
+    let empty = tauri::async_runtime::block_on(db_backup_with_secrets(
+        app.handle().clone(),
+        String::new(),
+        |_| stub_secrets(),
+    ));
+    assert!(empty.is_err(), "空 targetPath 必须拒绝");
+
+    let preview =
+        tauri::async_runtime::block_on(db_inspect_backup(app.handle().clone(), target_str.clone()))
+            .expect("预览命令壳应成功");
+    assert!(preview.schema_version_matches, "同版本库预览应标版本匹配");
+    assert_eq!(preview.integrity, "quick_check:ok");
+    assert!(
+        preview.tables.iter().any(|t| t.name == "tasks"),
+        "预览表清单应含 tasks"
+    );
+
+    let staged =
+        tauri::async_runtime::block_on(db_restore(app.handle().clone(), target_str.clone()))
+            .expect("恢复暂存命令壳应成功");
+    assert!(staged.staged && staged.restart_required);
+    assert!(staged.db_bytes > 0);
+    let data_dir = crate::db::data_dir(app.handle());
+    let pending = data_dir.join("wmessage.db.pending-restore");
+    let flag = crate::paths::flags_dir(app.handle()).join("db-restore-pending.flag");
+    assert!(pending.is_file(), "暂存恢复落 pending 库");
+    assert!(flag.is_file(), "暂存恢复落 flags 标记");
+
+    // 清理本用例在共享测试数据目录留下的恢复暂存（避免污染其他用例）
+    let _ = std::fs::remove_file(&pending);
+    let _ = std::fs::remove_file(&flag);
+
+    // 失败路径：恢复不存在的包 → Err 且审计 restore_staged_failed
+    let missing = dir.path().join("missing.zip");
+    let failed = tauri::async_runtime::block_on(db_restore(
+        app.handle().clone(),
+        missing.to_string_lossy().into_owned(),
+    ));
+    assert!(failed.is_err(), "坏路径恢复必须失败");
+
+    let log = std::fs::read_to_string(crate::db::data_dir(app.handle()).join("bot.log"))
+        .unwrap_or_default();
+    for needle in [
+        "db.backup",
+        "db.backup_inspected",
+        "db.restore_staged",
+        "db.restore_staged_failed",
+    ] {
+        assert!(log.contains(needle), "应记审计 {needle}：{log}");
+    }
 }

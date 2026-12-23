@@ -116,7 +116,7 @@ fn host_matches(entry: &str, host: &str) -> bool {
 }
 
 /// 用户配置过的信任域：白名单 + provider base_url + MCP http 端点。
-fn user_configured_hosts(app: &tauri::AppHandle) -> Vec<String> {
+fn user_configured_hosts<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<String> {
     let cfg = crate::bot::config::io::load_config(app);
     let mut hosts: Vec<String> = cfg
         .allowed_domains
@@ -190,8 +190,8 @@ fn classify(
 
 /// 目的地闸主入口。`host` 取自 `url::Url::host_str()`——它已是 punycode ascii
 /// （WHATWG 规范行为），unicode 同形域在这里天然无法伪装成白名单条目。
-pub async fn check_destination(
-    app: &tauri::AppHandle,
+pub async fn check_destination<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     tool: &str,
     host: &str,
     interactive: bool,

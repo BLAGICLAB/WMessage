@@ -1,10 +1,10 @@
 // SchedulePage 组件测试：mock invoke 按命令名分发（schedule_overview /
 // scheduled_job_* / schedule_set_enabled），验证分组渲染与写通道参数。
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SchedulePage } from "./SchedulePage";
-import type { JobEntry, ReminderEntry, ScheduleEntry } from "../../types";
+import type { FinishedJob, JobEntry, ReminderEntry, ScheduleEntry } from "../../types";
 import type { App } from "../../lib/apps";
 
 // 返回值类型按命令而异，用 unknown 宽松签名（mockImplementation 分发各命令桩）
@@ -659,6 +659,60 @@ describe("SchedulePage 作业消费事件", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("schedule-row-job:j1")).toBeNull(),
     );
+  });
+
+  it("一次性作业消费后：作业行撤掉，已结束区出现该作业留档", async () => {
+    const finished: FinishedJob[] = [
+      {
+        jobId: "j1",
+        content: "一次性晨报",
+        schedule: "at:2026-12-22T09:00",
+        lastFiredAt: Date.now() - 60_000,
+        lastStatus: "ok",
+        runs: [
+          {
+            id: 1,
+            jobId: "j1",
+            firedAt: Date.now() - 60_000,
+            status: "ok",
+            durationMs: 800,
+            summary: "做完了",
+            cardId: "card-1",
+          },
+        ],
+      },
+    ];
+    let consumed = false;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "schedule_overview") return consumed ? [] : [{ ...jobEntry }];
+      if (cmd === "scheduled_job_finished") return consumed ? finished : [];
+      return null;
+    });
+    let statusHandler: ((e: { payload: unknown }) => void) | undefined;
+    listenMock.mockImplementation(
+      async (event: string, handler: (e: { payload: unknown }) => void) => {
+        if (event === "sched-status") statusHandler = handler;
+        return () => {};
+      },
+    );
+
+    render(<SchedulePage onOpenChat={noop} />);
+    await screen.findByTestId("schedule-row-job:j1");
+    expect(screen.queryByTestId("finished-job-j1")).toBeNull();
+
+    await waitFor(() => expect(statusHandler).toBeDefined());
+    consumed = true;
+    await act(async () => {
+      statusHandler?.({ payload: { jobId: "j1", phase: "done" } });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("schedule-row-job:j1")).toBeNull(),
+    );
+    const row = await screen.findByTestId("finished-job-j1");
+    expect(within(row).getByText("一次性晨报")).toBeInTheDocument();
+    expect(within(row).getByText("成功")).toBeInTheDocument();
+    expect(within(row).getByText("共 1 次尝试")).toBeInTheDocument();
   });
 });
 

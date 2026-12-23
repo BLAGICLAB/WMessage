@@ -527,7 +527,10 @@ fn write_tmp_0600(tmp: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 /// 读路径水合：把 keyring 里的机密回填进内存配置（config 文件里没有）。
 /// 读失败 → 该服务器 env/headers 留空 + stderr WARN（连接会失败、状态点红
 /// 可见——**绝不炸配置加载**）。
-pub(crate) fn hydrate_mcp_servers(app: &tauri::AppHandle, cfg: &mut crate::bot::BotConfig) {
+pub(crate) fn hydrate_mcp_servers<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    cfg: &mut crate::bot::BotConfig,
+) {
     let Some(servers) = cfg.mcp_servers.as_mut() else {
         return;
     };

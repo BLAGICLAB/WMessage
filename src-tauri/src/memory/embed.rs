@@ -135,6 +135,54 @@ fn engine() -> Result<&'static Engine, &'static str> {
         .map_err(|e| e.as_str())
 }
 
+/// 启动自检服务告警的固定服务 ID 与告警类型。
+const SELFCHECK_SERVICE_ID: &str = "memory_embed";
+const SELFCHECK_ALERT_TYPE: &str = "engine";
+
+/// 自检结论落地（独立成函数便于单测注入 Ok/Err）：成功收掉历史告警；
+/// 失败先收上一集再插新告警 + Warn 审计，条件持续期间角标不涨。
+fn apply_selfcheck_outcome<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    result: Result<(), String>,
+) {
+    let _ = crate::notifications::resolve_service_alert(
+        app,
+        SELFCHECK_SERVICE_ID,
+        SELFCHECK_ALERT_TYPE,
+        None,
+    );
+    let Err(reason) = result else {
+        return;
+    };
+    let id = format!(
+        "memory-embed-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let payload = serde_json::json!({
+        "serviceId": SELFCHECK_SERVICE_ID,
+        "alertType": SELFCHECK_ALERT_TYPE,
+    });
+    let _ = crate::notifications::insert_service_alert(
+        app,
+        &id,
+        "语义记忆不可用（已降级为关键词模式）",
+        &format!(
+            "嵌入引擎加载失败：{reason}。记忆检索与抽取已降级为关键词匹配，语义相似度检索不可用。"
+        ),
+        &payload,
+    );
+    crate::audit_event!(
+        app,
+        crate::audit::AuditLevel::Warn,
+        "memory.embed_engine_unavailable",
+        "reason" => reason,
+        "phase" => "startup"
+    );
+}
+
 /// 启动自检（照 `ort_env::startup_selfcheck` / `db::integrity` 同一口径）：
 /// 后台线程真加载一次嵌入引擎，失败 → 服务告警（一次性，新一集先收上一集）
 /// + 审计——语义记忆降级为关键词模式此前只有一行 stderr，用户永远不知道
@@ -144,44 +192,8 @@ pub fn startup_selfcheck<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    const SERVICE_ID: &str = "memory_embed";
-    const ALERT_TYPE: &str = "engine";
-    let result = engine().map(|_| ());
-    match result {
-        Ok(()) => {
-            let _ = crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE, None);
-        }
-        Err(reason) => {
-            let _ = crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE, None);
-            let id = format!(
-                "memory-embed-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            let payload = serde_json::json!({
-                "serviceId": SERVICE_ID,
-                "alertType": ALERT_TYPE,
-            });
-            let _ = crate::notifications::insert_service_alert(
-                app,
-                &id,
-                "语义记忆不可用（已降级为关键词模式）",
-                &format!(
-                    "嵌入引擎加载失败：{reason}。记忆检索与抽取已降级为关键词匹配，语义相似度检索不可用。"
-                ),
-                &payload,
-            );
-            crate::audit_event!(
-                app,
-                crate::audit::AuditLevel::Warn,
-                "memory.embed_engine_unavailable",
-                "reason" => reason.to_string(),
-                "phase" => "startup"
-            );
-        }
-    }
+    let result = engine().map(|_| ()).map_err(|e| e.to_string());
+    apply_selfcheck_outcome(app, result);
 }
 
 /// attention-mask 加权 mean pooling（纯函数，单测可绕开 ONNX 直测）：
@@ -366,6 +378,82 @@ mod tests {
         );
         assert_eq!(r, Some(res), "必须落到 Contents/Resources 档");
         std::fs::remove_dir_all(&bundle).ok();
+    }
+
+    /// 启动自检结论落地（apply_selfcheck_outcome 直测）：失败插服务告警 + 审计，
+    /// 成功收掉历史告警（新一集先收上一集、条件恢复转 done）。
+    #[test]
+    fn selfcheck_outcome_raises_and_clears_engine_alert() {
+        let _serial = crate::db::lock::lock_or_recover(
+            &crate::audit::BOT_LOG_TEST_LOCK,
+            "memory::embed::selfcheck_alert",
+        );
+        let app = tauri::test::mock_app();
+        let clear = || {
+            if let Ok(conn) = crate::db::open_db(app.handle()) {
+                let _ = conn.execute("DELETE FROM notifications WHERE kind = 'service_alert'", []);
+            }
+        };
+        let rows = || {
+            let conn = crate::db::open_db(app.handle()).unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT status, title, body, payload FROM notifications
+                     WHERE kind = 'service_alert' ORDER BY id",
+                )
+                .unwrap();
+            let it = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .unwrap();
+            it.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        clear();
+
+        apply_selfcheck_outcome(app.handle(), Err("onnx 加载失败".into()));
+        let list = rows();
+        assert_eq!(list.len(), 1, "引擎不可用必须落一条服务告警");
+        assert_eq!(list[0].0, "pending");
+        assert_eq!(list[0].1, "语义记忆不可用（已降级为关键词模式）");
+        assert!(
+            list[0].2.contains("onnx 加载失败"),
+            "正文带原因：{}",
+            list[0].2
+        );
+        let payload: serde_json::Value = serde_json::from_str(&list[0].3).unwrap();
+        assert_eq!(payload["serviceId"], "memory_embed");
+        assert_eq!(payload["alertType"], "engine");
+
+        // 恢复成功：历史告警收掉转 done（不删行）
+        apply_selfcheck_outcome(app.handle(), Ok(()));
+        assert!(
+            rows().iter().all(|(s, _, _, _)| s == "done"),
+            "引擎恢复后告警必须转 done"
+        );
+
+        // 再次失败：新一集先收上一集 —— 同一时刻只有一条 pending，历史集保持 done
+        apply_selfcheck_outcome(app.handle(), Err("第二次失败".into()));
+        let list = rows();
+        assert_eq!(
+            list.iter().filter(|(s, _, _, _)| s == "pending").count(),
+            1,
+            "新一集先收上一集，pending 不累计"
+        );
+        let log = std::fs::read_to_string(crate::db::data_dir(app.handle()).join("bot.log"))
+            .unwrap_or_default();
+        assert!(
+            log.lines()
+                .any(|l| l.contains("memory.embed_engine_unavailable")
+                    && l.contains("reason=onnx 加载失败")),
+            "引擎不可用要记 Warn 审计：{log}"
+        );
+        clear();
     }
 
     /// 真实 ONNX 模型冒烟（需要仓库根 bge-small-zh-v1.5/ 在场）：

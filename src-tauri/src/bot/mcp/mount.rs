@@ -151,8 +151,8 @@ fn first_call_decision(
     }
 }
 
-async fn confirm_server_once(
-    app: &tauri::AppHandle,
+async fn confirm_server_once<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     mounted: &McpToolRef,
     interactive: bool,
     session_id: Option<&str>,
@@ -192,8 +192,8 @@ async fn confirm_server_once(
 /// 逐个过 `check_destination`（白名单 / 会话授权 / 按次确认与 http_request
 /// 完全同一套，含 yolo 与无人值守分支）。只闸**入参**——服务器内部重定向
 /// 宿主不可见，那是 2-10 专项的边界。返回 Some = 已拒。
-async fn destination_gate_for_mcp(
-    app: &tauri::AppHandle,
+async fn destination_gate_for_mcp<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     name: &str,
     mounted: &McpToolRef,
     args_value: &serde_json::Value,

@@ -98,6 +98,80 @@ pub(crate) fn quick_check_result(conn: &rusqlite::Connection) -> CheckOutcome {
     classify_check_rows(out)
 }
 
+/// 打开成功的收尾：迁移完成 → 收掉历史打开失败告警
+fn clear_open_alert<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE_OPEN, None);
+}
+
+/// 打开失败：一次性服务告警（正文含数据目录）+ Error 审计
+fn report_open_failure<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &str, err: &str) {
+    raise_alert(
+        app,
+        ALERT_TYPE_OPEN,
+        "db-open-failed",
+        "数据库打开失败",
+        &format!(
+            "数据库迁移/打开失败，本次启动不可用。数据目录：{dir}。请把该目录整个保留后反馈排障；不要手动删改库文件。错误：{err}"
+        ),
+    );
+    crate::audit_event!(
+        app,
+        crate::audit::AuditLevel::Error,
+        "db.open_failed",
+        "dir" => dir.to_string(),
+        "reason" => err.to_string(),
+    );
+}
+
+/// quick_check 结论落地：异常 → 告警 + 审计（建议备份恢复）；干净 → 收掉历史告警
+fn apply_quick_check_outcome<R: tauri::Runtime>(app: &tauri::AppHandle<R>, outcome: CheckOutcome) {
+    match outcome {
+        CheckOutcome::Clean => {
+            let _ = crate::notifications::resolve_service_alert(
+                app,
+                SERVICE_ID,
+                ALERT_TYPE_CHECK,
+                None,
+            );
+        }
+        CheckOutcome::Problems(problems) => {
+            let summary = problems_summary(&problems);
+            raise_alert(
+                app,
+                ALERT_TYPE_CHECK,
+                "db-quick-check",
+                "数据库完整性自检未通过",
+                &format!(
+                    "quick_check 报告 {summary}。建议立即用设置页「整库备份与恢复」恢复备份；继续使用可能加剧损坏。"
+                ),
+            );
+            crate::audit_event!(
+                app,
+                crate::audit::AuditLevel::Warn,
+                "db.quick_check_failed",
+                "problems" => summary,
+                "total" => problems.len().to_string(),
+            );
+        }
+        CheckOutcome::Errored(e) => {
+            // 连 quick_check 都跑不了：按异常同治——自检失败本身就是库面异常
+            raise_alert(
+                app,
+                ALERT_TYPE_CHECK,
+                "db-quick-check",
+                "数据库完整性自检未通过",
+                &format!("quick_check 执行失败：{e}。建议用设置页「整库备份与恢复」恢复备份。"),
+            );
+            crate::audit_event!(
+                app,
+                crate::audit::AuditLevel::Warn,
+                "db.quick_check_failed",
+                "err" => e,
+            );
+        }
+    }
+}
+
 /// 启动自检（幂等）：在后台线程调用（不占启动时）。两段：
 /// 1) open_db：失败 = 迁移/打开失败 → 一次性服务告警（正文含数据目录）+ Error 审计；
 /// 2) quick_check：异常 → 告警 + 审计（建议备份恢复）；干净 → 收掉历史告警。
@@ -110,74 +184,11 @@ pub fn startup_selfcheck<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     match open_db(app) {
         Ok(conn) => {
             // 打开成功 = 迁移完成：收掉历史打开失败告警
-            let _ =
-                crate::notifications::resolve_service_alert(app, SERVICE_ID, ALERT_TYPE_OPEN, None);
-            match quick_check_result(&conn) {
-                CheckOutcome::Clean => {
-                    let _ = crate::notifications::resolve_service_alert(
-                        app,
-                        SERVICE_ID,
-                        ALERT_TYPE_CHECK,
-                        None,
-                    );
-                }
-                CheckOutcome::Problems(problems) => {
-                    let summary = problems_summary(&problems);
-                    raise_alert(
-                        app,
-                        ALERT_TYPE_CHECK,
-                        "db-quick-check",
-                        "数据库完整性自检未通过",
-                        &format!(
-                            "quick_check 报告 {summary}。建议立即用设置页「整库备份与恢复」恢复备份；继续使用可能加剧损坏。"
-                        ),
-                    );
-                    crate::audit_event!(
-                        app,
-                        crate::audit::AuditLevel::Warn,
-                        "db.quick_check_failed",
-                        "problems" => summary,
-                        "total" => problems.len().to_string(),
-                    );
-                }
-                CheckOutcome::Errored(e) => {
-                    // 连 quick_check 都跑不了：按异常同治——自检失败本身就是库面异常
-                    raise_alert(
-                        app,
-                        ALERT_TYPE_CHECK,
-                        "db-quick-check",
-                        "数据库完整性自检未通过",
-                        &format!(
-                            "quick_check 执行失败：{e}。建议用设置页「整库备份与恢复」恢复备份。"
-                        ),
-                    );
-                    crate::audit_event!(
-                        app,
-                        crate::audit::AuditLevel::Warn,
-                        "db.quick_check_failed",
-                        "err" => e,
-                    );
-                }
-            }
+            clear_open_alert(app);
+            let outcome = quick_check_result(&conn);
+            apply_quick_check_outcome(app, outcome);
         }
-        Err(e) => {
-            raise_alert(
-                app,
-                ALERT_TYPE_OPEN,
-                "db-open-failed",
-                "数据库打开失败",
-                &format!(
-                    "数据库迁移/打开失败，本次启动不可用。数据目录：{dir}。请把该目录整个保留后反馈排障；不要手动删改库文件。错误：{e}"
-                ),
-            );
-            crate::audit_event!(
-                app,
-                crate::audit::AuditLevel::Error,
-                "db.open_failed",
-                "dir" => dir,
-                "reason" => e,
-            );
-        }
+        Err(e) => report_open_failure(app, &dir, &e),
     }
 }
 

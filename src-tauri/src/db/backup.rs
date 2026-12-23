@@ -884,9 +884,17 @@ fn audit_error(app: &tauri::AppHandle<impl tauri::Runtime>, event: &str, msg: &s
 
 // ── tauri 命令 ────────────────────────────────────────────────────────────
 
-/// 整库备份（设置页「数据管理」）：在线快照打 zip 到用户选定路径
-#[tauri::command]
-pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<BackupReport> {
+/// 整库备份命令壳（泛型 Runtime + 可注入密钥清单，单测可用 MockRuntime 直调）：
+/// 空路径拒收 → 目标路径闸 → 阻塞线程内开库（在线快照打 zip）→ 审计。
+pub(crate) async fn db_backup_with_secrets<R, F>(
+    app: tauri::AppHandle<R>,
+    target_path: String,
+    secrets: F,
+) -> CommandResult<BackupReport>
+where
+    R: tauri::Runtime,
+    F: FnOnce(&tauri::AppHandle<R>) -> Vec<SecretSlot> + Send + 'static,
+{
     let target = PathBuf::from(&target_path);
     if target.as_os_str().is_empty() {
         return Err(CommandError::InvalidArgument {
@@ -899,12 +907,7 @@ pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<Bac
     let res = tauri::async_runtime::spawn_blocking(move || {
         validate_backup_target(&target)?;
         let conn = crate::db::open_db(&app2).map_err(CommandError::DbError)?;
-        backup_core_in(
-            &conn,
-            &crate::db::data_dir(&app2),
-            &target,
-            secrets_reentry_items(&app2),
-        )
+        backup_core_in(&conn, &crate::db::data_dir(&app2), &target, secrets(&app2))
     })
     .await
     .map_err(|e| CommandError::Internal(format!("备份线程 join 失败：{e}")))?;
@@ -926,9 +929,18 @@ pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<Bac
     res
 }
 
+/// 整库备份（设置页「数据管理」）：在线快照打 zip 到用户选定路径
+#[tauri::command]
+pub async fn db_backup(app: AppHandle, target_path: String) -> CommandResult<BackupReport> {
+    db_backup_with_secrets(app, target_path, secrets_reentry_items).await
+}
+
 /// 恢复预览（第一段，不落任何盘）
 #[tauri::command]
-pub async fn db_inspect_backup(app: AppHandle, path: String) -> CommandResult<BackupPreview> {
+pub async fn db_inspect_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> CommandResult<BackupPreview> {
     let zip_path = PathBuf::from(&path);
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -947,7 +959,10 @@ pub async fn db_inspect_backup(app: AppHandle, path: String) -> CommandResult<Ba
 
 /// 恢复暂存（第二段，确认后调用；生效需重启）
 #[tauri::command]
-pub async fn db_restore(app: AppHandle, path: String) -> CommandResult<RestoreStaged> {
+pub async fn db_restore<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> CommandResult<RestoreStaged> {
     let zip_path = PathBuf::from(&path);
     let app_for_audit = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -1080,14 +1095,15 @@ pub(crate) fn export_jobs_json(conn: &Connection) -> Result<(String, usize), Str
 
 /// 导出命令共用壳：路径闸 + 写锁（快照一致）+ 内核 + 原子落盘 + 审计。
 /// 与 tasks_export 同口径；kind 用于审计事件名与错误文案。
-async fn run_json_export<F>(
-    app: AppHandle,
+pub(crate) async fn run_json_export<R, F>(
+    app: tauri::AppHandle<R>,
     path: String,
     kind: &str,
     label: &str,
     core: F,
 ) -> CommandResult<usize>
 where
+    R: tauri::Runtime,
     F: FnOnce(&Connection) -> Result<(String, usize), String> + Send + 'static,
 {
     crate::db::tasks_transfer::check_export_path_gate(path.clone()).await?;
@@ -1173,42 +1189,47 @@ fn dir_size_recursive(dir: &Path) -> u64 {
 /// 数据目录占用报告（设置页「数据备份与导出」卡只读展示）：库三件 +
 /// 产物/程序/溢出/快照四个目录。此前全仓无占用入口——overflow 保留期清扫
 /// 不工作的话目录会无限涨，用户没有任何办法看见。
+/// 占用报告内核（纯目录参数）：库三件合计 + 四个目录递归字节数，固定五条
+pub(crate) fn disk_usage_report_in(dir: &Path) -> Vec<DiskUsageEntry> {
+    let db_three = ["wmessage.db", "wmessage.db-wal", "wmessage.db-shm"]
+        .iter()
+        .filter_map(|n| std::fs::metadata(dir.join(n)).ok().map(|m| m.len()))
+        .sum::<u64>();
+    let entry = |key: &str, label: &str, bytes: u64| DiskUsageEntry {
+        key: key.to_string(),
+        label: label.to_string(),
+        bytes,
+    };
+    vec![
+        entry("db", "数据库（任务/聊天/作业等全部表）", db_three),
+        entry(
+            "gen_files",
+            "AI 产物（AI_Gen_Files）",
+            dir_size_recursive(&dir.join("AI_Gen_Files")),
+        ),
+        entry(
+            "apps",
+            "程序模块（apps，含产物与历史）",
+            dir_size_recursive(&dir.join("apps")),
+        ),
+        entry(
+            "overflow",
+            "工具大结果暂存（overflow，按保留期自动清扫）",
+            dir_size_recursive(&dir.join("overflow")),
+        ),
+        entry(
+            "checkpoints",
+            "回滚快照（checkpoints，随痕迹保留期清理）",
+            dir_size_recursive(&dir.join("checkpoints")),
+        ),
+    ]
+}
+
 #[tauri::command]
 pub async fn disk_usage_report(app: AppHandle) -> CommandResult<Vec<DiskUsageEntry>> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = crate::db::data_dir(&app);
-        let db_three = ["wmessage.db", "wmessage.db-wal", "wmessage.db-shm"]
-            .iter()
-            .filter_map(|n| std::fs::metadata(dir.join(n)).ok().map(|m| m.len()))
-            .sum::<u64>();
-        let entry = |key: &str, label: &str, bytes: u64| DiskUsageEntry {
-            key: key.to_string(),
-            label: label.to_string(),
-            bytes,
-        };
-        Ok(vec![
-            entry("db", "数据库（任务/聊天/作业等全部表）", db_three),
-            entry(
-                "gen_files",
-                "AI 产物（AI_Gen_Files）",
-                dir_size_recursive(&dir.join("AI_Gen_Files")),
-            ),
-            entry(
-                "apps",
-                "程序模块（apps，含产物与历史）",
-                dir_size_recursive(&dir.join("apps")),
-            ),
-            entry(
-                "overflow",
-                "工具大结果暂存（overflow，按保留期自动清扫）",
-                dir_size_recursive(&dir.join("overflow")),
-            ),
-            entry(
-                "checkpoints",
-                "回滚快照（checkpoints，随痕迹保留期清理）",
-                dir_size_recursive(&dir.join("checkpoints")),
-            ),
-        ])
+        Ok(disk_usage_report_in(&dir))
     })
     .await
     .map_err(|e| CommandError::Internal(format!("占用统计线程 join 失败：{e}")))?

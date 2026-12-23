@@ -233,7 +233,7 @@ pub(crate) fn read_bypass_llm_switch_at(path: &Path) -> bool {
 }
 
 /// 读 bot-config.json（不存在/解析失败回默认）。内部共用（bot_fs 白名单等）
-pub(crate) fn load_config(app: &AppHandle) -> BotConfig {
+pub(crate) fn load_config<R: tauri::Runtime>(app: &AppHandle<R>) -> BotConfig {
     // 迁移钩子：老配置缺 schemaVersion → 补默认 + 写回（幂等，已迁移不写盘；
     // 失败不阻塞读取——本次仍按下面常规路径读，下次再试）
     let _ = schema::migrate_bot_config_schema(app);

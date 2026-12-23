@@ -602,3 +602,141 @@ async fn non_object_args_are_rejected_before_remote_call() {
         empty.text
     );
 }
+
+// ── 能力层收编：首调确认 / 目的地闸接线直测（MockRuntime 可直调） ──────────
+
+fn mock_tool_ref(tool_name: &str) -> McpToolRef {
+    McpToolRef {
+        func_name: format!("mcp_srv_{tool_name}"),
+        server_id: format!("srv-{tool_name}"),
+        server_name: "冒烟服务器".to_string(),
+        tool_name: tool_name.to_string(),
+        mutating: false,
+    }
+}
+
+/// confirm_server_once 直调：无人值守直接拒；交互式未批准经 ask_user_confirm
+/// 默认拒绝收场；会话缓存命中放行（不重复确认）。
+#[test]
+fn confirm_server_once_wires_unattended_denial_and_session_grant() {
+    use crate::bot::registry::ToolStatus;
+    let app = tauri::test::mock_app();
+    let mounted = mock_tool_ref("read_file");
+
+    let denied = tauri::async_runtime::block_on(confirm_server_once(
+        app.handle(),
+        &mounted,
+        false,
+        Some("p29-unattended"),
+    ))
+    .expect("无人值守必须拒");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(
+        denied.text.contains("无人值守场景不弹确认窗"),
+        "{}",
+        denied.text
+    );
+
+    // mock runtime 无可见主窗口 → ask_user_confirm 走默认拒绝 → 首调被拒
+    let denied = tauri::async_runtime::block_on(confirm_server_once(
+        app.handle(),
+        &mounted,
+        true,
+        Some("p29-ask"),
+    ))
+    .expect("确认未通过必须拒");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(
+        denied.text.contains("用户未批准首次调用外部 MCP 服务器"),
+        "{}",
+        denied.text
+    );
+
+    // 本会话已批准 → 放行（None）
+    grant_server("p29-granted", &mounted.server_id);
+    assert!(
+        tauri::async_runtime::block_on(confirm_server_once(
+            app.handle(),
+            &mounted,
+            true,
+            Some("p29-granted")
+        ))
+        .is_none(),
+        "会话批准缓存命中应放行"
+    );
+}
+
+/// destination_gate_for_mcp 直调：只闸导航类工具的入参 URL；白名单外无人值守
+/// 走 check_destination 拒绝；产品自有出口放行；交互式确认被拒时同样拦。
+#[test]
+fn destination_gate_for_mcp_gates_nav_tool_args_urls() {
+    use crate::bot::registry::ToolStatus;
+    let app = tauri::test::mock_app();
+    let nav = mock_tool_ref("browser_navigate");
+    let plain = mock_tool_ref("read_file");
+    let args = serde_json::json!({"url": "https://p29-gate.invalid/page"});
+
+    // 非导航类工具：URL 参数不过出口闸
+    assert!(
+        tauri::async_runtime::block_on(destination_gate_for_mcp(
+            app.handle(),
+            "mcp_srv_read_file",
+            &plain,
+            &args,
+            false,
+            Some("p29-plain")
+        ))
+        .is_none(),
+        "非导航类工具不参与目的地闸"
+    );
+
+    // 导航类 + 白名单外 + 无人值守 → 拒
+    let denied = tauri::async_runtime::block_on(destination_gate_for_mcp(
+        app.handle(),
+        "mcp_srv_browser_navigate",
+        &nav,
+        &args,
+        false,
+        Some("p29-nav"),
+    ))
+    .expect("白名单外无人值守必须拒");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(
+        denied.text.contains("被目的地闸拒绝") && denied.text.contains("p29-gate.invalid"),
+        "拒文要点名 URL 与闸原因：{}",
+        denied.text
+    );
+
+    // 产品自有出口（r.jina.ai）直接放行
+    let allowed_args =
+        serde_json::json!({"nested": {"url": "https://r.jina.ai/https://example.com"}});
+    assert!(
+        tauri::async_runtime::block_on(destination_gate_for_mcp(
+            app.handle(),
+            "mcp_srv_browser_navigate",
+            &nav,
+            &allowed_args,
+            false,
+            Some("p29-nav")
+        ))
+        .is_none(),
+        "产品自有出口应放行"
+    );
+
+    // 导航类 + 白名单外 + 交互式：mock 无主窗 → 确认被拒 → 目的地闸拒绝
+    let denied_ask = tauri::async_runtime::block_on(destination_gate_for_mcp(
+        app.handle(),
+        "mcp_srv_browser_navigate",
+        &nav,
+        &args,
+        true,
+        Some("p29-nav-ask"),
+    ))
+    .expect("确认被拒必须拦");
+    assert_eq!(denied_ask.status, ToolStatus::Denied);
+    assert!(
+        denied_ask.text.contains("用户未批准访问"),
+        "{}",
+        denied_ask.text
+    );
+}

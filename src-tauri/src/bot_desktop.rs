@@ -779,4 +779,21 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// 首启检查卡探针：恰好返回三项后端状态且均为布尔值——多带/少带键
+    /// 或类型漂移都会让前端检查卡把该项误判为未就绪。
+    #[test]
+    fn onboarding_probe_returns_exactly_three_boolean_flags() {
+        let probe = onboarding_probe();
+        let obj = probe.as_object().expect("探针应返回 JSON 对象");
+        let mut keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["accessibility", "modelDir", "screenRecording"]);
+        for key in keys {
+            assert!(
+                obj.get(key).is_some_and(|v| v.is_boolean()),
+                "{key} 应为布尔值"
+            );
+        }
+    }
 }

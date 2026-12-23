@@ -160,6 +160,12 @@ fn app_is_trusted_in(trusted: &[String], app_name: &str) -> bool {
     !target.is_empty() && trusted.iter().any(|t| t == target)
 }
 
+/// 按当前加载配置判定应用是否在信任名单（ui_click / ui_type 共用接线）
+fn app_is_trusted<R: tauri::Runtime>(app: &tauri::AppHandle<R>, app_name: &str) -> bool {
+    let cfg = crate::bot::load_config(app);
+    app_is_trusted_in(&cfg.ui_trusted_apps, app_name)
+}
+
 /// 点击是否要用户确认：**应用级白名单是唯一免确认依据**——用户显式信任过的
 /// 应用窗口免确认，其余一律确认。此前靠危险关键词表（26 条），第三方应用里
 /// 「立即购买」「同意」「授权」「转账」这类变体全不在表内 = 白名单外应用可以
@@ -541,10 +547,7 @@ pub async fn tool_ui_click(
     let identity = crate::ui::NodeIdentity::of(&node);
     // 危险动作闸（应用级白名单）：信任名单内应用的窗口点击免确认，其余一律
     // 确认——关键词表追不完变体，用户对哪个应用放心就该由哪个应用说了算
-    let trusted = {
-        let cfg = crate::bot::load_config(app);
-        app_is_trusted_in(&cfg.ui_trusted_apps, &w.app)
-    };
+    let trusted = app_is_trusted(app, &w.app);
     let detail = click_confirm_detail(&w.title, &w.app, &node.title, &node.role, trusted);
     if let Some(t) = gate_dangerous(
         app,
@@ -646,10 +649,7 @@ pub async fn tool_ui_type(
     }
     // 危险动作闸：往「发送 / 提交」框里打字同样要确认（点了发送就是发出去）。
     // 信任名单内应用的窗口操作免确认（应用级白名单与 ui_click 同口径）。
-    let trusted = {
-        let cfg = crate::bot::load_config(app);
-        app_is_trusted_in(&cfg.ui_trusted_apps, &w.app)
-    };
+    let trusted = app_is_trusted(app, &w.app);
     let detail = format!(
         "在「{}」（应用 {}）的「{}」里输入：{}",
         w.title,
@@ -823,6 +823,39 @@ mod tests {
         assert!(!app_is_trusted_in(&trusted, "微信插件"), "前缀同名不误配");
         assert!(!app_is_trusted_in(&trusted, ""));
         assert!(!app_is_trusted_in(&[], "微信"), "空名单 = 全部要确认");
+    }
+
+    /// 信任名单接线：load_config 读 bot-config.json 的 uiTrustedApps，
+    /// 改配置后立即生效（不缓存旧值），文件缺失回默认全员确认。
+    #[test]
+    fn app_is_trusted_reads_ui_trusted_apps_from_loaded_config() {
+        let app = tauri::test::mock_app();
+        let path = crate::bot::config::io::config_path(app.handle());
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            !app_is_trusted(app.handle(), "Finder"),
+            "无配置默认全部要确认"
+        );
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let write = |apps: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"schemaVersion":{},"uiTrustedApps":{apps}}}"#,
+                    crate::bot::config::types::BOT_CONFIG_SCHEMA_VERSION
+                ),
+            )
+            .unwrap();
+        };
+        write(r#"["Finder"]"#);
+        assert!(app_is_trusted(app.handle(), "Finder"));
+        assert!(!app_is_trusted(app.handle(), "Safari"));
+        write(r#"["Safari"]"#);
+        assert!(app_is_trusted(app.handle(), "Safari"), "改配置后立即生效");
+        assert!(!app_is_trusted(app.handle(), "Finder"));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// 深度上限语义：显式请求被尊重到硬顶，而不是被压回默认值

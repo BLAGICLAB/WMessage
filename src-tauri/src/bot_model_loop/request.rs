@@ -592,6 +592,24 @@ fn request_failure_error(detail: &str, hint: &str) -> CommandError {
     CommandError::LlmRequestFailed(format!("{detail}{hint}"))
 }
 
+/// 鉴权头按协议分支：Anthropic 用 x-api-key + anthropic-version，OpenAI 用
+/// Bearer。空 key = 免鉴权厂商（本地模型服务，read_llm_auth 唯一的空串出口）：
+/// 完全不带鉴权头——发 `Bearer ` 空值头会让部分严格网关直接 400。
+pub(crate) fn apply_request_auth(
+    req: reqwest::RequestBuilder,
+    provider: crate::bot::ApiProvider,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return req;
+    }
+    match provider {
+        crate::bot::ApiProvider::Openai => req.bearer_auth(key),
+        crate::bot::ApiProvider::Anthropic => crate::bot_anthropic::apply_anthropic_auth(req, key),
+    }
+}
+
 /// 发送段失败的用户文案（纯函数，锚点可直测）：成因短语 + 重试指引，
 /// 与流内错误（sse.rs 的「网络连接中断（{cause}）…」）同一套口径。
 /// reqwest 原始串是开发者词汇（Display 刻意只剩包装串），不进用户文案。
@@ -685,21 +703,11 @@ pub(crate) async fn request_round(
     let mut attempt = 0usize;
     let resp = loop {
         attempt += 1;
-        // 鉴权头按协议分支
-        //（Anthropic 用 x-api-key + anthropic-version，OpenAI 用 Bearer）。
-        // 空 key = 免鉴权厂商（本地模型服务，read_llm_auth 唯一的空串出口）：
-        // 完全不带鉴权头——发 `Bearer ` 空值头会让部分严格网关直接 400
-        let req = http.client.post(&plan.url).json(&work.body);
-        let req = if http.api_key.trim().is_empty() {
-            req
-        } else {
-            match http.provider {
-                crate::bot::ApiProvider::Openai => req.bearer_auth(http.api_key.trim()),
-                crate::bot::ApiProvider::Anthropic => {
-                    crate::bot_anthropic::apply_anthropic_auth(req, http.api_key.trim())
-                }
-            }
-        };
+        let req = apply_request_auth(
+            http.client.post(&plan.url).json(&work.body),
+            http.provider,
+            &http.api_key,
+        );
         // send() 单独挂响应头超时——共享客户端无默认
         // 总超时，等头阶段（服务端收下请求但不回）会永久挂起；per-request
         // total timeout 会连流式 body 一起算，不能用。60s 只覆盖

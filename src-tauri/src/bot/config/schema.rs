@@ -355,7 +355,7 @@ pub(crate) static SCHEMA_MIGRATION_CHECKED: AtomicBool = AtomicBool::new(false);
 /// bot-config.json schema 迁移钩子：读取时缺失就补默认 + 写回。
 /// 调用点与 migrate_legacy_key 同：App 启动（lib.rs setup）+ 每次 load_config 兜底。
 /// 幂等：已是当前版本不写盘；写回保留全部既有字段（明文 key 由后续迁移负责清）。
-pub fn migrate_bot_config_schema(app: &AppHandle) -> Result<(), String> {
+pub fn migrate_bot_config_schema<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if SCHEMA_MIGRATION_CHECKED.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
@@ -377,7 +377,9 @@ pub fn migrate_bot_config_schema(app: &AppHandle) -> Result<(), String> {
 
 /// 持锁调用方专用（RMW 段内 + try_lock 包装）：推进迁移 + 置位 + 审计；
 /// 锁内复查消除 check-then-act 窗口。审计在锁内（锁序允许 CONFIG→BOT_LOG）。
-pub(crate) fn migrate_bot_config_schema_locked(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn migrate_bot_config_schema_locked<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(), String> {
     debug_assert!(
         super::io::holding_config_write(),
         "必须持 CONFIG_WRITE_LOCK"

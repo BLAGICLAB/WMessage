@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  isPermissionGranted,
-  requestPermission,
-} from "@tauri-apps/plugin-notification";
 import { applyBubbleStyle, getBubbleStyle } from "../../bubbleStyle";
 import { handleCommandError } from "../../lib/errorHandler";
 import { migrateGraphLooseness } from "../../lib/graphPrefs";
@@ -15,6 +11,7 @@ import {
 import { unlistenSafe } from "../../lib/useTauriListen";
 import { loadTasksFromDb, sortByOrder, upsertTasks } from "../../storage";
 import type { Task } from "../../types";
+import { ensureNotifyPermission } from "./notifyPermission";
 import { applyTodayRule } from "./taskRules";
 
 /** 应用启动型副作用：机器人开关、归档补标、外观/图谱偏好、通知授权、首屏任务加载。 */
@@ -75,30 +72,10 @@ export function useAppStartup(args: {
     migrateGraphLooseness();
   }, []);
 
-  // 系统通知权限（任务卡截止提醒由 Rust 侧 due_notify 经 tauri-plugin-notification 发送）。
-  // 平台差异：macOS 必须显式授权（UNUserNotificationCenter），未授权时通知静默失败，
-  // 且未签名/开发构建可能不弹横幅（系统限制）；Windows 的 toast 无需此授权流程
-  // （requestPermission 直接 granted），但会被「专注助手/勿扰」抑制、数秒后自动收入
-  // 通知中心——两平台系统行为差异，代码层面统一走插件 API。
+  // 系统通知权限（任务卡截止提醒由 Rust 侧 due_notify 经 tauri-plugin-notification 发送）：
+  // 未授权时提醒/截止通知会静默失败，转服务告警让用户知道原因（细节见 notifyPermission.ts）。
   useEffect(() => {
-    (async () => {
-      try {
-        if (!(await isPermissionGranted())) {
-          const perm = await requestPermission();
-          // 未授权 = 提醒/截止通知会静默失败——转服务告警让用户知道为什么
-          //（此前只留 console 痕迹，用户以为功能坏了）；告警失败再回退 console
-          if (perm !== "granted") {
-            await invoke("frontend_service_alert", {
-              title: "系统通知未授权",
-              body: "提醒与任务截止通知将静默失败。请在系统设置 → 通知里允许本应用，重启应用后生效。",
-            });
-          }
-        }
-      } catch (e) {
-        // 授权流程失败只留 console 痕迹：通知是增强功能，不打扰主流程
-        console.error("[notify] requestPermission failed", e);
-      }
-    })();
+    void ensureNotifyPermission();
   }, []);
 
   // 初始加载：SQLite（旧 data.json 的迁移在 Rust 侧）
