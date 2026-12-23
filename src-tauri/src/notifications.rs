@@ -19,7 +19,7 @@
 
 use crate::db::now_ms;
 use crate::error::{CommandError, CommandResult};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
@@ -51,7 +51,7 @@ pub(crate) fn reminder_archive_id(reminder_id: &str, fired_at_ms: i64) -> String
     format!("reminder-fired-{reminder_id}-{fired_at_ms}")
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationView {
     pub id: String,
@@ -436,6 +436,39 @@ pub async fn frontend_service_alert(
 
 // tauri 命令
 
+/// 读库失败时的旁路告警回退（纯函数可测）：数据库打不开时通知表不可读，
+/// 但启动自检的「数据库打开失败」告警可能落在独立旁路文件里——列表仍要
+/// 能看见它，否则恰好在最需要告警时整页报错。无旁路告警则原错误上抛。
+fn notif_list_with_fallback(
+    status: Option<&str>,
+    limit: i64,
+    sidecar: Option<NotificationView>,
+    db_err: String,
+) -> Result<Vec<NotificationView>, String> {
+    let Some(alert) = sidecar else {
+        return Err(db_err);
+    };
+    let status_ok = match status {
+        None => true,
+        Some(s) => s == alert.status,
+    };
+    Ok(if status_ok && limit > 0 {
+        vec![alert]
+    } else {
+        Vec::new()
+    })
+}
+
+fn notif_pending_count_with_fallback(
+    sidecar: Option<NotificationView>,
+    db_err: String,
+) -> Result<usize, String> {
+    match sidecar {
+        Some(alert) => Ok(usize::from(alert.status == STATUS_PENDING)),
+        None => Err(db_err),
+    }
+}
+
 /// 通知列表（新→旧）；status 传 "pending"/"done"/"dismissed"，缺省全量。
 /// limit 缺省取 NOTIF_LIST_LIMIT（表只增不减，全量拉取线性变慢；分页留待
 /// 前端接入时按 offset 扩展）。
@@ -447,8 +480,14 @@ pub async fn notifications_list(
 ) -> CommandResult<Vec<NotificationView>> {
     let r =
         tauri::async_runtime::spawn_blocking(move || -> Result<Vec<NotificationView>, String> {
-            let conn = crate::db::open_db(&app).map_err(|e| e.to_string())?;
-            notif_list(&conn, status.as_deref(), limit.unwrap_or(NOTIF_LIST_LIMIT))
+            let lim = limit.unwrap_or(NOTIF_LIST_LIMIT);
+            match crate::db::open_db(&app) {
+                Ok(conn) => notif_list(&conn, status.as_deref(), lim),
+                Err(e) => {
+                    let sidecar = crate::db::integrity::sidecar_open_failed_alert(&app);
+                    notif_list_with_fallback(status.as_deref(), lim, sidecar, e)
+                }
+            }
         })
         .await;
     r.map_err(|e| CommandError::from(format!("通知列表线程 join 失败：{e}")))?
@@ -459,7 +498,13 @@ pub async fn notifications_list(
 #[tauri::command]
 pub async fn notifications_pending_count(app: AppHandle) -> CommandResult<usize> {
     let r = tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
-        let conn = crate::db::open_db(&app).map_err(|e| e.to_string())?;
+        let conn = match crate::db::open_db(&app) {
+            Ok(conn) => conn,
+            Err(e) => {
+                let sidecar = crate::db::integrity::sidecar_open_failed_alert(&app);
+                return notif_pending_count_with_fallback(sidecar, e);
+            }
+        };
         ensure_table(&conn)?;
         let n: i64 = conn
             .query_row(
@@ -501,8 +546,18 @@ pub async fn notifications_resolve(
     validate_resolve_status(&status)?;
     let app2 = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let conn = crate::db::open_db(&app2).map_err(|e| e.to_string())?;
-        notif_resolve(&conn, &id, &status)
+        match crate::db::open_db(&app2) {
+            Ok(conn) => notif_resolve(&conn, &id, &status),
+            Err(db_err) => {
+                let handled =
+                    crate::db::integrity::resolve_sidecar_open_failed_alert(&app2, &id, &status)?;
+                if handled {
+                    Ok(())
+                } else {
+                    Err(db_err)
+                }
+            }
+        }
     })
     .await;
     r.map_err(|e| CommandError::from(format!("通知解决线程 join 失败：{e}")))?
@@ -582,13 +637,25 @@ pub fn spawn_pending_sweep(app: &tauri::AppHandle) {
 pub async fn notifications_clear_done(app: AppHandle) -> CommandResult<usize> {
     let app2 = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
-        let conn = crate::db::open_db(&app2).map_err(|e| e.to_string())?;
-        ensure_table(&conn)?;
-        conn.execute(
-            "DELETE FROM notifications WHERE status IN ('done','dismissed')",
-            [],
-        )
-        .map_err(|e| e.to_string())
+        match crate::db::open_db(&app2) {
+            Ok(conn) => {
+                ensure_table(&conn)?;
+                conn.execute(
+                    "DELETE FROM notifications WHERE status IN ('done','dismissed')",
+                    [],
+                )
+                .map_err(|e| e.to_string())
+            }
+            Err(db_err) => {
+                let removed =
+                    crate::db::integrity::clear_resolved_sidecar_open_failed_alert(&app2)?;
+                if removed > 0 {
+                    Ok(removed)
+                } else {
+                    Err(db_err)
+                }
+            }
+        }
     })
     .await;
     let n = r
@@ -601,6 +668,55 @@ pub async fn notifications_clear_done(app: AppHandle) -> CommandResult<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 数据库打不开时通知列表/待处理计数回退读旁路告警（而不是整页报错）。
+    #[test]
+    fn list_and_count_fall_back_to_sidecar_when_db_unavailable() {
+        let alert = NotificationView {
+            id: "db-open-failed-1".into(),
+            kind: KIND_SERVICE_ALERT.into(),
+            title: "数据库打开失败".into(),
+            body: "数据目录：/tmp/x".into(),
+            payload: serde_json::json!({"serviceId":"db_integrity","alertType":"open_failed"}),
+            status: STATUS_PENDING.into(),
+            created_at: 1,
+            resolved_at: None,
+        };
+        let got =
+            notif_list_with_fallback(None, 500, Some(alert.clone()), "db down".into()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "db-open-failed-1");
+        let got = notif_list_with_fallback(
+            Some(STATUS_PENDING),
+            500,
+            Some(alert.clone()),
+            "db down".into(),
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1, "待处理页签也要可见");
+        let got = notif_list_with_fallback(
+            Some(STATUS_DONE),
+            500,
+            Some(alert.clone()),
+            "db down".into(),
+        )
+        .unwrap();
+        assert!(got.is_empty(), "状态筛选不符不展示");
+        assert_eq!(
+            notif_pending_count_with_fallback(Some(alert.clone()), "db down".into()).unwrap(),
+            1
+        );
+        let mut done = alert;
+        done.status = STATUS_DONE.into();
+        assert_eq!(
+            notif_pending_count_with_fallback(Some(done), "db down".into()).unwrap(),
+            0
+        );
+        assert!(
+            notif_list_with_fallback(None, 500, None, "db down".into()).is_err(),
+            "没有旁路告警时仍把数据库错误上抛"
+        );
+        assert!(notif_pending_count_with_fallback(None, "db down".into()).is_err());
+    }
 
     fn mem_conn() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

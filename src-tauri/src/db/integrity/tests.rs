@@ -55,6 +55,75 @@ fn problems_summary_caps_display_at_three() {
     assert_eq!(problems_summary(&problems), "4 处异常：p1; p2; p3");
 }
 
+// ── 打开失败旁路告警（库打不开时通知表写不进去的兜底） ──
+
+fn pending_open_failure_alert() -> NotificationView {
+    NotificationView {
+        id: "db-open-failed-1".into(),
+        kind: KIND_SERVICE_ALERT.into(),
+        title: "数据库打开失败".into(),
+        body: "数据库迁移/打开失败，本次启动不可用。数据目录：/fake/data-dir。错误：file is not a database".into(),
+        payload: serde_json::json!({
+            "serviceId": "db_integrity",
+            "alertType": "open_failed",
+        }),
+        status: STATUS_PENDING.into(),
+        created_at: 1,
+        resolved_at: None,
+    }
+}
+
+/// 旁路告警文件：写入→读回→点掉（dismissed）落盘，id 不符不误改。
+#[test]
+fn sidecar_alert_roundtrip_and_resolve() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("runtime").join(OPEN_FAILED_SIDECAR_FILE);
+    let alert = pending_open_failure_alert();
+    assert!(read_sidecar_alert(&path).is_none(), "文件不存在 → None");
+    write_sidecar_at(&path, &alert).unwrap();
+    let got = read_sidecar_alert(&path).expect("应能读回旁路告警");
+    assert_eq!(got.id, alert.id);
+    assert_eq!(got.title, "数据库打开失败");
+    assert!(got.body.contains("/fake/data-dir"));
+    assert_eq!(got.status, STATUS_PENDING);
+    assert!(
+        !resolve_sidecar_alert_at(&path, "other-id", STATUS_DONE).unwrap(),
+        "id 不符不得改动旁路告警"
+    );
+    assert!(
+        resolve_sidecar_alert_at(&path, &alert.id, crate::notifications::STATUS_DISMISSED).unwrap()
+    );
+    let after = read_sidecar_alert(&path).unwrap();
+    assert_eq!(after.status, crate::notifications::STATUS_DISMISSED);
+    assert!(after.resolved_at.is_some());
+}
+
+/// 打开恢复后的回灌：pending 转 done 成历史行；用户已 dismissed 的保持 dismissed。
+#[test]
+fn ingest_sidecar_alert_writes_history_row_and_resolves_on_recovery() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let mut alert = pending_open_failure_alert();
+    ingest_sidecar_alert(&conn, &alert).unwrap();
+    let n = crate::notifications::notif_get(&conn, &alert.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.status, STATUS_DONE, "打开恢复后回灌的历史行应为 done");
+    assert!(n.resolved_at.is_some());
+    assert!(n.body.contains("/fake/data-dir"), "历史行正文带数据目录");
+
+    alert.id = "db-open-failed-dismissed".into();
+    alert.status = crate::notifications::STATUS_DISMISSED.into();
+    ingest_sidecar_alert(&conn, &alert).unwrap();
+    let n = crate::notifications::notif_get(&conn, &alert.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        n.status,
+        crate::notifications::STATUS_DISMISSED,
+        "用户点掉的保持 dismissed"
+    );
+}
+
 // ── 启动自检告警落地面（startup_selfcheck 的插入/撤收直测） ──────────────────
 
 fn clear_service_alerts<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
