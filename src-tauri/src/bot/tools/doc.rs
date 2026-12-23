@@ -762,6 +762,36 @@ pub(super) fn run_failed(exit_code: Option<i32>) -> bool {
     !matches!(exit_code, Some(0))
 }
 
+/// run_python 结果整形：非 0 退出码如实报工具失败，并附留存脚本的改进提示。
+///
+/// 失败文案带留存目录与 scriptPath 用法，模型才会去读回脚本只改出错行；
+/// 成功路径不附任何留存提示（目录已清，没有可读回的东西）。
+pub(super) fn run_python_result(
+    exit_code: Option<i32>,
+    out: String,
+    retained_dir: Option<&str>,
+) -> ToolResult {
+    if !run_failed(exit_code) {
+        return ToolResult::ok(out, Vec::new());
+    }
+    let code_text = match exit_code {
+        Some(c) => c.to_string(),
+        None => "无退出码（异常终止）".to_string(),
+    };
+    let note = retained_dir
+        .map(|d| {
+            format!(
+                "\n（脚本已保留在 {d}/{}，可 read_text_file 读回后只改出错的那几行，再用 run_python 的 scriptPath 重跑；报错行号与该文件一致）",
+                crate::bot_py::SCRIPT_FILE
+            )
+        })
+        .unwrap_or_default();
+    ToolResult::error(
+        format!("脚本退出码 {code_text}（未跑成功）\n{out}{note}"),
+        Vec::new(),
+    )
+}
+
 /// run_python 的代码来源：内联代码，还是已落盘的脚本文件。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ScriptSource {
@@ -857,28 +887,7 @@ pub(crate) async fn tool_run_python(
             // 退出码非 0 = 脚本没跑成，**如实报失败**：报成功等于告诉模型
             // 「跑通了」，它就不会去改脚本；而失败提示（别整段重写、只改出错
             // 那几行）也只在失败时才注入。
-            let mut res = if run_failed(r.exit_code) {
-                let code_text = match r.exit_code {
-                    Some(c) => c.to_string(),
-                    None => "无退出码（异常终止）".to_string(),
-                };
-                let note = r
-                    .retained_dir
-                    .as_deref()
-                    .map(|d| {
-                        format!(
-                            "\n（脚本已保留在 {d}/{}，可 read_text_file 读回后只改出错的那几行，再用 run_python 的 scriptPath 重跑；报错行号与该文件一致）",
-                            crate::bot_py::SCRIPT_FILE
-                        )
-                    })
-                    .unwrap_or_default();
-                ToolResult::error(
-                    format!("脚本退出码 {code_text}（未跑成功）\n{out}{note}"),
-                    Vec::new(),
-                )
-            } else {
-                ToolResult::ok(out, Vec::new())
-            };
+            let mut res = run_python_result(r.exit_code, out, r.retained_dir.as_deref());
             // 脚本产物搬进产物目录后补落盘凭证：没凭证它们只躺在盘上——
             // 右侧栏「改动」页看不见、交付物区挂不上，幻觉守卫还会把模型
             // 真写出来的文档判成凭空声称。失败那次也补：产物确实落盘了。

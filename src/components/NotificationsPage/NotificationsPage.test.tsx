@@ -151,6 +151,35 @@ describe("NotificationsPage", () => {
     );
   });
 
+  it("产物绑定卡：默认全选为复选列表，取消一项后按钮与提交路径同步", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "notifications_list")
+        return [
+          mkItem({
+            id: "a3",
+            kind: "artifact_bind",
+            title: "任务「测试」完成，2 个产物待绑定",
+            payload: { taskId: "t1", paths: ["/a/x.txt", "/a/y.txt"] },
+          }),
+        ];
+      return null;
+    });
+    render(<NotificationsPage />);
+    const xBox = await screen.findByRole("checkbox", { name: "/a/x.txt" });
+    const yBox = screen.getByRole("checkbox", { name: "/a/y.txt" });
+    expect((xBox as HTMLInputElement).checked).toBe(true);
+    expect((yBox as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(xBox);
+    const bindBtn = screen.getByRole("button", { name: "绑定选中（1）" });
+    await userEvent.click(bindBtn);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("confirm_artifact_batch", {
+        taskId: "t1",
+        paths: ["/a/y.txt"],
+      }),
+    );
+  });
+
   it("产物绑定卡：跳过 → notifications_resolve(id, dismissed)", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "notifications_list")

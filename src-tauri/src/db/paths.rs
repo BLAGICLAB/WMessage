@@ -222,3 +222,20 @@ mod rotate_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gen_dir_tests {
+    use super::*;
+
+    /// 产物目录唯一入口解析即建：调用方拿到路径时目录已在。
+    #[test]
+    fn gen_dir_creates_directory_on_resolve() {
+        let app = tauri::test::mock_app();
+        let dir = gen_dir(app.handle()).expect("产物目录解析应成功");
+        assert_eq!(
+            dir.file_name().and_then(|n| n.to_str()),
+            Some("AI_Gen_Files")
+        );
+        assert!(dir.is_dir(), "产物目录解析即建");
+    }
+}

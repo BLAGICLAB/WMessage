@@ -4,7 +4,8 @@
 //! 锚点、没有用例——命名逻辑一旦回退，用户的旧产物会被静默覆盖。
 
 use super::gen_out_path_in;
-use std::fs;
+use std::fs::{self, FileTimes, OpenOptions};
+use std::time::{Duration, SystemTime};
 
 /// 产物文件名字： basename + 扩展名
 fn name_of(path: &str) -> String {
@@ -54,6 +55,34 @@ fn existing_files_keep_their_content() {
     // 覆盖即缺陷：第一份的内容必须原样还在
     assert_eq!(fs::read_to_string(&first).unwrap(), "第一份内容");
     assert_eq!(fs::read_to_string(&second).unwrap(), "第二份内容");
+}
+
+/// 后续同名生成不得回写旧文件：内容与修改时间都必须原样保留。
+#[test]
+fn existing_files_keep_their_modified_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = gen_out_path_in(dir.path(), Some("周报"), "docx").unwrap();
+    fs::write(&first, "第一份").unwrap();
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    OpenOptions::new()
+        .write(true)
+        .open(&first)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(old))
+        .unwrap();
+    let before = fs::metadata(&first).unwrap().modified().unwrap();
+
+    let second = gen_out_path_in(dir.path(), Some("周报"), "docx").unwrap();
+    fs::write(&second, "第二份").unwrap();
+    let third = gen_out_path_in(dir.path(), Some("周报"), "docx").unwrap();
+    fs::write(&third, "第三份").unwrap();
+
+    assert_eq!(
+        fs::metadata(&first).unwrap().modified().unwrap(),
+        before,
+        "旧产物修改时间不得被后续同名生成改动"
+    );
+    assert_eq!(fs::read_to_string(&first).unwrap(), "第一份");
 }
 
 #[test]

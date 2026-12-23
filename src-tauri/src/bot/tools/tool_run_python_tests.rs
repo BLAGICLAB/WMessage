@@ -1,4 +1,5 @@
-use crate::bot::tools::doc::{run_failed, script_source, ScriptSource};
+use crate::bot::registry::ToolStatus;
+use crate::bot::tools::doc::{run_failed, run_python_result, script_source, ScriptSource};
 
 /// 退出码非 0 必须算失败。
 ///
@@ -10,6 +11,39 @@ fn nonzero_exit_code_counts_as_failure() {
     assert!(!run_failed(Some(0)), "退出码 0 是成功");
     assert!(run_failed(Some(1)), "非零退出码必须算失败");
     assert!(run_failed(None), "没有退出码 = 异常终止，不能报成功");
+}
+
+/// 非 0 退出码 → 工具结果必须是 Error，且文案带留存脚本与 scriptPath 重跑提示。
+#[test]
+fn failure_result_reports_tool_error_with_retained_script_hint() {
+    let res = run_python_result(
+        Some(1),
+        "Traceback (most recent call last):\nValueError: x".into(),
+        Some("/private/tmp/wmessage-py-runs/run-1"),
+    );
+    assert_eq!(res.status, ToolStatus::Error);
+    assert!(res.text.contains("脚本退出码 1（未跑成功）"));
+    assert!(res
+        .text
+        .contains("脚本已保留在 /private/tmp/wmessage-py-runs/run-1/script.py"));
+    assert!(res.text.contains("只改出错的那几行"));
+    assert!(res.text.contains("scriptPath"));
+}
+
+/// 成功退出码 → Ok，不附留存提示（成功路径目录已清）。
+#[test]
+fn success_result_stays_ok_without_retained_hint() {
+    let res = run_python_result(Some(0), "done".into(), None);
+    assert_eq!(res.status, ToolStatus::Ok);
+    assert_eq!(res.text, "done");
+}
+
+/// 无退出码（被信号杀死）同样算失败，文案说明异常终止。
+#[test]
+fn missing_exit_code_reports_tool_error() {
+    let res = run_python_result(None, "partial".into(), Some("/tmp/run-2"));
+    assert_eq!(res.status, ToolStatus::Error);
+    assert!(res.text.contains("无退出码（异常终止）"));
 }
 
 /// scriptPath 优先于内联 code。
