@@ -4,6 +4,7 @@
 
 use crate::*;
 
+#[allow(clippy::too_many_lines)] // 纯清单函数，行数随命令数线性增长
 pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         tags_consolidate_scan,
@@ -83,6 +84,12 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         crate::ui::ui_set_enabled,
         crate::vc::config::vc_get_enabled,
         crate::vc::config::vc_set_enabled,
+        crate::voice::models::vc_model_status,
+        crate::voice::models::vc_model_download,
+        crate::voice::vc_press,
+        crate::voice::vc_release,
+        crate::voice::vc_cancel,
+        crate::voice::vc_state,
         crate::db::schedule_jobs::scheduled_job_history,
         crate::db::schedule_jobs::scheduled_job_finished,
         crate::db::reminders::reminder_create,

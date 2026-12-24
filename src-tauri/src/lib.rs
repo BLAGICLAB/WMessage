@@ -60,6 +60,7 @@ pub mod tool_guard;
 pub mod trace_sink;
 mod ui;
 pub mod vc;
+pub mod voice;
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, ShortcutState};
@@ -375,6 +376,23 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
+                    // 语音操控 PTT（按住说话）：按下开始录音，松开收口转写——
+                    // 与 W/N/T 的「只响应按下」不同，两侧都要接。
+                    if shortcut.key == Code::KeyV {
+                        let app = app.clone();
+                        let pressed = event.state() == ShortcutState::Pressed;
+                        tauri::async_runtime::spawn(async move {
+                            let r = if pressed {
+                                crate::voice::vc_press(app.clone()).await
+                            } else {
+                                crate::voice::vc_release(app.clone()).await
+                            };
+                            if let Err(e) = r {
+                                log::warn!(target: "voice", "PTT 热键处理失败：{e}");
+                            }
+                        });
+                        return;
+                    }
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }

@@ -1,7 +1,27 @@
-import { Mic } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Loader2, Mic } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { useTauriListen } from "../../lib/useTauriListen";
+import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
 
-/** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 前置状态 + 口径说明。
- *  热键配置 / 遮蔽名单 / 操控模型 / 诊断随语音内核批次接入，先不渲染空壳。 */
+/** 后端 vc_model_status 的返回（camelCase 对齐） */
+type ModelStatus = {
+  silero: boolean;
+  sensevoice: boolean;
+  sensevoiceTokens: boolean;
+  ready: boolean;
+};
+
+const MODEL_ROWS: { key: string; label: string; size: string }[] = [
+  { key: "silero", label: "语音活动检测（Silero VAD）", size: "约 1.2MB" },
+  { key: "sensevoice", label: "语音识别（SenseVoice-Small int8）", size: "约 239MB" },
+  { key: "sensevoice_tokens", label: "识别词表（tokens.txt）", size: "约 0.3MB" },
+];
+
+type Progress = { file: string; got: number; total: number };
+
+/** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 语音内核（模型下载）+
+ *  前置状态 + 口径说明。热键 / 遮蔽名单 / 操控模型 / 诊断随内核收尾批次补全。 */
 export function VoiceControlSection({
   vcEnabled,
   vcBusy,
@@ -14,6 +34,44 @@ export function VoiceControlSection({
   uiEnabled: boolean;
   onToggle: () => void;
 }) {
+  const [status, setStatus] = useState<ModelStatus | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  const refresh = async () => {
+    try {
+      setStatus(await invoke<ModelStatus>("vc_model_status"));
+    } catch (e) {
+      handleCommandError(e, "vc_model_status", { silent: true });
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  useTauriListen<Progress>("vc-model-progress", (p) => setProgress(p));
+
+  const download = async (key: string) => {
+    setDownloading(key);
+    setError("");
+    try {
+      setStatus(await invoke<ModelStatus>("vc_model_download", { key }));
+    } catch (e) {
+      setError(formatCommandError(e));
+    } finally {
+      setDownloading(null);
+      setProgress(null);
+      void refresh();
+    }
+  };
+
+  const pct =
+    progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.got / progress.total) * 100))
+      : null;
+
   return (
     <div className="space-y-4">
       <h2 className="text-lg font-semibold text-[var(--t1)]">语音操控</h2>
@@ -25,9 +83,9 @@ export function VoiceControlSection({
               开启语音操控
             </p>
             <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
-              按住热键对前台应用说话，机器人读取该窗口的界面内容并替你点击、输入。
-              发送、支付、删除类动作每次都会弹窗确认；右下角出现待命胶囊，
-              关闭本开关胶囊即退出。默认关闭。
+              按住热键（默认 ⌘/Ctrl+Alt+V）对前台应用说话，机器人读取该窗口的
+              界面内容并替你点击、输入。发送、支付、删除类动作每次都会弹窗确认；
+              右下角出现待命胶囊，关闭本开关胶囊即退出。默认关闭。
             </p>
           </div>
           <button
@@ -53,19 +111,90 @@ export function VoiceControlSection({
               </span>
             )}
           </div>
-          <div className="mt-2 flex items-center gap-2 text-xs">
-            <span className="text-[var(--t4)]">语音内核（按住说话）</span>
-            <span className="nm-tag">未实施——就绪后热键入口在此显示</span>
-          </div>
         </div>
+      </div>
+
+      <div className="nm-card space-y-3 p-4">
+        <p className="text-sm font-medium text-[var(--t2)]">语音内核（本地模型）</p>
+        {!status && (
+          <p className="text-xs text-[var(--t5)]" role="status">
+            读取模型状态中…
+          </p>
+        )}
+        {status && (
+          <div className="space-y-2">
+            {MODEL_ROWS.map(({ key, label, size }) => {
+              const ready = status[key as keyof ModelStatus] === true;
+              const isDownloading = downloading === key;
+              const active = progress !== null && downloading === key;
+              return (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-3 text-xs"
+                >
+                  <span className="text-[var(--t4)]">
+                    {label}
+                    <span className="ml-1 text-[var(--t6)]">（{size}）</span>
+                  </span>
+                  {ready ? (
+                    <span className="nm-tag">已就绪</span>
+                  ) : (
+                    <button
+                      className="btn-sm-action nm-outset"
+                      onClick={() => void download(key)}
+                      disabled={downloading !== null}
+                    >
+                      {isDownloading ? "下载中" : "下载"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {active && progress && (
+              <div
+                className="space-y-1"
+                role="progressbar"
+                aria-valuenow={pct ?? 0}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div className="flex items-center gap-2 text-[var(--t5)]">
+                  <Loader2 size={12} className="animate-spin" aria-hidden />
+                  <span>
+                    下载中 {pct}%（
+                    {(progress.got / 1024 / 1024).toFixed(1)}M/
+                    {(progress.total / 1024 / 1024).toFixed(1)}M）
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--inset-bg)]">
+                  <div
+                    className="h-full bg-[var(--brand)] transition-all duration-[var(--dur-card)] ease-[var(--ease-out)]"
+                    style={{ width: `${pct ?? 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {status.ready && (
+              <p className="text-xs text-[var(--t5)]">
+                模型就绪。识别引擎（切片 2）落地前，松手会提示「识别未就绪」。
+              </p>
+            )}
+            {error && (
+              <p className="text-xs text-[var(--t5)]" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="nm-card p-4 text-xs leading-5 text-[var(--t5)]">
         <p className="font-medium text-[var(--t4)]">口径说明</p>
         <p className="mt-1">
-          只看前台应用窗口；遮蔽名单、操控模型与诊断随语音内核批次提供。
-          识别文本落在聊天会话里（与打字消息同等对待），发给模型的窗口截图只在内存；
-          动作留痕截图可在批后续版本一键清除。审计只记动作元数据，不记识别文本。
+          识别全程本地推理、不出本机（模型经镜像源下载一次）。只看前台应用窗口；
+          遮蔽名单、操控模型与诊断随内核收尾批次提供。识别文本落在聊天会话里
+          （与打字消息同等对待），发给模型的窗口截图只在内存；动作留痕截图可一键清除。
+          审计只记动作元数据，不记识别文本。
         </p>
       </div>
     </div>

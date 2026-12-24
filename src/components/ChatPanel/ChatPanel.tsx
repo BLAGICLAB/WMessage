@@ -306,6 +306,10 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     // running/queued——派发方会话里既看不到刚跑完的，也看不到刚派出的
     refreshSubagentsRef.current();
   });
+  // 语音操控：内核识别完成 → 转录文本作为一条指令直接发送（当前会话）
+  useTauriListen<string>("vc-transcript-ready", (transcript) => {
+    void sendText(transcript);
+  });
   useTauriListen<{ sessionId: string; text: string }>("bot-chat-report", (payload) => {
     if (payload.sessionId !== sessionIdRef.current) return;
     setMessages((prev) => {
@@ -721,6 +725,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     removeMessage,
     retryTurn,
     send,
+    sendText,
     setEffortForSession,
   } = useChatSend({
     addHint,

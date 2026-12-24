@@ -385,6 +385,35 @@ export function useChatSend(params: ChatSendParams) {
     setEffortMenuOpen(false);
   };
 
+  /** 语音转录直发（批 4）：不走输入框与斜杠命令——误识别不该触发命令；
+   *  守卫与 send 同款（围观拦截 / 在途拦截 / 会话缺省给指引）。
+   *  附件 / 任务引用语音没有，refs 恒空。 */
+  const sendText = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (
+      execWatchRef.current !== null &&
+      execWatchRef.current === sessionId &&
+      trimmed !== "/stop"
+    ) {
+      addHint("⏳ 执行进行中，围观模式暂不能发送");
+      return;
+    }
+    if (sessionId !== null && streamState.isInflight(sessionId)) {
+      addHint("⏳ 本对话正在回复中：可切换到其他对话发送，或输入 /stop 停止本条");
+      return;
+    }
+    if (!sessionId) {
+      addHint("🎙 先打开一个聊天会话，再使用语音操控");
+      return;
+    }
+    const history: Msg[] = [
+      ...messages.filter((m) => !m.streaming && !m.hint),
+      { id: newMsgId(), role: "user", content: trimmed, refs: [] },
+    ];
+    await runChat(history, trimmed, { optimistic: true });
+  };
+
   return {
     copyMessage,
     effectiveEffort,
@@ -395,6 +424,7 @@ export function useChatSend(params: ChatSendParams) {
     removeMessage,
     retryTurn,
     send,
+    sendText,
     setEffortForSession,
   };
 }

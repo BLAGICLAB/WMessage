@@ -114,12 +114,15 @@ pub(super) fn init_ui(app: &tauri::App) {
     // M5 全局快捷键：唤起/隐藏主窗口 + 快速新建任务（键位见 run() 顶部注释）。
     // 容错：快捷键被其他应用占用时只记日志，绝不让 App 启动失败
     let shortcut = app.global_shortcut();
-    for (i, key) in [Code::KeyW, Code::KeyN, Code::KeyT].iter().enumerate() {
+    for (i, key) in [Code::KeyW, Code::KeyN, Code::KeyT, Code::KeyV]
+        .iter()
+        .enumerate()
+    {
         if let Err(e) = shortcut.register(Shortcut::new(Some(hotkey_mods), *key)) {
             log::warn!(
                 target: "shortcut",
                 "注册快捷键 {} 失败（可能被其他应用占用）：{e}",
-                ["W（唤起主窗口）", "N（快速新建）", "T（切换主题）"][i]
+                ["W（唤起主窗口）", "N（快速新建）", "T（切换主题）", "V（按住说话）"][i]
             );
         }
     }

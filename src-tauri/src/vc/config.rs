@@ -16,7 +16,7 @@ fn vc_flag_path<R: tauri::Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
     crate::paths::flags_dir(app).join("vc-enabled.flag")
 }
 
-fn vc_enabled_with<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) fn vc_enabled_with<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     vc_flag_path(app).exists()
 }
 
