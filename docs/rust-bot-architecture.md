@@ -1,13 +1,13 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 388 个文件、约 17.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 391 个文件、约 17.2 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (803)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
+├── lib.rs (804)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
 ├── startup/mod.rs (46)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
@@ -199,7 +199,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (189)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (192)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
@@ -220,18 +220,18 @@ src-tauri/src/
 ├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1335)  70 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
+│   ├── bot/registry/schemas.rs (1364)  70 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属工具见 SUBAGENT_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
-│   ├── bot/registry/handlers.rs (595)   70 个 call_* 一行转发（ToolCtx + args → 工具实现）
+│   ├── bot/registry/handlers.rs (611)   70 个 call_* 一行转发（ToolCtx + args → 工具实现）
 │   ├── bot/registry/claims.rs (816)     声明判据面：模型「声称做了」的提取与判定
 │   │                        （变更声称 / 执行声称 / 数值 / 文档路径 / 工具点名）
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1327)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1272)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
-├── bot/dispatch.rs (1162)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
+├── bot/dispatch.rs (1187)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
 │                        工具调用预算的阶梯不在这里（单点在模型循环层 fuse::gate_call），
 │                        dispatch 只留执行计数仪表，不设预算闸、不设墙钟
@@ -241,7 +241,7 @@ src-tauri/src/
 │   │                        熔断两条路径的 tool.return 配平 + trace 键集
 │   ├── bot/dispatch/invalid_args_tests.rs (123)        入参 JSON 闸单测：空参/非对象 JSON 放行、
 │   │                        坏 JSON 拒绝并回可解释文案 + 闸位接线守卫（源码文本）
-│   ├── bot/dispatch/pre_tool_hook_tests.rs (542)      pre_tool 钩子接线守卫（语句存在 + 三点相对位置）+
+│   ├── bot/dispatch/pre_tool_hook_tests.rs (543)      pre_tool 钩子接线守卫（语句存在 + 三点相对位置）+
 │                        panic 隔离守卫 + 收尾窗放行清单漂移 + 门禁早退 Denied 口径（9 处）
 │   └── bot/dispatch/allowed_tools_tests.rs (109)      allowed-tools 交互路径闸：集合内外/未声明/跨会话
 │                        判定单测（mock handle + 真注册表）+ 接线守卫（闸在规则表之前）
@@ -514,7 +514,7 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1365) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
+├── bot_ui.rs (1383) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
 │                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）。
 │                        四道闸——独立总开关（ui::ui_enabled，默认关闭）/ 窗口级授权
@@ -534,20 +534,27 @@ src-tauri/src/
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/macos.rs (710) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   ├── ui/macos.rs (711) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
 │   │                 Cmd 组合键 / 窗口中心滚轮）；
 │   │                 需本进程获「辅助功能」权限（AXIsProcessTrusted）；
 │   │                 前台窗口按 NSWorkspace 实测（不恒为 false）
-│   └── ui/windows.rs (581) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
+│   └── ui/windows.rs (587) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
 │                     无 Invoke 才退回坐标点击）+ SendInput 注输入（Unicode / VK 键码 /
 │                     Ctrl 组合键 / MOUSEEVENTF_WHEEL 滚轮）；
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
 ├── vc/                 语音操控（会话登记 + 确认策略内核；音频内核按 VOICE-INPUT 方案另批落地）
-│   ├── vc/mod.rs (80) 语音会话进程级登记（VC_SESSIONS：register / unregister / is_vc_session）
-│   └── vc/policy.rs (171) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
-│                     语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
+│   ├── vc/mod.rs (193) 语音会话进程级登记（VC_SESSIONS：register / unregister /
+│   │                 is_vc_session）+ 改动类动作预算（reset / consume，
+│   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
+│   ├── vc/policy.rs (172) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
+│   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
+│   ├── vc/scope.rs (79) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools
+│   ├── vc/context.rs (172) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
+│   │                 （容器裁剪 + 150 行 / 6000 字符显式截断；窗口截图待后续切片）
+│   └── vc/runner.rs (178) 一轮语音指令：prepare 内核（前置检查→装配→登记，Err 零副作用，
+│                     guard Drop 注销）+ run 薄壳（Wry，走 bot_chat_entry，busy 判定）
 ├── bot_desktop.rs (799) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
@@ -1037,6 +1044,9 @@ flowchart TD
 - `bot_web.rs`
 - `vc/mod.rs`
 - `vc/policy.rs`
+- `vc/scope.rs`
+- `vc/context.rs`
+- `vc/runner.rs`
 - `bot_web/destination.rs`
 - `bot_web/fetch.rs`
 - `bot_web/html.rs`

@@ -566,8 +566,10 @@ pub fn scroll_window(
                 dx: 0,
                 dy: 0,
                 mouseData: match direction {
-                    super::UiScrollDirection::Up => amount,
-                    super::UiScrollDirection::Down => -amount,
+                    // mouseData 字段是 DWORD（u32），滚轮增量按有符号解释——负值
+                    // 经补码重解释，与 Win32 文档口径一致
+                    super::UiScrollDirection::Up => amount as u32,
+                    super::UiScrollDirection::Down => (-amount) as u32,
                 },
                 dwFlags: MOUSEEVENTF_WHEEL,
                 time: 0,

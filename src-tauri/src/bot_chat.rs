@@ -208,8 +208,8 @@ pub async fn bot_chat(
     .await
 }
 
-/// bot_chat 命令的实体（命令薄壳直通，测试可达）。
-async fn bot_chat_entry(
+/// bot_chat 命令的实体（命令薄壳直通，测试可达；语音 runner 也走这里发起）。
+pub(crate) async fn bot_chat_entry(
     app: &AppHandle,
     session_id: Option<String>,
     content: String,

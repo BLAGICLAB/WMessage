@@ -30,7 +30,7 @@ const DEFAULT_MAX_DEPTH: usize = 6;
 /// 显式请求深度的硬顶：浏览器 / Electron 的内容控件在窗口壳下第 8 层上下
 /// （窗口 → 页签 → 滚动区 → WebArea → 容器 → 控件），默认 6 看不进内容区。
 /// 深度硬顶只防极端深树，节点总量另有闸（DEFAULT_MAX_NODES）。
-const MAX_DEPTH_LIMIT: usize = 16;
+pub(crate) const MAX_DEPTH_LIMIT: usize = 16;
 
 /// 深度参数的统一口径：不传用默认，显式值钳到硬顶（不压回默认值）
 fn clamp_max_depth(requested: Option<u64>) -> usize {
@@ -39,7 +39,7 @@ fn clamp_max_depth(requested: Option<u64>) -> usize {
         .unwrap_or(DEFAULT_MAX_DEPTH)
 }
 /// 控件树最多返回多少节点
-const DEFAULT_MAX_NODES: usize = 200;
+pub(crate) const DEFAULT_MAX_NODES: usize = 200;
 /// wait_for_element 默认等待上限
 const DEFAULT_WAIT_MS: i64 = 5_000;
 /// wait_for_element 等待上限（硬顶）
@@ -575,6 +575,11 @@ pub async fn tool_ui_click(
     if let Err(t) = gate_window_unchanged(&window_id, &w) {
         return t;
     }
+
+    // 语音会话预算：确认过了才计——用户拒绝的动作不占预算
+    if let Err(msg) = crate::vc::consume_mutating(session_id) {
+        return ToolResult::denied(msg);
+    }
     let click_res = tauri::async_runtime::spawn_blocking({
         let node_id = node.id.clone();
         move || with_inject_lock(|| crate::ui::press_node(&node_id, &identity))
@@ -693,6 +698,11 @@ pub async fn tool_ui_type(
     // 窗口复用闸：确认弹窗可能等了很久，期间窗口可能已经换了——注入前再核一次
     if let Err(t) = gate_window_unchanged(&window_id, &w) {
         return t;
+    }
+
+    // 语音会话预算：确认过了才计——用户拒绝的动作不占预算
+    if let Err(msg) = crate::vc::consume_mutating(session_id) {
+        return ToolResult::denied(msg);
     }
     let node_id = node.id.clone();
     let typed = text.clone();
@@ -876,6 +886,11 @@ pub async fn tool_ui_key(
     // 窗口复用闸：确认弹窗可能等了很久，期间窗口可能已经换了——注入前再核一次
     if let Err(t) = gate_window_unchanged(&window_id, &w) {
         return t;
+    }
+
+    // 语音会话预算：确认过了才计——用户拒绝的动作不占预算
+    if let Err(msg) = crate::vc::consume_mutating(session_id) {
+        return ToolResult::denied(msg);
     }
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {

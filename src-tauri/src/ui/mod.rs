@@ -718,12 +718,15 @@ pub(crate) fn pixels_to_normalized_absolute(
     Some((nx as i32, ny as i32))
 }
 
+/// flag 路径在 mock app 的数据目录里（进程内共享）——动 flag 的测试必须串着跑。
+/// 放模块级：ui::tests 之外，动同一 flag 的测试（如 vc::runner 的前置检查用例）
+/// 也要拿同一把锁，否则并行删 flag 会打断别的用例的 enable→检查→disable 序列。
+#[cfg(test)]
+pub(crate) static UI_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// flag 路径在 mock app 的数据目录里（进程内共享）——动 flag 的测试串着跑
-    static UI_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// 内存凭据桩：真钥匙串不该被单测写（会往用户钥匙串落条目，还可能弹授权框）
     struct MemTokenStore(std::sync::Mutex<Option<String>>);

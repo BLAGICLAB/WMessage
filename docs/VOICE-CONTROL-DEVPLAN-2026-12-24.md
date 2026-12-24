@@ -52,7 +52,15 @@
 
 **不做**（批 1 内）：不改 dispatch 闸序（范围闸属批 2）；不动 `MAX_ROUNDS` 等常量（无 SOP 联动）。
 
-## 2. 批 2 明细（预计）
+## 2. 批 2 明细
+
+**进度（2026-12-24）**：切片 1 已落地——范围闸（`vc/scope.rs` + dispatch 0.58 步）、
+改动类动作预算（`VC_MAX_MUTATING_ACTIONS=12`，确认过了才计）、屏幕上下文装配
+（`vc/context.rs`，界面树文本 + 显式截断）、runner（`vc/runner.rs`，prepare 内核
+Err 零副作用 + guard Drop 注销 + run 薄壳）、`bot_chat_entry` 转 `pub(crate)`。
+**切片 2（待做）**：窗口截图（macOS CGWindowID 定位 / Windows PrintWindow +
+`Win32_Graphics_Gdi` 特性）、截图内存直通进消息（`media.rs` 加 PNG 字节编码 +
+发送链注入点）、桩转录集成测试（方案 §9.1）。
 
 - `src-tauri/src/vc/context.rs`：前台窗口树文本装配（150 行 / 6000 字符裁剪）+ 窗口内存截图（macOS `screencapture -l`、Windows 进程内截图）+ 缩放（复用 `image`）。
 - `src-tauri/src/vc/runner.rs`：识别文本 → `VC_SESSIONS` 登记 → 组装内容部件 → 走 `bot_chat` 发送链；回合结束注销。

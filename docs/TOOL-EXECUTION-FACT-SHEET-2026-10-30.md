@@ -42,6 +42,7 @@
 | 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
 | 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 分组挂载时休眠工具（桌面系统 / 受管服务 / 程序）未激活即拒；开关关 / 已激活 / 非休眠工具直通，`use_skill` 豁免 | 硬拒（`denied` 构造在 `bot/registry/groups.rs:238`，dispatch 侧只 `return denied`；文案带 `activate_tools` 自愈指引） | `pre_execute.deny` + `tool.return`（reason=`deferred_group`） |
 | 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
+| 0.58 | 语音会话范围闸 | `dispatch.rs` `vc::scope::tool_allowed_in_vc`（2026-12-24） | 语音会话（`VC_SESSIONS` 在册）里只放行桌面组 + ask_user / get_current_time / activate_tools；范围外硬拒（⚠️ 前缀，配平 tool.return + `vc.scope_denied` 审计）。普通聊天 / 任务执行未登记恒不触发；activate_tools 激活其它组后本闸仍拒（两层正交）。改动类动作另有预算（`VC_MAX_MUTATING_ACTIONS`，确认过了才计） |
 | 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
 | 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
 | 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 参数合法 | 硬拒 | — |

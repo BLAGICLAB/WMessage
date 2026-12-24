@@ -1,26 +1,31 @@
 //! 语音操控（voice control）：用户说话，机器人看屏幕、替用户点击输入。
 //!
 //! 设计与依据见 `docs/VOICE-CONTROL-DESIGN-2026-12-23.md`（两档交互：按住说话 /
-//! 免提会话；不常听、不直播屏幕）。模块分两层：
-//! - 本文件：语音会话的进程级登记——会话在册时，桌面工具按「语音会话口径」
-//!   过闸（不可逆动作一律确认、范围收紧）；
-//! - `policy.rs`：纯函数内核（不可逆动作词表、确认口径）。
+//! 免提会话；不常听、不直播屏幕）。模块分四层：
+//! - 本文件：语音会话的进程级登记 + 改动类动作预算——会话在册时，桌面工具按
+//!   「语音会话口径」过闸（不可逆动作一律确认、范围收紧、预算收紧）；
+//! - `policy.rs`：纯函数内核（不可逆动作词表、确认口径）；
+//! - `scope.rs`：语音会话的工具范围（纯函数）；
+//! - `context.rs` / `runner.rs`：屏幕上下文装配与一轮指令的发起。
 //!
 //! **音频内核未实施**：采集 / VAD / 识别按
 //! `docs/VOICE-INPUT-DESIGN-2026-12-17.md`（cpal + SenseVoice ONNX）单独落地，
-//! 目前没有任何入口能开启语音会话——登记表在册即生效，谁登记谁负责注销；
+//! 生产上没有任何入口能开启语音会话——登记表在册即生效，谁登记谁负责注销；
 //! 没有音频内核时登记表恒为空，语音会话口径自然不触发，普通聊天零影响。
 //!
-//! 边界（复用，不放宽）：桌面动作仍走 `bot_ui` 六件套及四道闸；语音会话只是
-//! 在其上**加严**确认与范围，不新增动作通道。
+//! 边界（复用，不放宽）：桌面动作仍走 `bot_ui` 工具及四道闸；语音会话只是在
+//! 其上**加严**确认、范围与预算，不新增动作通道。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+pub mod context;
 pub mod policy;
+pub mod runner;
+pub mod scope;
 
-/// 在册语音会话（聊天会话 id）。批 2 的 runner 在发起一轮前登记、回合结束
-/// 注销；进程退出不持久——语音会话本来就是瞬时态。
+/// 在册语音会话（聊天会话 id）。runner 在发起一轮前登记、回合结束注销；进程
+/// 退出不持久——语音会话本来就是瞬时态。
 static VC_SESSIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn sessions() -> &'static Mutex<HashSet<String>> {
@@ -35,11 +40,15 @@ pub fn register_vc_session(session_id: &str) {
         .insert(session_id.to_string());
 }
 
-/// 注销一个语音会话（不存在时静默——幂等）
+/// 注销一个语音会话（不存在时静默——幂等），并清掉它的预算计数
 pub fn unregister_vc_session(session_id: &str) {
     sessions()
         .lock()
         .expect("语音会话登记表锁")
+        .remove(session_id);
+    mutating_counts()
+        .lock()
+        .expect("语音会话预算锁")
         .remove(session_id);
 }
 
@@ -50,6 +59,45 @@ pub fn is_vc_session(session_id: Option<&str>) -> bool {
     session_id
         .map(|sid| sessions().lock().expect("语音会话登记表锁").contains(sid))
         .unwrap_or(false)
+}
+
+// ── 改动类动作预算（方案 §3.2）──────────────────────────────────────────────
+
+/// 语音会话内已执行的改动类动作数（按会话记账；预算常量在 bot::constants）
+static VC_MUTATING_COUNTS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+fn mutating_counts() -> &'static Mutex<HashMap<String, u32>> {
+    VC_MUTATING_COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 一轮语音指令开始时清零预算（一轮一个窗口；会话内多轮各自计）
+pub fn reset_turn_budget(session_id: &str) {
+    mutating_counts()
+        .lock()
+        .expect("语音会话预算锁")
+        .insert(session_id.to_string(), 0);
+}
+
+/// 记一笔改动类动作（ui_click / ui_type / ui_key）；超预算返回 Err，工具层
+/// 以 denied 收口。非语音会话（None / 未登记）不计数、恒放行。
+pub fn consume_mutating(session_id: Option<&str>) -> Result<(), String> {
+    let Some(sid) = session_id else {
+        return Ok(());
+    };
+    if !is_vc_session(Some(sid)) {
+        return Ok(());
+    }
+    let mut m = mutating_counts().lock().expect("语音会话预算锁");
+    let used = m.entry(sid.to_string()).or_insert(0);
+    if *used >= crate::bot::constants::VC_MAX_MUTATING_ACTIONS {
+        return Err(format!(
+            "语音会话的改动类动作预算（{} 个）已用完：一轮指令最多执行这么多点击 / 输入 / 按键。\
+             如确有需要，请让用户重新下一条指令。",
+            crate::bot::constants::VC_MAX_MUTATING_ACTIONS
+        ));
+    }
+    *used += 1;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -79,5 +127,64 @@ mod tests {
             "未登记的会话不算语音会话"
         );
         unregister_vc_session(&sid);
+    }
+
+    /// 改动类动作预算：预算内放行并计数，超预算拒绝；注销清账；非语音会话
+    /// 恒放行不计数
+    #[test]
+    fn mutating_budget_enforces_and_resets() {
+        let sid = format!("vc-budget-{}", std::process::id());
+        register_vc_session(&sid);
+        reset_turn_budget(&sid);
+        for i in 0..crate::bot::constants::VC_MAX_MUTATING_ACTIONS {
+            assert!(
+                consume_mutating(Some(&sid)).is_ok(),
+                "第 {} 个动作在预算内必须放行",
+                i + 1
+            );
+        }
+        assert!(consume_mutating(Some(&sid)).is_err(), "超出预算必须拒绝");
+        // 注销清账：重新登记后预算从零起
+        unregister_vc_session(&sid);
+        register_vc_session(&sid);
+        assert!(consume_mutating(Some(&sid)).is_ok(), "注销必须清掉预算计数");
+        unregister_vc_session(&sid);
+
+        // 非语音会话：不计数、恒放行
+        assert!(consume_mutating(Some("vc-never-registered")).is_ok());
+        assert!(consume_mutating(None).is_ok());
+    }
+
+    /// 接线守卫：三个改动类工具必须真的消费预算（确认过了才计）。定义了没人调
+    /// 等于没有——预算只写在 vc 里不接进工具层就是摆设。
+    #[test]
+    fn mutating_tools_must_consume_the_budget() {
+        let src = include_str!("../bot_ui.rs");
+        // 函数体 = 本工具 doc 行与下一个工具 doc 行之间（doc 行可能有续行，
+        // 不能按 "\n/// " 切）
+        for (marker, end_marker) in [
+            (
+                "/// ui_click：点击窗口里的控件",
+                "/// wait_for_element：等某个控件出现",
+            ),
+            (
+                "/// ui_type：往窗口里的输入框输入文本",
+                "/// wait_for_element：等某个控件出现",
+            ),
+            (
+                "/// ui_key：往前台窗口的焦点控件注入一个白名单键",
+                "/// ui_scroll：滚动窗口内容",
+            ),
+        ] {
+            let body = src
+                .split(marker)
+                .nth(1)
+                .and_then(|s| s.split(end_marker).next())
+                .unwrap_or_else(|| panic!("{marker} 必须存在"));
+            assert!(
+                body.contains("consume_mutating(session_id)"),
+                "{marker} 的函数体必须消费语音会话改动类动作预算"
+            );
+        }
     }
 }

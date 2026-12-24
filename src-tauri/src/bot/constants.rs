@@ -326,3 +326,10 @@ pub const SUBAGENT_CHECK_WAIT_MS_CAP: u64 = 600_000;
 /// 两个数必须一起动），靠标记兜住误杀窗——工具各有自己的超时上限，
 /// 标记不会永久占住。
 pub const SUBAGENT_STALL_TIMEOUT_SECS: u64 = 600;
+
+// ── 语音操控 ──
+
+/// 语音会话改动类动作预算：一轮语音指令里最多执行多少个 mutating 桌面动作
+/// （ui_click / ui_type / ui_key）。语音多一层识别误差，预算比普通轮的工具
+/// 调用安全网紧两个量级——跑飞了要能停。
+pub const VC_MAX_MUTATING_ACTIONS: u32 = 12;

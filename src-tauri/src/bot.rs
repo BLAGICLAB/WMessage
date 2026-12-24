@@ -53,7 +53,10 @@ pub(crate) use crate::bot_fs::{
     build_unified_diff, sha256_hex, sha256_hex_bytes, strip_verbatim, READ_MAX_BYTES,
 };
 // 回收站上下文：回滚侧把被创建文件移入废纸篓时复用同一 NSFileManager 口径。
-/// 族外（ui/）引用桌面权限披露走门面——bot 命名空间门禁禁深层路径
+/// 族外（ui/）引用桌面权限披露走门面——bot 命名空间门禁禁深层路径。
+/// 只有 macOS 有这套授权体系（Windows 侧 UIA / SendInput 不需要授权），
+/// windows 目标上保留这条 re-export 就是未用导入。
+#[cfg(target_os = "macos")]
 pub(crate) use crate::bot_desktop::permission_gap_notice;
 pub(crate) use crate::bot_manage_file::trash_context;
 // 技能提示段与运行态：逐步执行要拼技能上下文，退出清理要判技能是不是还在跑。
