@@ -402,7 +402,9 @@ def test_registered_but_uncalled_warn_only():
     generate_handler!（直测函数）。"""
     registered = registered_commands()
     called = set(frontend_invokes())
-    unused = sorted(registered - called)
+    # 语音操控 PTT 四命令由 lib.rs 全局快捷键直调（Rust 侧），不走前端 invoke
+    RUST_HOTKEY_ONLY = {"vc_press", "vc_release", "vc_cancel", "vc_state"}
+    unused = sorted((registered - called) - RUST_HOTKEY_ONLY)
     assert not unused, (
         "已注册但前端未调用的命令（死代码或未接线的能力，接 UI 或删注册行）："
         + ", ".join(unused)

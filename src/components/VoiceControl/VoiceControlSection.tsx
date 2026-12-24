@@ -159,7 +159,7 @@ export function VoiceControlSection({
                 aria-valuemax={100}
               >
                 <div className="flex items-center gap-2 text-[var(--t5)]">
-                  <Loader2 size={12} className="animate-spin" aria-hidden />
+
                   <span>
                     下载中 {pct}%（
                     {(progress.got / 1024 / 1024).toFixed(1)}M/

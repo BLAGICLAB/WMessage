@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2, Mic, TriangleAlert } from "lucide-react";
+import { Mic, TriangleAlert } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppsSession } from "../AppsPage/AppsSessionContext";
 import { useTauriListen } from "../../lib/useTauriListen";
@@ -60,7 +60,7 @@ export function VcPill({ onOpenSettings }: { onOpenSettings: () => void }) {
       >
         <span
           aria-hidden
-          className="h-2 w-2 animate-pulse rounded-full bg-red-500"
+          className="h-2 w-2 rounded-full bg-red-500"
         />
         录音中
       </div>
@@ -74,7 +74,7 @@ export function VcPill({ onOpenSettings }: { onOpenSettings: () => void }) {
         title="识别中……"
         className="nm-card fixed right-4 bottom-4 z-30 flex h-8 items-center gap-2 rounded-full px-3 text-xs text-[var(--t2)]"
       >
-        <Loader2 size={14} className="animate-spin" aria-hidden />
+
         识别中…
       </div>
     );

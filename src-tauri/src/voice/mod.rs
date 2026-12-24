@@ -171,7 +171,7 @@ fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase>
         };
         return Ok(finish(app, phase));
     }
-    match asr::transcribe(&trimmed) {
+    match asr::transcribe(app, &trimmed) {
         Ok(transcript) => {
             let _ = app.emit("vc-transcript-ready", transcript);
             let phase = VcPhase::Idle;

@@ -183,7 +183,7 @@ describe("SettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "语音操控" }));
     expect(screen.getByText("开启语音操控")).toBeInTheDocument();
     // 分区专属文案（「已关闭」按钮在多个分区都有，不能按名断言）
-    expect(screen.getByText("语音内核（按住说话）")).toBeInTheDocument();
+    expect(screen.getByText("语音内核（本地模型）")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "词元统计" }));
     // 侧栏分类名与空态标题同文，取全量断言
     expect(screen.getAllByText("词元统计").length).toBeGreaterThan(0);

@@ -97,6 +97,8 @@ tokio = { version = "1", features = ["sync", "time", "rt"] }
 # 麦克风采集（语音操控/语音输入）：跨平台捕获 API（WASAPI/CoreAudio/ALSA），
 # std 无此能力；windows-gnu 交叉编译已验证（批 4 门禁）
 cpal = "0.15"
+# Kaldi 兼容 fbank 的 FFT（语音识别特征提取，SenseVoice 输入管线）
+rustfft = "6"
 
 # 前置意图路由关键词/正则匹配（老板 2026-08-17 18:14 Q1 拍板）
 regex = "1"

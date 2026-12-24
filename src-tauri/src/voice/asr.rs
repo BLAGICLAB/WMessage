@@ -1,38 +1,579 @@
-//! 语音识别（ASR）的接缝：切片 1 只定义接口与就绪判定，识别 DSP
-//! （fbank 特征 → LFR → CMVN → ONNX 推理 → CTC 解码）在切片 2 落地。
+//! 语音识别（ASR）：Kaldi 兼容 fbank + LFR + CMVN + ONNX 推理 + CTC 解码。
 //!
-//! 模型与词表已随 models.rs 就位（sensevoice/model.int8.onnx + tokens.txt，
-//! 均有实测哈希）；切片 2 的对拍夹具也齐：sherpa-onnx 同仓的测试音频可经
-//! GitHub 取到，识别结果以它为参考实现。
+//! 参数与 sherpa-onnx 源码逐项对齐（SenseVoice 特化口径，非标准 fbank 默认值）：
+//! - 窗型 **Hamming**（不是 Povey）、high_freq=**0**（全 Nyquist 8000 Hz）、
+//!   snip_edges=**true**——三处均为 SenseVoice 在 `offline-recognizer-sense-voice-impl.h`
+//!   的 `InitFeatConfig` 里显式覆写后的值（其余沿用 FeatureExtractorConfig 默认）。
+//! - LFR 参数（window_size=7, window_shift=6）来自 ONNX 模型元数据 `lfr_window_size`
+//!   / `lfr_window_shift`，不是硬编码。
+//! - CMVN（neg_mean / inv_stddev）同样来自 ONNX 元数据，无独立 am.mvn 文件。
 //!
-//! 就绪判定与下载按钮的接线（models::status）现在就生效；`transcribe` 在
-//! DSP 落地前恒返回未就绪错误——VoiceManager 把它转成 vc-error 事件
-//! （文案指向设置下载，不静默、不假装识别成功）。
+//! 以下参数为 FeatureExtractorConfig 默认值（未覆写）：
+//! frame_shift=10ms(160 样本)、frame_length=25ms(400 样本)、preemph=0.97、
+//! remove_dc=true、dither=0、round_to_power_of_two=true(FFT=512)、use_energy=false。
+
+use std::sync::{Mutex, OnceLock};
+
+/// frame_shift 10ms @ 16kHz
+const FRAME_SHIFT: usize = 160;
+/// frame_length 25ms @ 16kHz
+const FRAME_LENGTH: usize = 400;
+/// FFT 大小（400 向上取 2 的幂 = 512）
+const FFT_SIZE: usize = 512;
+/// 功率谱 bin 数（DC 到 Nyquist 含端点）
+const POWER_BINS: usize = FFT_SIZE / 2 + 1;
+/// mel 频带数
+const MEL_BINS: usize = 80;
+/// fbank 最低频率（Hz）
+const LOW_FREQ: f32 = 20.0;
+/// fbank 最高频率（Hz；0 = Nyquist = 8000）
+const HIGH_FREQ: f32 = 0.0;
+/// 预加重系数
+const PREEMPH: f32 = 0.97;
+/// LFR：堆叠帧数（来自模型元数据）
+const LFR_WINDOW_SIZE: usize = 7;
+/// LFR：步进帧数（来自模型元数据）
+const LFR_WINDOW_SHIFT: usize = 6;
+/// LFR 输出维度（80 × 7）
+const LFR_DIM: usize = MEL_BINS * LFR_WINDOW_SIZE;
+/// blank token ID
+const BLANK_ID: usize = 0;
+
+// ── Mel 滤波器组 ───────────────────────────────────────────────────────────
+
+/// Kaldi 的 mel 变换：mel(f) = 1127 × ln(1 + f / 700)
+fn hz_to_mel(hz: f32) -> f32 {
+    1127.0 * (1.0 + hz / 700.0).ln()
+}
+
+/// Kaldi 的 mel 逆变换：f = 700 × (exp(mel / 1127) − 1)
+fn mel_to_hz(mel: f32) -> f32 {
+    700.0 * ((mel / 1127.0).exp() - 1.0)
+}
+
+/// Kaldi 兼容的三角 mel 滤波器组构造（纯函数可测）。
+///
+/// 返回 `mel_bins × power_bins` 矩阵（行优先扁平化）；每个 mel bin 是三角形
+/// 权重，频率轴按 `sample_rate / fft_size` 均匀分布。
+fn build_mel_filterbank(
+    num_bins: usize,
+    fft_size: usize,
+    sample_rate: f32,
+    low_freq: f32,
+    high_freq: f32,
+) -> Vec<f32> {
+    let power_bins = fft_size / 2 + 1;
+    let nyquist = sample_rate / 2.0;
+    // high_freq ≤ 0 表示「Nyquist + high_freq」（0 = 全 Nyquist）
+    let high = if high_freq <= 0.0 { nyquist + high_freq } else { high_freq };
+    let low_mel = hz_to_mel(low_freq);
+    let high_mel = hz_to_mel(high);
+    // num_bins + 2 个边界点（三角形两侧各有相邻 bin 的中心做边缘）
+    let mel_delta = (high_mel - low_mel) / (num_bins + 1) as f32;
+
+    let mut filterbank = vec![0.0_f32; num_bins * power_bins];
+    for bin in 0..num_bins {
+        let left_mel = low_mel + bin as f32 * mel_delta;
+        let center_mel = low_mel + (bin + 1) as f32 * mel_delta;
+        let right_mel = low_mel + (bin + 2) as f32 * mel_delta;
+        let left_hz = mel_to_hz(left_mel);
+        let center_hz = mel_to_hz(center_mel);
+        let right_hz = mel_to_hz(right_mel);
+        for (k, fb) in filterbank[bin * power_bins..(bin + 1) * power_bins]
+            .iter_mut()
+            .enumerate()
+        {
+            let freq = k as f32 * sample_rate / fft_size as f32;
+            *fb = if freq > left_hz && freq < right_hz {
+                if freq <= center_hz {
+                    (freq - left_hz) / (center_hz - left_hz)
+                } else {
+                    (right_hz - freq) / (right_hz - center_hz)
+                }
+            } else {
+                0.0
+            };
+        }
+    }
+    filterbank
+}
+
+/// 惰性缓存的 mel 滤波器组矩阵（80 × 257）
+fn mel_bank() -> &'static Vec<f32> {
+    static BANK: OnceLock<Vec<f32>> = OnceLock::new();
+    BANK.get_or_init(|| {
+        build_mel_filterbank(MEL_BINS, FFT_SIZE, TARGET_RATE as f32, LOW_FREQ, HIGH_FREQ)
+    })
+}
+
+use crate::voice::audio::TARGET_RATE;
+
+// ── 帧处理 ─────────────────────────────────────────────────────────────────
+
+/// Hamming 窗系数（纯函数可测）：w[n] = 0.54 − 0.46 × cos(2πn / (N−1))
+fn hamming_window(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| 0.54 - 0.46 * (2.0 * std::f32::consts::PI * i as f32 / (n - 1) as f32).cos())
+        .collect()
+}
+
+/// 帧提取（snip_edges=true：帧不越界，帧数 = (N − frame_len) / shift + 1）
+fn extract_frames(pcm: &[i16]) -> Vec<Vec<f32>> {
+    if pcm.len() < FRAME_LENGTH {
+        return Vec::new();
+    }
+    let num_frames = (pcm.len() - FRAME_LENGTH) / FRAME_SHIFT + 1;
+    (0..num_frames)
+        .map(|i| {
+            let start = i * FRAME_SHIFT;
+            pcm[start..start + FRAME_LENGTH]
+                .iter()
+                .map(|&s| s as f32)
+                .collect()
+        })
+        .collect()
+}
+
+/// 单帧 → 80 维 fbank 特征（DC 去偏 → 预加重 → Hamming 窗 → FFT → 功率谱 → mel → log）
+fn frame_to_fbank(frame: &[f32], window: &[f32], fft: &dyn rustfft::Fft<f32>) -> Vec<f32> {
+    let mut buf = vec![0.0_f32; FRAME_LENGTH];
+    buf.copy_from_slice(frame);
+    // DC 偏移去除
+    let mean = buf.iter().sum::<f32>() / buf.len() as f32;
+    for s in buf.iter_mut() {
+        *s -= mean;
+    }
+    // 预加重
+    for i in (1..buf.len()).rev() {
+        buf[i] -= PREEMPH * buf[i - 1];
+    }
+    // Hamming 窗
+    for (s, w) in buf.iter_mut().zip(window.iter()) {
+        *s *= w;
+    }
+    // 零填充到 FFT 大小并执行 FFT
+    let mut complex: Vec<rustfft::num_complex::Complex<f32>> = buf
+        .iter()
+        .map(|&s| rustfft::num_complex::Complex::new(s, 0.0))
+        .collect();
+    complex.resize(FFT_SIZE, rustfft::num_complex::Complex::new(0.0, 0.0));
+    fft.process(&mut complex);
+    // 功率谱（DC 到 Nyquist）
+    let power: Vec<f32> = complex[..POWER_BINS]
+        .iter()
+        .map(|c| c.re * c.re + c.im * c.im)
+        .collect();
+    // mel 滤波 + 自然对数
+    let bank = mel_bank();
+    (0..MEL_BINS)
+        .map(|bin| {
+            let sum: f32 = power
+                .iter()
+                .zip(&bank[bin * POWER_BINS..(bin + 1) * POWER_BINS])
+                .map(|(p, w)| p * w)
+                .sum();
+            // log with epsilon floor（防 log(0) = -inf）
+            (sum.max(1e-10_f32)).ln()
+        })
+        .collect()
+}
+
+// ── LFR（低帧率堆叠）────────────────────────────────────────────────────
+
+/// 低帧率堆叠：每 output 帧取 window_size 帧拼接；边缘重复首末帧
+/// （与 sherpa-onnx `lfr.cc` `ApplyLfr` 逐行对齐）。
+pub(crate) fn apply_lfr(input: &[f32], input_dim: usize, window_size: usize, window_shift: usize) -> Vec<f32> {
+    if input.is_empty() || input_dim == 0 {
+        return Vec::new();
+    }
+    let input_frames = input.len() / input_dim;
+    let output_frames = 1 + (input_frames - 1) / window_shift;
+    let output_dim = input_dim * window_size;
+    let mut output = vec![0.0_f32; output_frames * output_dim];
+    let left_context = (window_size - 1) / 2;
+
+    for i in 0..output_frames {
+        let center_frame = i * window_shift;
+        let left_padding = left_context.saturating_sub(center_frame);
+        let first_input_frame = center_frame.saturating_sub(left_context);
+        let max_offset = input_frames - 1 - first_input_frame;
+
+        for j in 0..window_size {
+            let input_frame = if j >= left_padding {
+                let offset = j - left_padding;
+                if offset > max_offset { input_frames - 1 } else { first_input_frame + offset }
+            } else {
+                0 // j < left_padding 时用第 0 帧（左边缘重复首帧）
+            };
+            let src = &input[input_frame * input_dim..(input_frame + 1) * input_dim];
+            let dst_off = i * output_dim + j * input_dim;
+            output[dst_off..dst_off + input_dim].copy_from_slice(src);
+        }
+    }
+    output
+}
+
+// ── CMVN ───────────────────────────────────────────────────────────────────
+
+/// CMVN：(x + neg_mean) × inv_stddev（逐维度，neg_mean 已取负所以是加法）
+fn apply_cmvn(features: &mut [f32], dim: usize, neg_mean: &[f32], inv_stddev: &[f32]) {
+    for (i, v) in features.iter_mut().enumerate() {
+        let d = i % dim;
+        *v = (*v + neg_mean[d]) * inv_stddev[d];
+    }
+}
+
+// ── CTC 贪婪解码 ───────────────────────────────────────────────────────────
+
+/// CTC 贪婪解码：argmax → 去连续重复 → 去 blank → token 映射拼接
+pub(crate) fn ctc_greedy_decode(
+    logits: &[f32],
+    num_frames: usize,
+    vocab_size: usize,
+    blank_id: usize,
+    tokens: &[String],
+) -> String {
+    let mut prev = blank_id;
+    let mut out = String::new();
+    for t in 0..num_frames {
+        let frame = &logits[t * vocab_size..(t + 1) * vocab_size];
+        let best = frame
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i)
+            .unwrap_or(blank_id);
+        if best != prev && best != blank_id {
+            if let Some(tok) = tokens.get(best) {
+                out.push_str(tok);
+            }
+        }
+        prev = best;
+    }
+    out
+}
+
+/// 加载词表文件（tokens.txt：`token id` 每行，ID 按行号 0 起计）
+fn load_tokens(path: &std::path::Path) -> Result<Vec<String>, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("读词表失败：{e}"))?;
+    Ok(content
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(tok, _)| tok.to_string()))
+        .collect())
+}
+
+// ── ONNX 元数据 ────────────────────────────────────────────────────────────
+
+/// 从 ONNX 模型元数据读取的 CMVN 参数
+pub(crate) struct CmvnParams {
+    pub neg_mean: Vec<f32>,
+    pub inv_stddev: Vec<f32>,
+}
+
+/// 解析逗号分隔的 float 字符串（ONNX 元数据的存储格式）
+fn parse_float_csv(s: &str) -> Vec<f32> {
+    s.split(',')
+        .filter_map(|v| v.trim().parse::<f32>().ok())
+        .collect()
+}
+
+/// 从 ort 会话的元数据提取 CMVN 参数与 LFR 参数
+fn read_metadata(session: &ort::session::Session) -> Result<(CmvnParams, usize, usize), String> {
+    let md = session.metadata().map_err(|e| format!("读模型元数据失败：{e}"))?;
+    let neg_mean = parse_float_csv(md.custom("neg_mean").ok_or("元数据缺 neg_mean")?.as_str());
+    let inv_stddev = parse_float_csv(md.custom("inv_stddev").ok_or("元数据缺 inv_stddev")?.as_str());
+    let window_size: usize = md
+        .custom("lfr_window_size")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LFR_WINDOW_SIZE);
+    let window_shift: usize = md
+        .custom("lfr_window_shift")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LFR_WINDOW_SHIFT);
+    if neg_mean.is_empty() || inv_stddev.is_empty() {
+        return Err("元数据 CMVN 向量为空".into());
+    }
+    Ok((CmvnParams { neg_mean, inv_stddev }, window_size, window_shift))
+}
+
+// ── 主入口 ─────────────────────────────────────────────────────────────────
+
+use tauri::AppHandle;
+use crate::voice::models;
+
+/// 模型会话缓存（首次使用后常驻；含 ort Session + 元数据 + 词表）
+struct AsrEngine {
+    session: Mutex<ort::session::Session>,
+    cmvn: CmvnParams,
+    window_size: usize,
+    window_shift: usize,
+    tokens: Vec<String>,
+}
+
+static ENGINE: OnceLock<Result<AsrEngine, String>> = OnceLock::new();
+
+/// 惰性加载识别引擎（模型 + 词表 + 元数据）。失败缓存原因。
+fn engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<&'static AsrEngine, String> {
+    ENGINE
+        .get_or_init(|| {
+            let dir = models::models_dir(app);
+            let model_path = dir.join("sensevoice/model.int8.onnx");
+            let tokens_path = dir.join("sensevoice/tokens.txt");
+            if !model_path.exists() {
+                return Err("识别模型未下载：请到 设置 › 语音操控 下载语音模型".into());
+            }
+            crate::ort_env::preflight()?;
+            let session = std::panic::catch_unwind(|| {
+                ort::session::Session::builder()
+                    .map_err(|e| format!("ORT 会话构建失败：{e}"))?
+                    .commit_from_file(&model_path)
+                    .map_err(|e| format!("加载识别模型失败：{e}"))
+            })
+            .map_err(|_| "识别模型加载 panic（ORT 环境异常）".to_string())??;
+            let (cmvn, window_size, window_shift) = read_metadata(&session)?;
+            let tokens = load_tokens(&tokens_path)?;
+            Ok(AsrEngine { session: Mutex::new(session), cmvn, window_size, window_shift, tokens })
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
 
 /// 识别一段 16k 单声道 PCM（已过 VAD 静音裁剪），返回文本。
-///
-/// 切片 2 前恒返回 Err——错误文案是面向用户的行动指引（设置页下载），
-/// VoiceManager 原样上抛进 vc-error 事件。
-pub(crate) fn transcribe(_pcm: &[i16]) -> Result<String, String> {
-    Err(
-        "语音识别引擎尚未就绪（切片 2 实现中）：模型已可下载，请到 设置 › 语音操控 下载并等待后续版本"
-            .into(),
-    )
+pub(crate) fn transcribe<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    pcm: &[i16],
+) -> Result<String, String> {
+    let eng = engine(app)?;
+    let vocab_size = eng.tokens.len();
+
+    // ── fbank ──
+    let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
+    let window = hamming_window(FRAME_LENGTH);
+    let frames = extract_frames(pcm);
+    if frames.is_empty() {
+        return Err("没有识别到语音（录音太短）".into());
+    }
+    let fbank: Vec<Vec<f32>> = frames
+        .iter()
+        .map(|f| frame_to_fbank(f, &window, fft.as_ref()))
+        .collect();
+
+    // ── LFR：80×N → 560×M（扁平化后堆叠）──
+    let flat: Vec<f32> = fbank.concat();
+    let ws = eng.window_size;
+    let wshift = eng.window_shift;
+    let stacked = apply_lfr(&flat, MEL_BINS, ws, wshift);
+    let num_frames = stacked.len() / LFR_DIM;
+
+    // ── CMVN ──
+    let mut input = stacked;
+    apply_cmvn(&mut input, LFR_DIM, &eng.cmvn.neg_mean, &eng.cmvn.inv_stddev);
+
+    // ── ONNX 推理 ──
+    use ort::value::Tensor;
+    let x = Tensor::from_array((
+        ([1usize, num_frames, LFR_DIM]),
+        input,
+    ))
+    .map_err(|e| format!("构造模型输入失败：{e}"))?;
+    let mut session = eng.session.lock().expect("ASR 会话锁");
+    let outputs = session
+        .run(ort::inputs![x])
+        .map_err(|e| format!("模型推理失败：{e}"))?;
+    let mut iter = outputs.iter();
+    let (_, out_value) = iter.next().ok_or("模型输出缺失")?;
+    let Ok((_shape, logits)) = out_value.try_extract_tensor::<f32>() else {
+        return Err("模型输出类型不符（期望 f32）".into());
+    };
+
+    // ── CTC 解码 ──
+    Ok(ctc_greedy_decode(logits, num_frames, vocab_size, BLANK_ID, &eng.tokens))
 }
+
+// ── 模型目录（转发给 models.rs 的既有实现）─────────────────────────────────
+
+// ── 测试 ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 切片 1 的诚实语义：seam 未实现时必须显式报「未就绪」而不是空串成功
-    /// ——静默成功会让胶囊把「没识别到」误报成「识别完成」
+    // ── mel 滤波器组 ──
+
+    /// 矩阵形状 + 权重非负 + 每个 mel bin 有非零权重的 FFT bin
     #[test]
-    fn transcribe_must_fail_loudly_before_slice_2() {
-        let r = transcribe(&[0i16; 512]);
-        let msg = r.expect_err("DSP 未落地前必须返回 Err");
+    fn mel_filterbank_shape_and_weights() {
+        let fb = build_mel_filterbank(80, 512, 16000.0, 20.0, 0.0);
+        assert_eq!(fb.len(), 80 * 257, "矩阵应为 80×257");
+        assert!(fb.iter().all(|&w| w >= 0.0), "权重必须非负");
+        for bin in 0..80 {
+            let row = &fb[bin * 257..(bin + 1) * 257];
+            assert!(
+                row.iter().any(|&w| w > 0.0),
+                "mel bin {} 必须有非零权重",
+                bin
+            );
+        }
+    }
+
+    /// Mel 变换往返：mel(f) → f(mel) ≈ f
+    #[test]
+    fn mel_roundtrip() {
+        let f = 1000.0;
+        let m = hz_to_mel(f);
+        let f2 = mel_to_hz(m);
+        assert!((f - f2).abs() < 0.01, "mel 往返 {f} → {m} → {f2}");
+    }
+
+    /// Hamming 窗：中点最接近 1.0（对称窗的最大值在中点附近）
+    #[test]
+    fn hamming_window_peaks_at_center() {
+        let w = hamming_window(400);
+        let mid = w[200];
+        assert!(mid > 0.99, "Hamming 中点接近 1.0，收到 {mid}");
+        assert!(w[0] < 0.1, "Hamming 首点接近 0，收到 {}", w[0]);
+    }
+
+    // ── 帧提取 ──
+
+    /// snip_edges=true：帧数 = (N − frame_len) / shift + 1；帧不越界
+    #[test]
+    fn frame_count_formula() {
+        let pcm = vec![0i16; 16000]; // 1 秒
+        let frames = extract_frames(&pcm);
+        // (16000 - 400) / 160 + 1 = 97 + 1 = 98
+        assert_eq!(frames.len(), 98, "1 秒 16k 音频应有 98 帧");
+        assert_eq!(frames[0].len(), FRAME_LENGTH, "每帧应为 400 样本");
+    }
+
+    /// 太短的音频不产帧
+    #[test]
+    fn short_audio_produces_no_frames() {
+        let pcm = vec![0i16; FRAME_LENGTH - 1];
+        assert!(extract_frames(&pcm).is_empty());
+    }
+
+    // ── LFR ──
+
+    /// LFR：7 帧窗口、6 帧步进；3 帧输入 → 1 帧输出（首尾边缘重复）
+    #[test]
+    fn lfr_basic_stacking() {
+        let dim = 4;
+        // 3 帧 × 4 维
+        let input: Vec<f32> = (0..3 * dim).map(|i| i as f32).collect();
+        let out = apply_lfr(&input, dim, 7, 6);
+        // output_frames = 1 + floor((3-1) / 6) = 1
+        assert_eq!(out.len(), dim * 7, "输出应为 7 × 4 维");
+        // 第一个窗口全用第 0 帧（left_context=3 > center=0）
+        assert_eq!(out[0..4], input[0..4], "左边缘重复首帧");
+    }
+
+    /// LFR：6 帧输入 → 1 帧输出（center=0 仍在左边缘）
+    #[test]
+    fn lfr_six_frames_one_output() {
+        let dim = 2;
+        let input: Vec<f32> = (0..6 * dim).map(|i| i as f32).collect();
+        let out = apply_lfr(&input, dim, 7, 6);
+        assert_eq!(out.len(), dim * 7, "6 帧输入应产 1 个 LFR 窗");
+    }
+
+    /// LFR：12 帧输入 → 2 帧输出（center=0 和 center=6）
+    #[test]
+    fn lfr_twelve_frames_two_outputs() {
+        let dim = 2;
+        let input: Vec<f32> = (0..12 * dim).map(|i| i as f32).collect();
+        let out = apply_lfr(&input, dim, 7, 6);
+        assert_eq!(out.len(), dim * 7 * 2, "12 帧输入应产 2 个 LFR 窗");
+    }
+
+    /// LFR：空输入 → 空输出
+    #[test]
+    fn lfr_empty_input() {
+        assert!(apply_lfr(&[], 80, 7, 6).is_empty());
+    }
+
+    // ── CMVN ──
+
+    /// CMVN：(x + neg_mean) × inv_stddev
+    #[test]
+    fn cmvn_formula() {
+        let mut features = vec![1.0, 2.0, 3.0, 4.0]; // 2 帧 × 2 维
+        let neg_mean = vec![-1.0, -2.0];
+        let inv_stddev = vec![2.0, 3.0];
+        apply_cmvn(&mut features, 2, &neg_mean, &inv_stddev);
+        assert_eq!(features, vec![0.0, 0.0, 4.0, 6.0]);
+    }
+
+    // ── CTC 解码 ──
+
+    /// CTC：连续重复去重 + blank 去除 + token 映射
+    #[test]
+    fn ctc_dedup_and_blank_removal() {
+        // 3 帧 × 4 类（id=0 是 blank，id=1 = 「你」，id=2 = 「好」）
+        let vocab_size = 4;
+        let tokens = vec!["".to_string(), "你".to_string(), "好".to_string(), "?".to_string()];
+        let mut logits = vec![0.0; 3 * vocab_size];
+        // 帧 0：argmax = 1（你）
+        logits[1] = 1.0;
+        // 帧 1：argmax = 1（你，重复——去重）
+        logits[vocab_size + 1] = 1.0;
+        // 帧 2：argmax = 2（好）
+        logits[2 * vocab_size + 2] = 1.0;
+        let text = ctc_greedy_decode(&logits, 3, vocab_size, 0, &tokens);
+        assert_eq!(text, "你好", "去重后应为「你好」，收到「{text}」");
+    }
+
+    /// CTC：blank 隔开的重复不算重复（你 blank 你 = 你你）
+    #[test]
+    fn ctc_blank_separates_repeats() {
+        let vocab_size = 3;
+        let tokens = vec!["".to_string(), "你".to_string(), "好".to_string()];
+        let mut logits = vec![0.0; 4 * vocab_size];
+        // 帧 0：你 / 帧 1：blank / 帧 2：你 / 帧 3：好
+        logits[1] = 1.0;
+        logits[vocab_size] = 1.0;
+        logits[2 * vocab_size + 1] = 1.0;
+        logits[3 * vocab_size + 2] = 1.0;
+        let text = ctc_greedy_decode(&logits, 4, vocab_size, 0, &tokens);
+        assert_eq!(text, "你你好", "blank 隔开重复应保留，收到「{text}」");
+    }
+
+    // ── 词表 ──
+
+    /// tokens.txt 解析：每行按空格切分取 token 部分
+    #[test]
+    fn token_parsing_format() {
+        let dir = std::env::temp_dir().join(format!("vc-tok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tokens.txt");
+        std::fs::write(&path, "<unk> 0\n<s> 1\n你 2\n好 3\n").unwrap();
+        let tokens = load_tokens(&path).unwrap();
+        assert_eq!(tokens, vec!["<unk>", "<s>", "你", "好"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── 接线守卫 ──
+
+    /// transcribe 必须调 engine（否则模型不加载也能「成功」）
+    #[test]
+    fn transcribe_uses_engine() {
+        let src = include_str!("asr.rs");
+        let body = src
+            .split("pub(crate) fn transcribe")
+            .nth(1)
+            .and_then(|s| s.split("\n// ──").next())
+            .expect("transcribe 必须存在");
         assert!(
-            msg.contains("设置 › 语音操控"),
-            "错误文案必须给行动指引，收到：{msg}"
+            body.contains("engine(app)"),
+            "transcribe 必须加载识别引擎"
+        );
+        assert!(
+            body.contains("frame_to_fbank"),
+            "transcribe 必须计算 fbank 特征"
+        );
+        assert!(
+            body.contains("ctc_greedy_decode"),
+            "transcribe 必须做 CTC 解码"
         );
     }
 }
