@@ -82,6 +82,8 @@ export function useSettingsToggles(params: SettingsTogglesParams) {
   const [exposeNetAllowed, setExposeNetAllowed] = useState(false);
   const [exposeNetBusy, setExposeNetBusy] = useState(false);
   const [uiEnabled, setUiEnabled] = useState(false);
+  const [vcEnabled, setVcEnabled] = useState(false);
+  const [vcBusy, setVcBusy] = useState(false);
   const [uiBusy, setUiBusy] = useState(false);
   const [env, setEnv] = useState<EnvCheck | null>(null);
   const [envBusy, setEnvBusy] = useState(false);
@@ -244,6 +246,39 @@ export function useSettingsToggles(params: SettingsTogglesParams) {
       setUiBusy(false);
     }
   };
+  const refreshVc = async () => {
+    try {
+      const on = await invoke<boolean>("vc_get_enabled");
+      setVcEnabled(on);
+    } catch (e) {
+      handleCommandError(e, "vc_get_enabled", { silent: true });
+    }
+  };
+  const toggleVc = async () => {
+    if (vcBusy) return;
+    const enabling = !vcEnabled;
+    if (
+      enabling &&
+      !(await confirm(
+        "开启后（语音内核就绪后）你可以按住热键对前台应用说话，机器人会读取该窗口的界面内容并替你点击、输入。发送、支付、删除这类动作每次都会请你确认；右下角会出现待命胶囊，关闭开关胶囊即退出。确认开启？",
+      ))
+    )
+      return;
+    setVcBusy(true);
+    setBotError("");
+    try {
+      const next = await invoke<boolean>("vc_set_enabled", {
+        enabled: enabling,
+      });
+      setVcEnabled(next);
+    } catch (e) {
+      handleCommandError(e, "vc_set_enabled", { silent: true });
+      setBotError(formatCommandError(e));
+      await refreshVc();
+    } finally {
+      setVcBusy(false);
+    }
+  };
   const toggleBot = async () => {
     if (botBusy) return;
     setBotBusy(true);
@@ -296,11 +331,15 @@ export function useSettingsToggles(params: SettingsTogglesParams) {
     toggleExposeNet,
     togglePy,
     toggleServices,
+    refreshVc,
     toggleUi,
+    toggleVc,
     traceClearBusy,
     traceClearMsg,
     traceRetainDays,
     uiBusy,
     uiEnabled,
+    vcBusy,
+    vcEnabled,
   };
 }

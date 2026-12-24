@@ -35,6 +35,8 @@ import { AppPipWindow } from "./components/AppsPage/AppPipWindow";
 import { TrashPage } from "./components/TrashPage";
 import { WorkspacePage } from "./components/WorkspacePage";
 import { SettingsPage } from "./components/SettingsPage";
+import { VcPill } from "./components/VoiceControl/VcPill";
+import type { SectionKey } from "./components/SettingsPage/types";
 import { SchedulePage } from "./components/SchedulePage/SchedulePage";
 import { ActivityPage } from "./components/ActivityPage";
 import GraphPage from "./components/GraphPage/GraphPage";
@@ -189,6 +191,8 @@ function App() {
   // 打开浮窗那一刻的任务行快照：不保存关闭时按它回滚本次改动
   const editorSnapRef = useRef<{ id: string; task: Task } | null>(null);
   const [view, setView] = useState<RailView | "settings">("home");
+  // 设置页深链目标（语音胶囊点按用）；普通入口置 undefined 从「基础设置」起
+  const [settingsSection, setSettingsSection] = useState<SectionKey | undefined>(undefined);
   // 归档定位目标（时间泳道双击归档卡 → 归档区滚动定位 + 紫边框）。
   // 切出归档视图即清（定位态只活在当下这次跳转）。
   const [archiveFocus, setArchiveFocus] = useState<string | null>(null);
@@ -419,7 +423,10 @@ function App() {
             <RailButton
               icon={SettingsIcon}
               label="设置"
-              onClick={() => setView("settings")}
+              onClick={() => {
+                setSettingsSection(undefined);
+                setView("settings");
+              }}
             />
           </nav>
           <main ref={mainRef} className="app-scroll min-w-0 flex-1 overflow-y-auto p-6">
@@ -502,6 +509,14 @@ function App() {
               }));
             }}
           />
+          {/* 语音操控待命胶囊：功能开启时常驻右下角，点按深链设置页；
+              画中画可见时让位（同角互斥），关闭开关即退出 */}
+          <VcPill
+            onOpenSettings={() => {
+              setSettingsSection("voiceControl");
+              setView("settings");
+            }}
+          />
           {/* 全局任务编辑浮窗：任何页面上层滑出（新建/编辑统一入口） */}
           {editor && editorTask && (
             <TaskEditorOverlay
@@ -541,6 +556,8 @@ function App() {
         <ErrorBoundary>
           <div className="fixed inset-0 z-[60] overflow-hidden bg-[var(--bg)]">
             <SettingsPage
+              key={settingsSection ?? "default"}
+              initialSection={settingsSection}
               theme={theme}
               onThemeChange={setTheme}
               onExportTasks={exportTasks}

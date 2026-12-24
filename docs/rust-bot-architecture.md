@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 391 个文件、约 17.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 392 个文件、约 17.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (46)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (212) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (206) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (208) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -137,7 +137,7 @@ src-tauri/src/
 │─ Bot 核心（编排 → 决策 → 工具分发）
 ├── bot_chat.rs (835)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
-│   ├── bot_chat/flow.rs (930)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
+│   ├── bot_chat/flow.rs (932)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
 │   ├── bot_chat/exec.rs (575)   任务执行面：批量执行 + ExecGuard + run_task_in_chat 全链路
 │   ├── bot_chat/media.rs (165)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引
 │   ├── bot_chat/summary.rs (326) 历史摘要面：截断点选择 + 摘要请求 + 压缩
@@ -514,7 +514,7 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1484) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
+├── bot_ui.rs (1485) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
 │                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）。
 │                        四道闸——独立总开关（ui::ui_enabled，默认关闭）/ 窗口级授权
@@ -534,24 +534,26 @@ src-tauri/src/
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/macos.rs (883) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   ├── ui/macos.rs (876) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
 │   │                 Cmd 组合键 / 窗口中心滚轮）；
 │   │                 需本进程获「辅助功能」权限（AXIsProcessTrusted）；
 │   │                 前台窗口按 NSWorkspace 实测（不恒为 false）
-│   └── ui/windows.rs (681) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
+│   └── ui/windows.rs (684) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
 │                     无 Invoke 才退回坐标点击）+ SendInput 注输入（Unicode / VK 键码 /
 │                     Ctrl 组合键 / MOUSEEVENTF_WHEEL 滚轮）；
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
 ├── vc/                 语音操控（会话登记 + 确认策略内核；音频内核按 VOICE-INPUT 方案另批落地）
-│   ├── vc/mod.rs (190) 语音会话进程级登记（VC_SESSIONS：register / unregister /
+│   ├── vc/config.rs (185) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
+│   │                 vc.enable_toggle 审计 + vc-config-changed 前端广播——胶囊即时显隐）
+│   ├── vc/mod.rs (191) 语音会话进程级登记（VC_SESSIONS：register / unregister /
 │   │                 is_vc_session）+ 改动类动作预算（reset / consume，
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
 │   ├── vc/policy.rs (172) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 │   ├── vc/scope.rs (79) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools
-│   ├── vc/context.rs (444) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
+│   ├── vc/context.rs (447) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
 │   │                 （容器裁剪 + 150 行 / 6000 字符显式截断；窗口截图待后续切片）
 │   └── vc/runner.rs (197) 一轮语音指令：prepare 内核（前置检查→装配→登记，Err 零副作用，
 │                     guard Drop 注销）+ run 薄壳（Wry，走 bot_chat_entry，busy 判定）
@@ -1042,6 +1044,7 @@ flowchart TD
 - `bot_slash.rs`
 - `bot_ui.rs`
 - `bot_web.rs`
+- `vc/config.rs`
 - `vc/mod.rs`
 - `vc/policy.rs`
 - `vc/scope.rs`

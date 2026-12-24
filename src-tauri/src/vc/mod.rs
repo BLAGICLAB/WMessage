@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+pub mod config;
 pub mod context;
 pub mod policy;
 pub mod runner;

@@ -10,7 +10,7 @@
 import { useRef, useState } from "react";
 import { useConfirm } from "../../lib/useConfirm";
 import { useDismissable } from "../../lib/useDismissable";
-import { ArrowLeft, BarChart3, Bot, Brain, Cpu, DatabaseBackup, FolderOutput, History, Plug, ScrollText, Server, Settings2, Sparkles, Waypoints, LucideIcon } from "lucide-react";
+import { ArrowLeft, BarChart3, Bot, Brain, Cpu, DatabaseBackup, FolderOutput, History, Mic, Plug, ScrollText, Server, Settings2, Sparkles, Waypoints, LucideIcon } from "lucide-react";
 import { NAV_W } from "../../lib/navWidth";
 import type { ThemeSetting } from "../../theme";
 import { MigrationPanel } from "../MigrationPanel";
@@ -28,6 +28,7 @@ import { GeneralSection } from "./GeneralSection";
 import { OnboardingCard } from "./OnboardingCard";
 import { DataSection } from "./DataSection";
 import { BotCoreSection } from "./BotCoreSection";
+import { VoiceControlSection } from "../VoiceControl/VoiceControlSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { BotApiSection } from "./BotApiSection";
@@ -47,6 +48,8 @@ type Props = {
   onImportWorkspace?: () => Promise<void>;
   /** 返回入口（设置壳）：未传时按钮 disabled（App 恒传；测试可省） */
   onBack?: () => void;
+  /** 可选：初始分类（语音胶囊点按深链用；未传从「基础设置」起） */
+  initialSection?: SectionKey;
 };
 
 const SECTIONS: { key: SectionKey; label: string; icon: LucideIcon }[] = [
@@ -63,6 +66,7 @@ const SECTIONS: { key: SectionKey; label: string; icon: LucideIcon }[] = [
   { key: "tokens", label: "词元统计", icon: BarChart3 },
   { key: "opsHistory", label: "操作历史", icon: History },
   { key: "logs", label: "日志", icon: ScrollText },
+  { key: "voiceControl", label: "语音操控", icon: Mic },
 ];
 
 /** 设置壳（重设计）：左侧分类导航 + 右侧分类内容（大标题 + 卡片流）。
@@ -76,9 +80,12 @@ export function SettingsPage({
   onExportWorkspace,
   onImportWorkspace,
   onBack,
+  initialSection,
 }: Props) {
   const confirm = useConfirm();
-  const [activeSection, setActiveSection] = useState<SectionKey>("general");
+  const [activeSection, setActiveSection] = useState<SectionKey>(
+    initialSection ?? "general",
+  );
   const {
     autostartBusy,
     autostartEnabled,
@@ -134,6 +141,9 @@ export function SettingsPage({
     traceRetentionTitle,
     uiBusy,
     uiEnabled,
+    vcBusy,
+    vcEnabled,
+    toggleVc,
   } = useSettingsActions({
     confirm,
   });
@@ -607,6 +617,19 @@ export function SettingsPage({
               {/* 标签整理 / 未来其他破坏性操作的可回滚历史；列最近 50 条，
                 每条带「撤销」按钮（按 run_id 调 rollback 命令） */}
               <OperationHistoryTab />
+            </section>
+          )}
+          {mountedSections.has("voiceControl") && (
+            <section
+              hidden={activeSection !== "voiceControl"}
+              className="space-y-4 pt-4"
+            >
+              <VoiceControlSection
+                vcEnabled={vcEnabled}
+                vcBusy={vcBusy}
+                uiEnabled={uiEnabled}
+                onToggle={toggleVc}
+              />
             </section>
           )}
           {mountedSections.has("logs") && (

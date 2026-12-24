@@ -38,6 +38,7 @@ export function useSettingsActions(params: SettingsActionsParams) {
     refreshPy,
     refreshServices,
     refreshUi,
+    refreshVc,
     setAutostartEnabled,
     setAutostartError,
   } = toggles;
@@ -60,6 +61,8 @@ export function useSettingsActions(params: SettingsActionsParams) {
     refreshServices();
     // oxlint-disable-next-line react/set-state-in-effect
     refreshUi();
+    // oxlint-disable-next-line react/set-state-in-effect
+    refreshVc();
     // 拉取开机自启动状态
     invoke<boolean>("plugin:autostart|is_enabled")
       .then(setAutostartEnabled)
@@ -117,6 +120,7 @@ export function useSettingsActions(params: SettingsActionsParams) {
     togglePy: toggles.togglePy,
     toggleServices: toggles.toggleServices,
     toggleUi: toggles.toggleUi,
+    toggleVc: toggles.toggleVc,
     traceClearBusy: toggles.traceClearBusy,
     traceClearMsg: toggles.traceClearMsg,
     traceRetainDays: toggles.traceRetainDays,
@@ -124,5 +128,7 @@ export function useSettingsActions(params: SettingsActionsParams) {
     traceRetentionTitle: paramViews.traceRetentionTitle,
     uiBusy: toggles.uiBusy,
     uiEnabled: toggles.uiEnabled,
+    vcBusy: toggles.vcBusy,
+    vcEnabled: toggles.vcEnabled,
   };
 }

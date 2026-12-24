@@ -75,7 +75,18 @@ Err 零副作用 + guard Drop 注销 + run 薄壳）、`bot_chat_entry` 转 `pub
 - `bot_ui.rs`：VC 会话里动作后截图放进 `ToolResult.images`（模型看得见自己点完的效果）。
 - 测试：policy/预算/范围闸单测 + 桩转录集成（方案 §9.1）。
 
-## 3. 批 3 明细（预计）
+## 3. 批 3 明细
+
+**进度（2026-12-24）**：已落地——设置分区「语音操控」（第 14 分类：开关二次确认、
+前置状态、口径说明）、状态胶囊（开关开启时常驻右下角待命图标，点按深链设置分区；
+开关关闭即退出；画中画可见时让位）、`vc/config.rs` 开关后端（flag + 命令 + 审计 +
+`vc-config-changed` 广播）、`initialSection` 深链。
+**两处对设计的偏离**：①开关存储用标志文件（`vc-enabled.flag`，与 py / services / ui
+三个默认关模块同款惯例），不用设计写的 BotConfig.voiceControl 块——布尔开关没有
+设置表单字段要保，preserve_non_ui_fields 是死重；②VcContext.tsx 不做（胶囊挂在
+App 壳只此一处，invoke+listen 各 20 行，Context 是无消费方的间接层）。
+**待批 4**：胶囊会话六态（需要 `vc-state` 等事件，音频内核一起）、🎙 消息标记、
+热键配置 / 遮蔽名单 / 操控模型 / 诊断行。
 
 `src/components/VoiceControl/`（VcPill、VcContext、useVoiceControl）、`SettingsPage/VoiceControlSection.tsx`、`SECTIONS`/`SectionKey`、`useSettingsToggles.toggleVoiceControl`、ChatPanel 🎙 标记；事件 `vc-state`/`vc-partial`/`vc-caption`/`vc-confirm`/`vc-error`；`App.navigation.test`、`SettingsPage.test` 同步。
 

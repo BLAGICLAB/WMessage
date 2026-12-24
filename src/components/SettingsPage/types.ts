@@ -347,7 +347,8 @@ export type SectionKey =
   | "graph"
   | "tokens"
   | "opsHistory"
-  | "logs";
+  | "logs"
+  | "voiceControl";
 
 /** 设置页表单的 config 状态形状（bot_set_config 的入参）。
  *  各 section 组件都要读它——写成具名类型，省得每处抄一遍字段表。 */

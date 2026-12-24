@@ -81,6 +81,8 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         crate::db::schedule_jobs::scheduled_job_delete,
         crate::ui::ui_get_enabled,
         crate::ui::ui_set_enabled,
+        crate::vc::config::vc_get_enabled,
+        crate::vc::config::vc_set_enabled,
         crate::db::schedule_jobs::scheduled_job_history,
         crate::db::schedule_jobs::scheduled_job_finished,
         crate::db::reminders::reminder_create,
