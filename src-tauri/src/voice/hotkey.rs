@@ -541,7 +541,7 @@ fn runtime() -> std::sync::MutexGuard<'static, RuntimeState> {
     RUNTIME.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn op_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn op_lock() -> std::sync::MutexGuard<'static, ()> {
     OP_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -610,9 +610,8 @@ fn ensure_registered_inner<R: tauri::Runtime>(
     }
 }
 
-/// 确保当前配置的按住说话热键已注册（开关开启 / 命令调用入口）
-pub(crate) fn ensure_registered<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<()> {
-    let _guard = op_lock();
+/// 已持 op_lock 的调用方（如语音开关）内确保热键注册，避免重入锁死
+pub(crate) fn ensure_registered_locked<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<()> {
     ensure_registered_inner(app, Platform::current())
 }
 
@@ -629,9 +628,8 @@ fn unregister_current_inner<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 注销当前已注册的按住说话热键（关闭开关 / 回滚 / 退出）
-pub(crate) fn unregister_current<R: tauri::Runtime>(app: &AppHandle<R>) {
-    let _guard = op_lock();
+/// 已持 op_lock 的调用方内注销当前热键
+pub(crate) fn unregister_current_locked<R: tauri::Runtime>(app: &AppHandle<R>) {
     unregister_current_inner(app);
 }
 
@@ -1292,13 +1290,17 @@ mod tests {
             .and_then(|s| s.split("\n}\n").next())
             .expect("vc_set_enabled_with 必须存在");
         let reg = body
-            .find("hotkey::ensure_registered")
+            .find("hotkey::ensure_registered_locked")
             .expect("开启前必须注册热键");
         let write = body.find("write_flag_file").expect("必须写开关 flag");
         assert!(reg < write, "必须先注册热键成功再写 flag");
         assert!(
-            body.contains("hotkey::unregister_current"),
+            body.contains("hotkey::unregister_current_locked"),
             "关闭必须注销热键"
+        );
+        assert!(
+            body.contains("hotkey::op_lock()"),
+            "开关与设置页改热键共用 op_lock，不得并发交错"
         );
     }
 

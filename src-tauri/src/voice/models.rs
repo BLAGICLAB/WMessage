@@ -213,7 +213,7 @@ pub async fn vc_model_download<R: tauri::Runtime>(
     // 变成非 Send，Tauri 命令要求可 Send）
     {
         // std 锁：guard 在 await 前显式 drop（下载等待期间不占锁）
-        let mut guard = DOWNLOADING.lock().expect("模型下载锁");
+        let mut guard = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
         if guard.iter().any(|k| k.as_str() == key) {
             return Err(CommandError::VcBusy(
                 "该模型正在下载中，请等当前下载完成".into(),
@@ -221,17 +221,26 @@ pub async fn vc_model_download<R: tauri::Runtime>(
         }
         guard.push(key.to_string());
     }
-    let result = download_async(&app, &spec).await;
-    DOWNLOADING
-        .lock()
-        .expect("模型下载锁")
-        .retain(|k| k.as_str() != key);
-    result?;
+    // RAII 守卫：下载 panic / 提前返回也会把 key 摘掉，不留「永远在下载中」
+    let _download_guard = DownloadGuard(key);
+    download_async(&app, &spec).await?;
     Ok(status(&app))
 }
 
-/// 下载进行中的模型 key（进程级防双跑；tokio Mutex：guard 跨 await）
+/// 下载进行中的模型 key（进程级防双跑）
 static DOWNLOADING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// 下载中 key 的 RAII 守卫：Drop 时摘除
+struct DownloadGuard(String);
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        DOWNLOADING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k| k.as_str() != self.0);
+    }
+}
 
 async fn download_async<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -479,6 +488,19 @@ mod tests {
         assert!(fetch.contains("write_all(&chunk)"), "必须边收边写盘");
         assert!(fetch.contains("hasher.update(&chunk)"), "必须增量算哈希");
         assert!(fetch.contains("File::create(part)"), "临时文件名固定 .part");
+        let entry = src
+            .split("pub async fn vc_model_download")
+            .nth(1)
+            .and_then(|s| s.split("/// 下载进行中的模型 key").next())
+            .expect("vc_model_download 必须存在");
+        assert!(
+            entry.contains("DownloadGuard") && src.contains("impl Drop for DownloadGuard"),
+            "下载中标记必须 RAII 清理（panic / 提前返回不残留）"
+        );
+        assert!(
+            !entry.contains("expect(\"模型下载锁\")"),
+            "下载锁不得用 expect 绕错"
+        );
     }
 
     /// 模型目录解析：环境变量非空时优先，否则落在数据目录 voice-models

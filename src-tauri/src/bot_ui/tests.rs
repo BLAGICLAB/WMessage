@@ -565,3 +565,66 @@ fn ui_click_speaks_the_control_value_when_title_is_empty() {
         "确认弹窗与成功文案必须用标题/值/描述的可读名兜底"
     );
 }
+
+/// 遮蔽名单下沉到工具层：窗口级闸门、截图、动作反馈与窗口列表都必须拦截，
+/// 且名单读不出来时 fail-closed（不能按空名单放行）
+#[test]
+fn every_ui_tool_gate_checks_blocklist_fail_closed() {
+    let src = include_str!("../bot_ui.rs");
+    let gate = src
+        .split("fn gate_window<R: tauri::Runtime>(")
+        .nth(1)
+        .and_then(|s| s.split("fn gate_window_unchanged").next())
+        .expect("gate_window 必须存在");
+    assert!(
+        gate.contains("gate_app_with(app, &w.app)"),
+        "窗口级闸门必须查遮蔽名单（命中拒绝并留审计）"
+    );
+    assert!(
+        gate.contains("vc.blocked_app_skip") && gate.contains("ToolResult::denied(msg)"),
+        "命中遮蔽名单必须记审计并拒绝"
+    );
+    // 窗口类工具统一经 gate_window(app, &window_id) 拦截（不含 list_windows）
+    let gate_calls = src.matches("gate_window(app, &window_id)").count();
+    assert!(
+        gate_calls >= 7,
+        "窗口类工具必须统一经 gate_window 拦截遮蔽应用，实际 {gate_calls} 处"
+    );
+
+    let trace = src
+        .split("async fn trace_shot<R: tauri::Runtime>(")
+        .nth(1)
+        .and_then(|s| s.split("async fn vc_action_feedback").next())
+        .expect("trace_shot 必须存在");
+    assert!(
+        trace.contains("blocked_focused_app(app)"),
+        "追踪截图前必须再查遮蔽名单"
+    );
+    assert!(
+        trace.contains("vc.blocked_app_skip") && trace.contains("return None"),
+        "遮蔽应用不得留下追踪截图"
+    );
+
+    let feedback = src
+        .split("async fn vc_action_feedback<R: tauri::Runtime>(")
+        .nth(1)
+        .and_then(|s| s.split("pub async fn tool_list_windows").next())
+        .expect("vc_action_feedback 必须存在");
+    assert!(
+        feedback.contains("gate_app_with(app, app_name)"),
+        "动作反馈截图前必须查遮蔽名单"
+    );
+
+    let list = src
+        .split("pub async fn tool_list_windows<R: tauri::Runtime>(")
+        .nth(1)
+        .expect("tool_list_windows 必须存在");
+    assert!(
+        list.contains("blocked_apps_with(app)"),
+        "窗口列表必须读取遮蔽名单并过滤"
+    );
+    assert!(
+        list.contains("已隐藏"),
+        "过滤掉的窗口数量必须向模型说明（避免它以为窗口不存在）"
+    );
+}

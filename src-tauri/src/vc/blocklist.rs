@@ -1,9 +1,11 @@
 //! 语音操控遮蔽名单：名单内的应用在前台时不开麦克风、不读控件树、不截图。
 //!
 //! 名单落在 `{data_dir}/voice-blocklist.json`（`{"apps":["微信","Finder"]}`）。
-//! 应用名整名匹配、大小写不敏感；文件缺失或损坏按空名单处理，不卡死语音入口。
-//! 热键按下时先查一次（命中直接提示、不启动采集），上下文装配时再查一次
-//! （按住说话期间切到名单内应用也会被拦下）。
+//! 应用名整名匹配、大小写不敏感；文件缺失按空名单（未配置），读取或解析
+//! 失败按 fail-closed 处理（Err 上抛，调用方拒绝录音/读界面/截图），保存
+//! 名单时会把损坏文件重写成合法内容。热键按下时查一次（命中直接提示、
+//! 不启动采集），上下文装配与每个桌面工具/截图入口再查（按住说话期间切到
+//! 名单内应用、或工作过程中切到名单内应用都会被拦下）。
 
 use std::path::PathBuf;
 
@@ -56,31 +58,28 @@ pub(crate) fn focused_blocked_in(
         .map(|w| w.app.clone())
 }
 
-/// 读取遮蔽名单（文件缺失/损坏按空名单处理）
-pub(crate) fn blocked_apps_with<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
+/// 读取遮蔽名单：文件缺失按空名单；读盘 / 解析失败返回 Err（调用方
+/// fail-closed，隐私开关坏了不能静默当成「没配名单」）
+pub(crate) fn blocked_apps_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Vec<String>, String> {
     let path = blocklist_path(app);
     let raw = match std::fs::read_to_string(&path) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            log::warn!(target: "vc::blocklist", "读取遮蔽名单失败，按空名单处理：{e}");
-            return Vec::new();
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("读取遮蔽名单失败：{e}")),
     };
-    match serde_json::from_str::<BlocklistDoc>(&raw) {
-        Ok(doc) => normalize_apps(&doc.apps),
-        Err(e) => {
-            log::warn!(target: "vc::blocklist", "遮蔽名单解析失败，按空名单处理：{e}");
-            Vec::new()
-        }
-    }
+    serde_json::from_str::<BlocklistDoc>(&raw)
+        .map(|doc| normalize_apps(&doc.apps))
+        .map_err(|e| format!("解析遮蔽名单失败：{e}"))
 }
 
-/// 前台窗口是否命中遮蔽名单；名单为空时跳过窗口枚举（零额外开销）
+/// 前台窗口是否命中遮蔽名单；名单为空时跳过窗口枚举（零额外开销）；
+/// 名单读不出来上抛 Err（调用方按 fail-closed 拒绝）
 pub(crate) fn blocked_focused_app<R: tauri::Runtime>(
     app: &AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    let blocked = blocked_apps_with(app);
+    let blocked = blocked_apps_with(app)?;
     if blocked.is_empty() {
         return Ok(None);
     }
@@ -88,14 +87,30 @@ pub(crate) fn blocked_focused_app<R: tauri::Runtime>(
     Ok(focused_blocked_in(&wins, &blocked))
 }
 
+/// 工具层遮蔽闸：按应用名核对遮蔽名单，命中或名单读不出来都返回拒绝文案
+pub(crate) fn gate_app_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    app_name: &str,
+) -> Result<(), String> {
+    let blocked = blocked_apps_with(app)
+        .map_err(|e| format!("读取遮蔽名单失败，为保护隐私不读取界面也不操作：{e}"))?;
+    if app_is_blocked(app_name, &blocked) {
+        return Err(format!(
+            "「{app_name}」在你设置的遮蔽名单里：不读取界面、不操作也不截图。可在 设置 › 语音操控 调整遮蔽名单。"
+        ));
+    }
+    Ok(())
+}
+
 /// 保存遮蔽名单（归一化后原子落盘；变更留审计，同值幂等）
 pub(crate) fn set_blocked_apps_with<R: tauri::Runtime>(
     app: &AppHandle<R>,
     apps: &[String],
 ) -> CommandResult<Vec<String>> {
-    let before = blocked_apps_with(app);
+    // 损坏文件读出来是 None：任何一次保存都把文件重写成合法名单
+    let before = blocked_apps_with(app).ok();
     let after = normalize_apps(apps);
-    if before != after {
+    if before.as_deref() != Some(after.as_slice()) {
         let path = blocklist_path(app);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -122,9 +137,11 @@ pub(crate) fn set_blocked_apps_with<R: tauri::Runtime>(
 
 #[tauri::command]
 pub async fn vc_blocklist_get<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(move || Ok(blocked_apps_with(&app)))
-        .await
-        .map_err(|e| CommandError::IoError(format!("读取遮蔽名单任务失败：{e}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        blocked_apps_with(&app).map_err(CommandError::IoError)
+    })
+    .await
+    .map_err(|e| CommandError::IoError(format!("读取遮蔽名单任务失败：{e}")))?
 }
 
 #[tauri::command]
@@ -199,7 +216,7 @@ mod tests {
         let handle = app.handle().clone();
         let path = blocklist_path(&handle);
         let _ = std::fs::remove_file(&path);
-        assert!(blocked_apps_with(&handle).is_empty(), "缺失按空名单");
+        assert_eq!(blocked_apps_with(&handle), Ok(Vec::new()), "缺失按空名单");
 
         let log_path = crate::db::data_dir(&handle).join("bot.log");
         let audit_count = || {
@@ -215,7 +232,7 @@ mod tests {
         )
         .expect("保存遮蔽名单");
         assert_eq!(saved, vec!["微信", "Finder"]);
-        assert_eq!(blocked_apps_with(&handle), saved);
+        assert_eq!(blocked_apps_with(&handle), Ok(saved.clone()));
         assert_eq!(audit_count(), before + 1, "变更必须留一条审计");
 
         let same = set_blocked_apps_with(&handle, &saved).expect("同值幂等");
@@ -223,7 +240,15 @@ mod tests {
         assert_eq!(audit_count(), before + 1, "同值不重复审计");
 
         std::fs::write(&path, "{broken").expect("写坏配置");
-        assert!(blocked_apps_with(&handle).is_empty(), "损坏按空名单");
+        assert!(
+            blocked_apps_with(&handle).is_err(),
+            "损坏必须 fail-closed，不得按空名单放行"
+        );
+        // 保存任意名单把损坏文件修回合法内容
+        let repaired = set_blocked_apps_with(&handle, &saved).expect("保存修复损坏名单");
+        assert_eq!(repaired, saved);
+        assert_eq!(blocked_apps_with(&handle), Ok(saved));
+        assert_eq!(audit_count(), before + 2, "修复损坏文件同样留一条审计");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -252,5 +277,19 @@ mod tests {
         let commands = include_str!("../startup/commands.rs");
         assert!(commands.contains("crate::vc::blocklist::vc_blocklist_get"));
         assert!(commands.contains("crate::vc::blocklist::vc_blocklist_set"));
+        let ui = include_str!("../bot_ui.rs");
+        assert!(
+            ui.contains("gate_app_with(app, &w.app)"),
+            "窗口级工具闸门必须查遮蔽名单"
+        );
+        assert!(
+            ui.contains("blocked_apps_with(app)"),
+            "窗口列表必须读取遮蔽名单并过滤"
+        );
+        let desktop = include_str!("../bot_desktop.rs");
+        assert!(
+            desktop.contains("blocked_focused_app(app)"),
+            "整屏截图前必须查遮蔽名单"
+        );
     }
 }

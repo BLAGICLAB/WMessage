@@ -429,7 +429,22 @@ describe("vcPillReducer", () => {
       { type: "vc_phase", payload: { phase: "error", code: "no_speech", message: "没有识别到语音" } },
     ]);
     expect(asrError.phase).toBe("error");
-    expect(asrError.error?.openSettings).toBe(true);
+    expect(asrError.error?.openSettings).toBe(false);
+
+    // 设置类错误码（大小写兼容）才引导去设置页
+    for (const code of ["VC_MIC_DENIED", "vc_disabled", "blocked_app"]) {
+      const e = run([
+        { type: "vc_phase", payload: { phase: "error", code, message: "错" } },
+      ]);
+      expect(e.error?.openSettings).toBe(true);
+    }
+    const pending = run([
+      {
+        type: "vc_phase",
+        payload: { phase: "error", code: "turn_pending", message: "稍候" },
+      },
+    ]);
+    expect(pending.error?.openSettings).toBe(false);
   });
 
   it("stop_requested 只在 working 生效；dismiss 不打断进行中回合", () => {
@@ -679,5 +694,185 @@ describe("vcPillReducer", () => {
         status: "completed",
       }).confirm,
     ).toBeNull();
+  });
+
+  it("accepted 先于 transcript 到达：从 idle/finalizing 直接进 working，迟到 transcript 只补正文", () => {
+    const fromIdle = run([accepted("t1", "s1", "打开计算器")]);
+    expect(fromIdle.phase).toBe("working");
+    expect(fromIdle.turnId).toBe("t1");
+    expect(fromIdle.sessionId).toBe("s1");
+    expect(fromIdle.transcript).toBe("打开计算器");
+    expect(fromIdle.handshakePending).toBe(false);
+
+    const fromFinalizing = run([
+      { type: "vc_phase", payload: { phase: "finalizing" } },
+      accepted("t1", "s1", "打开计算器"),
+    ]);
+    expect(fromFinalizing.phase).toBe("working");
+    expect(fromFinalizing.transcript).toBe("打开计算器");
+
+    // 同回合迟到 transcript：保留 working / 会话，只更新转录正文
+    const patched = vcPillReducer(fromFinalizing, transcript("t1", "打开计算器吧"));
+    expect(patched.phase).toBe("working");
+    expect(patched.sessionId).toBe("s1");
+    expect(patched.transcript).toBe("打开计算器吧");
+    expect(patched.handshakePending).toBe(false);
+
+    // 空文本不覆盖已有转录
+    expect(vcPillReducer(patched, transcript("t1", "")).transcript).toBe("打开计算器吧");
+
+    // 录音中不接受 accepted，避免旧回合劫持新录音
+    const recording = run([
+      { type: "vc_phase", payload: { phase: "recording" } },
+      accepted("t1", "s1"),
+    ]);
+    expect(recording.phase).toBe("recording");
+  });
+
+  it("snapshot_phase 只在本地 idle 时对齐；过期快照不得冲掉事件流已推进的状态", () => {
+    expect(
+      vcPillReducer(INITIAL_VC_PILL_STATE, {
+        type: "snapshot_phase",
+        payload: { phase: "idle" },
+      }),
+    ).toBe(INITIAL_VC_PILL_STATE);
+
+    const rec = vcPillReducer(INITIAL_VC_PILL_STATE, {
+      type: "snapshot_phase",
+      payload: { phase: "recording" },
+    });
+    expect(rec.phase).toBe("recording");
+
+    const err = vcPillReducer(INITIAL_VC_PILL_STATE, {
+      type: "snapshot_phase",
+      payload: { phase: "error", code: "VC_MIC_DENIED", message: "麦克风" },
+    });
+    expect(err.phase).toBe("error");
+    expect(err.error?.openSettings).toBe(true);
+
+    // 录音中收到过期 idle / error 快照：保持录音
+    expect(
+      vcPillReducer(rec, {
+        type: "snapshot_phase",
+        payload: { phase: "idle" },
+      }).phase,
+    ).toBe("recording");
+
+    // 已进入 working：过期 idle / finalizing / error 快照一律忽略
+    const working = run([transcript(), accepted()]);
+    for (const payload of [
+      { phase: "idle" },
+      { phase: "finalizing" },
+      { phase: "error", code: "VC_MIC_DENIED", message: "x" },
+    ] as const) {
+      expect(
+        vcPillReducer(working, { type: "snapshot_phase", payload }).phase,
+      ).toBe("working");
+    }
+  });
+
+  it("stopping 独立于字幕：状态更新不清停止态，stop_failed 恢复可再点，终态/accepted 收敛", () => {
+    const stopped = run([transcript(), accepted(), { type: "stop_requested" }]);
+    expect(stopped.stopping).toBe(true);
+
+    // 后端状态字幕更新不清 stopping
+    let s = vcPillReducer(stopped, {
+      type: "bot_turn_status",
+      sessionId: "s1",
+      status: "running",
+      detail: "正在思考",
+    });
+    expect(s.stopping).toBe(true);
+    expect(s.statusDetail).toBe("正在思考");
+
+    const failed = vcPillReducer(s, { type: "stop_failed" });
+    expect(failed.stopping).toBe(false);
+    expect(failed.statusDetail).toBeNull();
+    expect(failed.phase).toBe("working");
+
+    // 未停止 / 非 working 时 stop_failed 不改状态
+    expect(vcPillReducer(failed, { type: "stop_failed" })).toBe(failed);
+    expect(
+      vcPillReducer(run([transcript()]), { type: "stop_failed" }).phase,
+    ).toBe("sending");
+
+    // 各终态都清 stopping
+    const completed = vcPillReducer(stopped, {
+      type: "bot_turn_status",
+      sessionId: "s1",
+      status: "completed",
+    });
+    expect(completed.stopping).toBe(false);
+    const failedTurn = vcPillReducer(stopped, {
+      type: "turn_failed",
+      turnId: "t1",
+      message: "中断",
+    });
+    expect(failedTurn.stopping).toBe(false);
+    const rejected = vcPillReducer(stopped, {
+      type: "turn_rejected",
+      turnId: "t1",
+      reason: "busy",
+      message: "忙",
+      sessionId: "s1",
+    });
+    expect(rejected.stopping).toBe(false);
+
+    // 停止中不接受迟到的 vc-confirm
+    const confirming = vcPillReducer(stopped, {
+      type: "confirm_required",
+      id: "c1",
+      tool: "ui_click",
+      detail: "点击删除",
+      sessionId: "s1",
+      turnId: "t1",
+    });
+    expect(confirming.confirm).toBeNull();
+
+    // accepted 重试清 stopping
+    expect(vcPillReducer(stopped, accepted("t1", "s1")).stopping).toBe(false);
+  });
+
+  it("vc-confirm 归属校验：错会话/错回合忽略，confirm_resolved 只清匹配 id", () => {
+    const base = run([transcript(), accepted()]);
+    expect(
+      vcPillReducer(base, {
+        type: "confirm_required",
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击删除",
+        sessionId: "s2",
+        turnId: "t1",
+      }).confirm,
+    ).toBeNull();
+    expect(
+      vcPillReducer(base, {
+        type: "confirm_required",
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击删除",
+        sessionId: "s1",
+        turnId: "t0",
+      }).confirm,
+    ).toBeNull();
+
+    const s = vcPillReducer(base, {
+      type: "confirm_required",
+      id: "c1",
+      tool: "ui_click",
+      detail: "点击删除",
+      sessionId: "s1",
+      turnId: "t1",
+    });
+    expect(s.confirm?.id).toBe("c1");
+    expect(s.statusDetail).toBeNull();
+
+    // 旧 id 的 resolved 不清当前确认；匹配的才清
+    expect(vcPillReducer(s, { type: "confirm_resolved", id: "c0" }).confirm?.id).toBe(
+      "c1",
+    );
+    const resolved = vcPillReducer(s, { type: "confirm_resolved", id: "c1" });
+    expect(resolved.confirm).toBeNull();
+    expect(resolved.phase).toBe("working");
   });
 })

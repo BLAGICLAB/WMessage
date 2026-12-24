@@ -38,10 +38,16 @@ pub(crate) fn trace_shots_info_in(dir: &Path) -> std::io::Result<TraceShotsInfo>
         if !is_trace_shot(name) {
             continue;
         }
-        let meta = entry.metadata()?;
-        if !meta.is_file() {
+        // file_type 不跟随符号链接：坏链接 / 目录 / FIFO 直接跳过，不让整次统计报错
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
             continue;
         }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
         info.count += 1;
         info.bytes += meta.len();
     }
@@ -65,8 +71,10 @@ pub(crate) fn clear_trace_shots_in(dir: &Path) -> std::io::Result<u64> {
         if !is_trace_shot(name) {
             continue;
         }
-        let meta = entry.metadata()?;
-        if !meta.is_file() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
             continue;
         }
         std::fs::remove_file(entry.path())?;
@@ -151,6 +159,24 @@ mod tests {
             TraceShotsInfo { count: 0, bytes: 0 }
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 坏符号链接不能拖垮统计 / 清理（按链接本身跳过，不跟随目标）
+    #[cfg(unix)]
+    #[test]
+    fn broken_symlink_is_ignored() {
+        let dir = temp_dir("symlink");
+        std::fs::write(dir.join("wm-ui-ok.png"), b"12").expect("写留痕");
+        std::os::unix::fs::symlink(dir.join("missing-target.png"), dir.join("wm-ui-broken.png"))
+            .expect("建坏链接");
+        let info = trace_shots_info_in(&dir).expect("坏链接不得让统计报错");
+        assert_eq!(info, TraceShotsInfo { count: 1, bytes: 2 });
+        assert_eq!(clear_trace_shots_in(&dir).expect("清除"), 1);
+        assert!(
+            dir.join("wm-ui-broken.png").symlink_metadata().is_ok(),
+            "符号链接本身不删"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

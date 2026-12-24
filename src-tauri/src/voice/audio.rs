@@ -204,7 +204,7 @@ where
     T: cpal::SizedSample,
     f32: FromSample<T>,
 {
-    use cpal::traits::DeviceTrait;
+    use cpal::traits::{DeviceTrait, StreamTrait};
 
     let mut resampler = StreamResampler::new(rate);
     let err_cb = move |err| {
@@ -212,7 +212,7 @@ where
         // 关闭，管理者侧 recv 超时自然收尾
         log::warn!(target: "voice::audio", "采集流错误：{err}");
     };
-    device
+    let stream = device
         .build_input_stream(
             config,
             move |data: &[T], _| {
@@ -233,7 +233,11 @@ where
             err_cb,
             None,
         )
-        .map_err(|e| format!("打开采集流失败：{e}"))
+        .map_err(|e| format!("打开采集流失败：{e}"))?;
+    // WASAPI 的流建好时处于暂停态（playing=false），必须显式 play() 才
+    // AudioClient::Start；不调会静默产空帧。CoreAudio 建流即启动，play 幂等。
+    stream.play().map_err(|e| format!("启动采集流失败：{e}"))?;
+    Ok(stream)
 }
 
 /// 一帧 PCM 的归一化电平（RMS × 增益，夹到 0..1）；空帧记为 0
@@ -529,6 +533,24 @@ mod tests {
             !src.contains(concat!("SampleFormat::F32 => devi", "ce")),
             "不得再把非 F32 设备拒之门外（旧 match 分支）"
         );
+    }
+
+    /// 接线守卫：建流后必须显式 play()——WASAPI 建流默认暂停，不启动会恒空
+    #[test]
+    fn capture_stream_must_call_play_after_build() {
+        let src = include_str!("audio.rs");
+        let body = src
+            .split("fn build_input_stream<T>")
+            .nth(1)
+            .and_then(|s| s.split("/// 一帧 PCM 的归一化电平").next())
+            .expect("build_input_stream 必须存在");
+        assert!(
+            body.contains("StreamTrait"),
+            "必须引入 cpal::traits::StreamTrait 才能调用 play"
+        );
+        let build = body.find("build_input_stream(").expect("必须建流");
+        let play = body.find(".play()").expect("建流后必须调用 play()");
+        assert!(build < play, "play() 必须在 build_input_stream 之后调用");
     }
 
     fn rms_i16(samples: &[i16]) -> f64 {

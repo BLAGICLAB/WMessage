@@ -44,9 +44,11 @@ let rectSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   mocks.handlers.clear();
   mocks.invokeMock.mockReset();
-  mocks.invokeMock.mockImplementation(async (cmd: string) =>
-    cmd === "vc_state" ? { phase: "idle" } : null,
-  );
+  mocks.invokeMock.mockImplementation(async (cmd: string) => {
+    if (cmd === "vc_state") return { phase: "idle" };
+    if (cmd === "vc_stop") return 1;
+    return null;
+  });
   rectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue({
@@ -108,7 +110,7 @@ describe("VcPillWindow", () => {
     expect(mocks.invokeMock).toHaveBeenCalledWith("vc_cancel");
   });
 
-  it("执行中停止调 bot_stop，在主窗口查看调 vc_pill_open_main 并带会话号", async () => {
+  it("执行中停止调 vc_stop，在主窗口查看调 vc_pill_open_main 并带会话号", async () => {
     render(<VcPillWindow />);
     await screen.findByRole("button", { name: "语音操控：待命中" });
     emit("vc-transcript-ready", { turnId: "t1", text: "帮我整理桌面" });
@@ -121,7 +123,7 @@ describe("VcPillWindow", () => {
     await user.click(
       await screen.findByRole("button", { name: "停止生成" }),
     );
-    expect(mocks.invokeMock).toHaveBeenCalledWith("bot_stop", {
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_stop", {
       sessionId: "s1",
     });
 
@@ -227,6 +229,29 @@ describe("VcPillWindow", () => {
       qid: "elicit:1",
       text: "",
     });
+  });
+
+  it("vc_stop 返回 0 时恢复停止按钮可再次点击，不卡在正在停止…", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_state") return { phase: "idle" };
+      if (cmd === "vc_stop") return 0;
+      return null;
+    });
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我整理桌面" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我整理桌面",
+    });
+    const user = userEvent.setup();
+    const stop = await screen.findByRole("button", { name: "停止生成" });
+    await user.click(stop);
+    await waitFor(() => {
+      expect(stop).toBeEnabled();
+    });
+    expect(screen.queryByText("正在停止…")).toBeNull();
   });
 
   it("流式增量与工具字幕不直接触发 vc_pill_resize（回复区固定高度内部滚动）", async () => {

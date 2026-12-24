@@ -176,7 +176,7 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 
 ### 4.4 屏幕上下文
 
-- **取哪个窗口**：前台应用的主窗口（沿用 `list_windows` 的枚举，排除本进程窗口）。
+- **取哪个窗口**：前台应用的主窗口（沿用 `list_windows` 的枚举，排除本进程窗口）。当前台是 wmessage 自己的窗口或没有外部前台窗口（桌面无窗口 / 锁屏）时，不读自身界面也不报错：本轮跳过屏幕上下文（`vc.capture_skipped` 的 `reason=own_window` / `no_foreground`，并给模型一段无上下文说明与 `list_windows` / `open_url` 指引），语音回合照常继续。
 - **树文本**：沿用 `ui_inspect` 的行格式（`id | 角色 | 标题 | 值 | …`），由会话内部装配，上限 150 行 / 6000 字符。裁剪顺序：先去掉没有标题也不可触发的容器节点，再按深度与版面位置截断；标出当前焦点控件。
 - **截图**：只截前台窗口，缩放到最宽 1280 像素，编码为 PNG，**只在内存里**。macOS 走 `screencapture -l <窗口号>`（需先把 `pid:序号` 形式的窗口 id 对应到系统的窗口编号），Windows 走进程内的窗口截图接口。两者在 Phase 0 实测耗时。
 - **什么时候截**：首轮必截一张；之后每个改动类动作结束截一张作为「后截图」返回给模型；两轮之间树没有变化时不重复截图。
@@ -330,11 +330,11 @@ vc_clear_shots(sessionId) -> n                      // 删除该会话的留痕�
 
 ### 6.2 事件（前端，kebab-case，经 `app.emit` + `useTauriListen`）
 
-已落地（阶段 A）：`vc-state`（状态迁移 + 原因）、`vc-transcript-ready { turnId, text }`、主窗口→浮窗桥事件 `vc-turn-accepted { turnId, sessionId, text }` / `vc-turn-rejected { turnId, reason, message, sessionId? }` / `vc-turn-failed { turnId, message }`、`vc-open-settings`（浮窗→主窗口深链设置）；回复与动作字幕复用既有 `bot-chat-delta` / `bot-tool*` / `bot-turn-status` / `bot-chat-report` / `bot-msg-upserted`（按 `sessionId` + `seq` 投影）。已落地（阶段 B）：`vc-level { level }`（录音实时电平 0..1，约 20Hz）、`vc-stop-requested`（同热键停止，后端→浮窗）、`vc-auto-collapse { enabled }`（自动收起开关变化，后端→浮窗）。已落地（浮窗提问卡，2026-12-24）：复用既有 `bot-ask`（题干/why/options/assumption，MCP elicitation 带 `source: "mcp_elicit"`）与 `bot-ask-resolved`（action ∈ answer/assume/dismiss/expired），浮窗按信封 `sessionId` + `questionId` 投影；应答走既有命令 `ask_respond` / `elicit_respond`。已落地（批次执行，2026-12-24）：`bot-ui-step { sessionId, index, total, action, status, detail }`（`ui_batch` 每步进度，先 `running` 再终态 `ok / warn / failed / denied / skipped`，由 `emit_recorded` 广播，浮窗映射为逐步字幕）。规划中未实现：`vc-partial`（临时识别文字）、`vc-caption`（独立动作字幕通道，当前由 `bot-tool*` 投影）、`vc-confirm`、`vc-error`（前置/ASR 错误当前走 `vc-state error`）。
+已落地（阶段 A）：`vc-state`（状态迁移 + 原因）、`vc-transcript-ready { turnId, text }`、主窗口→浮窗桥事件 `vc-turn-accepted { turnId, sessionId, text }` / `vc-turn-rejected { turnId, reason, message, sessionId? }` / `vc-turn-failed { turnId, message }`、`vc-open-settings`（浮窗→主窗口深链设置）；回复与动作字幕复用既有 `bot-chat-delta` / `bot-tool*` / `bot-turn-status` / `bot-chat-report` / `bot-msg-upserted`（按 `sessionId` + `seq` 投影）。已落地（阶段 B）：`vc-level { level }`（录音实时电平 0..1，约 20Hz）、`vc-stop-requested`（同热键停止，后端→浮窗）、`vc-auto-collapse { enabled }`（自动收起开关变化，后端→浮窗）。已落地（浮窗提问卡，2026-12-24）：复用既有 `bot-ask`（题干/why/options/assumption，MCP elicitation 带 `source: "mcp_elicit"`）与 `bot-ask-resolved`（action ∈ answer/assume/dismiss/expired），浮窗按信封 `sessionId` + `questionId` 投影；应答走既有命令 `ask_respond` / `elicit_respond`。已落地（批次执行，2026-12-24）：`bot-ui-step { sessionId, index, total, action, status, detail }`（`ui_batch` 每步进度，先 `running` 再终态 `ok / warn / failed / denied / skipped`，由 `emit_recorded` 广播，浮窗映射为逐步字幕）。已落地（确认链路，2026-12-25）：`vc-confirm { id, tool, detail, sessionId, turnId }`（详情已脱敏：`ui_type` 输入内容隐去）与 `vc-confirm-resolved { id }`（确认结束清除浮窗待确认）；停止命令 `vc_stop(sessionId) -> n`（返回生效停止数，0 时浮窗恢复可再点）。规划中未实现：`vc-partial`（临时识别文字）、`vc-caption`（独立动作字幕通道，当前由 `bot-tool*` 投影）、`vc-error`（前置/ASR 错误当前走 `vc-state error`）。
 
 ### 6.3 审计事件（dotted，经 `audit_log`，落地时进 `docs/acceptance/event-names.md` 白名单）
 
-`vc.enable_toggle`、`vc.hotkey_change`（只记格式化键位字符串）、`vc.auto_collapse_change`（自动收起开关变化，仅翻转时记 `enabled` + `user`）、`vc.session_start`、`vc.session_stop`、`vc.turn`（原话字数、耗时、动作数）、`vc.confirm_required`（类别、应用名）、`vc.scope_denied`（工具名）、`vc.capture_skipped`（原因）、`vc.pause_override`、`vc.stop_hotkey`、`vc.budget_exhausted`、`vc.probe_model`。生产语音回合已落地 `vc.turn_start`（`session` + `chars`）与 `vc.capture_skipped`（`session`；未取到前台窗口截图时），只记元数据，不记识别文本。
+`vc.enable_toggle`、`vc.hotkey_change`（只记格式化键位字符串）、`vc.auto_collapse_change`（自动收起开关变化，仅翻转时记 `enabled` + `user`）、`vc.session_start`、`vc.session_stop`、`vc.turn`（原话字数、耗时、动作数）、`vc.confirm_required`（类别、应用名）、`vc.scope_denied`（工具名）、`vc.capture_skipped`（`reason`：`screenshot_unavailable` / `own_window` / `no_foreground`）、`vc.pause_override`、`vc.stop_hotkey`、`vc.budget_exhausted`、`vc.probe_model`。生产语音回合已落地 `vc.turn_start`（`session` + `chars`）与 `vc.capture_skipped`（`session` + `reason`；未取到截图、焦点在 wmessage 自身窗口跳过、或桌面无外部前台窗口时），只记元数据，不记识别文本。
 
 ### 6.4 错误码（进 `CommandErrorCode` 枚举，文案集中单源）
 
@@ -431,7 +431,7 @@ vc_clear_shots(sessionId) -> n                      // 删除该会话的留痕�
 |---|---|---|
 | **Phase 0 探针** | ① 复用语音输入方案的探针结论（采集、VAD、识别延迟）；② 前台窗口截图在两平台的耗时与正确性；③ 三类应用（原生、Electron、浏览器）的树规模与读取耗时；④ 两个候选视觉模型的「一步」延迟与选控件准确率（20 个真实点按）；⑤ `ui_key` / `ui_scroll` 的前台与焦点行为；⑥ 热键松开事件与停止热键注册（不与现有三键冲突）；⑦ 鼠标抢占的误报率；⑧ 打包版权限弹窗与 ad-hoc 重签名后的权限失效；⑨ 安全输入能否检出；⑩ 锁屏检测方式；⑪ 单轮成本实测 | 全部有实测记录；「说完到第一个动作」中位数 ≤ 8 秒才进第一期，否则回 D-1 重选 |
 | **Phase 1 按住说话** | `voice/` 内核（语音输入方案 Phase 1 的采集、VAD、识别部分）→ `vc/` 骨架、状态胶囊、上下文装配、视觉探针、`ui_key` / `ui_scroll`、范围闸 / 预算闸 / 不可逆确认、设置分区、停止键与停止热键、留痕清除 | §9.3 卡 1–4、7–13 |
-| **Phase 2 免提会话** | 自动断句、插话改需求、鼠标抢占暂停、遮蔽名单前台切换暂停、静置自动结束、托盘执行中态 | 卡 5–6、14 |
+| **Phase 2 免提会话** | 自动断句、插话改需求、鼠标抢占暂停、遮蔽名单前台切换暂停（工具层拦截已落地：按下热键/装配上下文/窗口工具/截图/动作反馈/窗口列表逐次复检并 fail-closed；前台切换自动暂停仍待 Phase 2）、静置自动结束、托盘执行中态 | 卡 5–6、14 |
 | **Phase 3 体验** | 系统级悬浮窗（含 macOS 原生补丁）、清除与诊断完善 | 悬浮窗在全屏应用之上可见、不抢焦点、点击穿透 |
 | **后续评估** | 本地命令词快车道（切应用、滚动、关窗口不经过模型）、语音应答确认、语音播报、屏上标注、坐标点击、端到端实时语音接口（D-1 的 B 路线） | 另立方案 |
 

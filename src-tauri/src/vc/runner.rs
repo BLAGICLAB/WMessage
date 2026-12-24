@@ -2,8 +2,9 @@
 //!
 //! 生产入口是 `begin_vc_turn`：在聊天命令（`bot_chat_entry`）收到语音回合
 //! 标识后、用户行落库前调用——前置检查（非空转录 / UI 自动化总开关）→
-//! 装配屏幕上下文（前台窗口树 + 尽力截图）→ 登记语音会话 → 清零动作预算
-//! → 暂存屏幕上下文文本与截图。**检查全过了才登记**：Err 路径零副作用。
+//! 装配屏幕上下文（前台窗口树 + 尽力截图；无外部前台窗口时跳过并给模型
+//! 无上下文说明）→ 登记语音会话 → 清零动作预算 → 暂存屏幕上下文文本与截图。
+//! **检查全过了才登记**：Err 路径零副作用。
 //!
 //! 返回的 guard 由聊命令持有到回合结束：Drop 注销语音会话，并清掉发送链
 //! 没取走的截图 / 屏幕上下文槽（错误路径不遗漏）。
@@ -38,20 +39,41 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
     if !crate::ui::ui_enabled(app).await {
         return Err("语音操控以「允许机器人操作桌面界面」开关为前置：请先到设置页打开它。".into());
     }
-    let ctx = context::assemble(app).await?;
+    let outcome = context::assemble(app).await?;
     crate::vc::register_vc_session(session_id);
     crate::vc::reset_turn_budget(session_id);
-    if let Some(png) = &ctx.screenshot_png {
-        context::stage_pending_shot(session_id, png.clone());
-    } else {
-        crate::audit::write_event(
-            app,
-            crate::audit::AuditLevel::Info,
-            "vc.capture_skipped",
-            &[("session", session_id.to_string())],
-        );
+    match outcome {
+        context::ContextOutcome::Ready(ctx) => {
+            if let Some(png) = &ctx.screenshot_png {
+                context::stage_pending_shot(session_id, png.clone());
+            } else {
+                crate::audit::write_event(
+                    app,
+                    crate::audit::AuditLevel::Info,
+                    "vc.capture_skipped",
+                    &[
+                        ("session", session_id.to_string()),
+                        ("reason", "screenshot_unavailable".into()),
+                    ],
+                );
+            }
+            context::stage_pending_context(session_id, context::format_screen_context(&ctx));
+        }
+        context::ContextOutcome::Skipped(reason) => {
+            // 焦点在 wmessage 自己窗口 / 桌面无外部窗口：不读任何界面，回合照常
+            // 继续，给模型说明如何改用窗口清单定位目标
+            crate::audit::write_event(
+                app,
+                crate::audit::AuditLevel::Info,
+                "vc.capture_skipped",
+                &[
+                    ("session", session_id.to_string()),
+                    ("reason", reason.as_str().to_string()),
+                ],
+            );
+            context::stage_pending_context(session_id, context::format_skipped_context(reason));
+        }
     }
-    context::stage_pending_context(session_id, context::format_screen_context(&ctx));
     crate::audit::write_event(
         app,
         crate::audit::AuditLevel::Info,
@@ -89,6 +111,11 @@ mod tests {
         assert!(
             body.contains("stage_pending_shot") && body.contains("stage_pending_context"),
             "begin 必须暂存本轮截图与屏幕上下文文本"
+        );
+        assert!(
+            body.contains("ContextOutcome::Ready(ctx)")
+                && body.contains("ContextOutcome::Skipped(reason)"),
+            "begin 必须分别处理有上下文与跳过两种情况"
         );
         let guard = src
             .split("impl Drop for VcTurnGuard")

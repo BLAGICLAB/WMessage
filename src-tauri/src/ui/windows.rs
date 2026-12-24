@@ -151,6 +151,21 @@ fn is_foreground(hwnd: HWND) -> bool {
     fg == hwnd
 }
 
+/// 前台窗口是不是本进程的窗口（wmessage 自己）
+///
+/// 与 macOS 同口径：`list_windows` 剔除本进程窗口后清单里没有 focused 项，
+/// 调用方用它区分「用户在 wmessage 里说话」与「无前台窗口 / 锁屏」。
+pub fn own_window_is_foreground() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    let _ = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
 /// 激活窗口（还原 + 置前）
 pub fn activate_window(window_id: &str) -> Result<(), String> {
     let _com = ComGuard::new()?;

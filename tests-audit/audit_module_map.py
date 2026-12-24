@@ -25,16 +25,20 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src-tauri/src"
 ARCH_DOC = ROOT / "docs/rust-bot-architecture.md"
 
-# 模块树条目：`├── bot/registry.rs (716)` / `│   prompts/system.rs ...`
-# 组 1 = 缩进前缀（分层用）、组 2 = 文件名或相对路径、组 3 = 行数标注（可为 None）
-TREE_ENTRY_RE = re.compile(
-    r"^([│├└─ ]*)──\s+([A-Za-z_0-9/]+\.rs)(?:\s*\((\d+)(?:行)?\))?", re.M
-)
+# 模块树行：`├── bot/registry.rs (716)` / `│   prompts/system.rs ...`
+# 组 1 = 缩进前缀（分层用）、组 2 = 条目与描述的分隔后正文
+TREE_LINE_RE = re.compile(r"^([│├└─ ]*)──\s+(.*)$", re.M)
+# 一行开头的条目列表：`a.rs (12) + b.rs (34)`，只有开头的并列条目算文件，
+# 后面的描述文字（可能提到别的 .rs）不再当条目解析
+TREE_ENTRY_RE = re.compile(r"([A-Za-z_0-9/]+\.rs)(?:\s*\((\d+)(?:行)?\))?")
+TREE_ENTRY_SEP_RE = re.compile(r"\s*\+\s*")
 # §6.4 源文件清单条目：`- `bot/registry.rs``
 SECTION_6_4_RE = re.compile(r"^- `([A-Za-z_0-9/]+\.rs)`", re.M)
 # 文档开头的散文数字：「共 155 个文件、约 11.2 万行」
 PROSE_FILES_RE = re.compile(r"共\s*(\d+)\s*个文件")
 PROSE_LINES_RE = re.compile(r"约\s*([\d.]+)\s*万行")
+# §6.4 开头：「`src-tauri/src/` 实际 400 个 `.rs` 文件」
+SECTION_6_4_FILES_RE = re.compile(r"实际\s*(\d+)\s*个\s*`?\.rs`?\s*文件")
 # lib.rs / 子模块 mod.rs 的模块声明
 MOD_DECL_RE = re.compile(r"^\s*(?:pub(?:\(crate\))? )?mod ([a-z_0-9]+);", re.M)
 
@@ -44,13 +48,34 @@ def doc_text():
     return ARCH_DOC.read_text()
 
 
+def _tree_line_entries(tail):
+    """解析一行树条目开头的并列文件：`a.rs (12) + b.rs (34)`。
+
+    旧实现每行只认第一个 `.rs`，`a.rs (NNN) + b.rs (NNN)` 这类并列条目的
+    行数标注与存在性全部漏检；而描述文字里的 `.rs` 引用不能被当条目。
+    """
+    entries = []
+    pos = 0
+    while True:
+        m = TREE_ENTRY_RE.match(tail, pos)
+        if not m:
+            break
+        entries.append((m.group(1), m.group(2)))
+        pos = m.end()
+        sep = TREE_ENTRY_SEP_RE.match(tail, pos)
+        if not sep:
+            break
+        pos = sep.end()
+    return entries
+
+
 def tree_entries():
     """解析文档模块树里的 `── xxx.rs` 条目。返回裸名（不带目录前缀）。
 
-    Phase 0.6 保守选择：保留原 regex 行为，不推栈、不拼层。
+    Phase 0.6 保守选择：不推栈、不拼层。
     拆出子目录里的同名文件由 `resolve_entry()` 走「同名就近」匹配。
     """
-    return [m.group(2) for m in TREE_ENTRY_RE.finditer(doc_text())]
+    return [name for _, name, _ in tree_entry_rows()]
 
 
 def tree_entry_rows():
@@ -59,7 +84,12 @@ def tree_entry_rows():
     行数标注只有部分条目有（`── bot.rs (116)`），没有就是没写——不是过期，
     对拍时跳过，否则这条断言会退化成「逼全树补行数」的格式门禁。
     """
-    return [(m.group(1), m.group(2), m.group(3)) for m in TREE_ENTRY_RE.finditer(doc_text())]
+    rows = []
+    for line in TREE_LINE_RE.finditer(doc_text()):
+        prefix = line.group(1)
+        for name, annotated in _tree_line_entries(line.group(2)):
+            rows.append((prefix, name, annotated))
+    return rows
 
 
 def resolve_entry(name):
@@ -221,6 +251,12 @@ def test_prose_file_and_line_counts_match_reality():
     actual_wan = round(actual_lines / 10000, 1)
     assert written_wan == actual_wan, (
         f"文档写约 {written_wan} 万行，实际 {actual_lines} 行（{actual_wan} 万）"
+    )
+    # §6.4 开头那句「实际 N 个 .rs 文件」同样是给读者的入口数字，须一并可校验
+    m_sec = SECTION_6_4_FILES_RE.search(doc_text())
+    assert m_sec, "§6.4 没写「实际 N 个 .rs 文件」——数字必须可被校验"
+    assert int(m_sec.group(1)) == actual_files, (
+        f"§6.4 写 {m_sec.group(1)} 个 .rs 文件，实际 {actual_files}"
     )
 
 

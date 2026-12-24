@@ -84,6 +84,8 @@ export type VcPillState = {
   ask: VcPillAsk | null;
   /** 当前待确认动作（浮窗转待确认，主窗口弹确认窗） */
   confirm: VcPillConfirm | null;
+  /** 已请求停止、等待后端收敛：独立于 statusDetail，不被工具/状态字幕清掉 */
+  stopping: boolean;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -104,6 +106,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   handshakePending: false,
   ask: null,
   confirm: null,
+  stopping: false,
 };
 
 export type VcPillAction =
@@ -120,7 +123,17 @@ export type VcPillAction =
   | { type: "turn_failed"; turnId: string; message: string }
   | { type: "handshake_timeout"; turnId: string }
   | { type: "stop_requested" }
-  | { type: "confirm_required"; id: string; tool: string; detail: string }
+  | { type: "stop_failed" }
+  | { type: "snapshot_phase"; payload: VcPhasePayload }
+  | {
+      type: "confirm_required";
+      id: string;
+      tool: string;
+      detail: string;
+      sessionId?: string | null;
+      turnId?: string | null;
+    }
+  | { type: "confirm_resolved"; id: string }
   | {
       type: "bot_delta";
       sessionId: string;
@@ -247,6 +260,25 @@ function matchesTurn(
   return !voiceTurnId || state.turnId === voiceTurnId;
 }
 
+/** 需要打开设置页处理的错误码（大小写兼容 CommandErrorCode 与手写 code）：
+ *  模型 / 权限 / 前后置开关 / 遮蔽名单 / VAD 类才引导去设置；
+ *  no_speech / turn_pending 等有别的出路，不把用户往设置页推 */
+const SETTINGS_ERROR_CODES = new Set([
+  "vc_disabled",
+  "vc_ui_automation_off",
+  "vc_mic_denied",
+  "vc_model_unavailable",
+  "vc_hotkey_taken",
+  "blocked_app",
+  "blocklist_unavailable",
+  "vad_unavailable",
+  "asr_unavailable",
+]);
+
+function errorOpensSettings(code: string): boolean {
+  return SETTINGS_ERROR_CODES.has(code.trim().toLowerCase());
+}
+
 function terminalOutcome(status: string): VcPillOutcome {
   if (status === "completed") return "completed";
   if (status === "interrupted") return "interrupted";
@@ -304,11 +336,42 @@ export function vcPillReducer(
       return {
         ...fresh(),
         phase: "error",
-        error: { code: p.code, message: p.message, openSettings: true },
+        error: {
+          code: p.code,
+          message: p.message,
+          openSettings: errorOpensSettings(p.code),
+        },
       };
+    }
+    case "snapshot_phase": {
+      // 挂载快照只做初始对齐：本地已有状态（录音/识别/发送/工作/终态）时
+      // 一律忽略，过期快照不得冲掉事件流里刚到的状态
+      if (state.phase !== "idle") return state;
+      const p = action.payload;
+      if (p.phase === "recording") return { ...fresh(), phase: "recording" };
+      if (p.phase === "finalizing") return { ...fresh(), phase: "finalizing" };
+      if (p.phase === "error") {
+        return {
+          ...fresh(),
+          phase: "error",
+          error: {
+            code: p.code,
+            message: p.message,
+            openSettings: errorOpensSettings(p.code),
+          },
+        };
+      }
+      return state;
     }
     case "transcript": {
       if (!action.turnId || typeof action.text !== "string") return state;
+      // accepted 先到（同一回合已进 working / sending）：只补转录文本，不再重置阶段
+      if (
+        state.turnId === action.turnId &&
+        (state.phase === "working" || state.phase === "sending")
+      ) {
+        return { ...state, transcript: action.text || state.transcript };
+      }
       return {
         ...fresh(),
         phase: "sending",
@@ -318,10 +381,16 @@ export function vcPillReducer(
       };
     }
     case "turn_accepted": {
-      if (state.turnId !== action.turnId) return state;
+      if (!action.turnId) return state;
       const fromTimeout =
         state.phase === "error" && state.error?.reason === "handshake_timeout";
+      // 乱序兜底：accepted 可能先于 transcript 到达（此时停在 idle/finalizing），
+      // 直接进 working，转录文本用 action.text 兜住；录音中不接受，避免劫持新录音
+      const fromIdleOrFinalizing =
+        state.phase === "idle" || state.phase === "finalizing";
+      if (!fromIdleOrFinalizing && state.turnId !== action.turnId) return state;
       if (
+        !fromIdleOrFinalizing &&
         state.phase !== "sending" &&
         state.phase !== "working" &&
         !fromTimeout
@@ -331,9 +400,11 @@ export function vcPillReducer(
       return {
         ...state,
         phase: "working",
+        turnId: action.turnId,
         sessionId: action.sessionId,
         transcript: state.transcript || action.text,
         handshakePending: false,
+        stopping: false,
         error: null,
         reply: fromTimeout ? "" : state.reply,
         final: fromTimeout ? false : state.final,
@@ -355,6 +426,7 @@ export function vcPillReducer(
         phase: "error",
         sessionId: action.sessionId ?? state.sessionId,
         handshakePending: false,
+        stopping: false,
         reply: "",
         caption: null,
         activeToolId: null,
@@ -387,6 +459,7 @@ export function vcPillReducer(
         ...state,
         phase: "done",
         handshakePending: false,
+        stopping: false,
         awaitingFinal: false,
         outcome: "failed",
         detail: action.message || null,
@@ -417,13 +490,21 @@ export function vcPillReducer(
       if (state.phase !== "working") return state;
       return {
         ...state,
+        stopping: true,
         caption: null,
         statusDetail: "正在停止…",
         confirm: null,
       };
     }
+    case "stop_failed": {
+      if (state.phase !== "working" || !state.stopping) return state;
+      return { ...state, stopping: false, statusDetail: null };
+    }
     case "confirm_required": {
-      if (state.phase !== "working") return state;
+      if (state.phase !== "working" || state.stopping) return state;
+      // 带归属的确认只认当前回合：上一轮迟到的 vc-confirm 不得让浮窗转待确认
+      if (action.sessionId && action.sessionId !== state.sessionId) return state;
+      if (action.turnId && action.turnId !== state.turnId) return state;
       const tool = action.tool.trim();
       if (!action.id || !tool) return state;
       return {
@@ -435,6 +516,10 @@ export function vcPillReducer(
         },
         statusDetail: null,
       };
+    }
+    case "confirm_resolved": {
+      if (!state.confirm || state.confirm.id !== action.id) return state;
+      return { ...state, confirm: null };
     }
     case "bot_delta": {
       if (state.phase !== "working" || state.final) return state;
@@ -583,6 +668,7 @@ export function vcPillReducer(
           caption: null,
           activeToolId: null,
           statusDetail: null,
+          stopping: false,
           ask: null,
           confirm: null,
           awaitingFinal: !state.final,
@@ -686,7 +772,7 @@ export function useVcPillState() {
     invoke<VcPhasePayload>("vc_state")
       .then((s) => {
         if (!cancelled && s && typeof s === "object" && "phase" in s) {
-          dispatch({ type: "vc_phase", payload: s });
+          dispatch({ type: "snapshot_phase", payload: s });
         }
       })
       .catch(() => {});
@@ -731,19 +817,29 @@ export function useVcPillState() {
   useTauriListen<unknown>("vc-stop-requested", () => {
     dispatch({ type: "stop_requested" });
   });
-  useTauriListen<{ id?: unknown; tool?: unknown; detail?: unknown }>(
-    "vc-confirm",
-    (p) => {
-      if (p && typeof p.id === "string" && typeof p.tool === "string") {
-        dispatch({
-          type: "confirm_required",
-          id: p.id,
-          tool: p.tool,
-          detail: typeof p.detail === "string" ? p.detail : "",
-        });
-      }
-    },
-  );
+  useTauriListen<{
+    id?: unknown;
+    tool?: unknown;
+    detail?: unknown;
+    sessionId?: unknown;
+    turnId?: unknown;
+  }>("vc-confirm", (p) => {
+    if (p && typeof p.id === "string" && typeof p.tool === "string") {
+      dispatch({
+        type: "confirm_required",
+        id: p.id,
+        tool: p.tool,
+        detail: typeof p.detail === "string" ? p.detail : "",
+        sessionId: typeof p.sessionId === "string" ? p.sessionId : null,
+        turnId: typeof p.turnId === "string" ? p.turnId : null,
+      });
+    }
+  });
+  useTauriListen<{ id?: unknown }>("vc-confirm-resolved", (p) => {
+    if (p && typeof p.id === "string") {
+      dispatch({ type: "confirm_resolved", id: p.id });
+    }
+  });
   useTauriListen<{ turnId?: unknown; text?: unknown }>(
     "vc-transcript-ready",
     (p) => {

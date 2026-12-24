@@ -402,6 +402,16 @@ fn foreground_matches(
         && same_window_by_title(target_title, focused_title)
 }
 
+/// 前台应用是不是本进程（wmessage 自己）
+///
+/// `list_windows` 把本进程的窗口剔出清单，焦点在 wmessage 自己的窗口上时
+/// 清单里不会有任何 focused 项——调用方需要据此区分「用户在 wmessage 里说话」
+/// 与「锁屏 / 无窗口」，不能当成故障。
+pub fn own_window_is_foreground() -> bool {
+    let front = frontmost_app_pid();
+    front > 0 && front == std::process::id() as i32
+}
+
 /// 前台应用的 pid（拿不到就是 0——不等于任何真实 pid，等于「不在前台」）
 fn frontmost_app_pid() -> i32 {
     use objc2_app_kit::NSWorkspace;

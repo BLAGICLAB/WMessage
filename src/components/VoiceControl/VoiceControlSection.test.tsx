@@ -54,6 +54,8 @@ beforeEach(() => {
     if (cmd === "vc_request_mic_permission") return "granted";
     if (cmd === "vc_hotkey_get") return hotkeyInfo;
     if (cmd === "vc_auto_collapse_get") return false;
+    if (cmd === "vc_blocklist_get") return [];
+    if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
     return null;
   });
   mocks.listenMock.mockReset();
@@ -272,6 +274,8 @@ describe("VoiceControlSection", () => {
       if (cmd === "vc_mic_permission") return "granted";
       if (cmd === "vc_hotkey_get") return hotkeyInfo;
       if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
       return null;
     });
     render(
@@ -630,6 +634,8 @@ describe("VoiceControlSection", () => {
       if (cmd === "vc_hotkey_get") return hotkeyInfo;
       if (cmd === "vc_auto_collapse_get") return false;
       if (cmd === "vc_auto_collapse_set") throw new Error("磁盘只读");
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
       return null;
     });
     render(
@@ -648,6 +654,116 @@ describe("VoiceControlSection", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("磁盘只读");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(toggle).toHaveTextContent("已关闭");
+  });
+
+  it("遮蔽名单读取失败：显示错误与重试，空文本时禁止保存，输入名单可覆盖保存修复", async () => {
+    let fail = true;
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") {
+        if (fail) throw new Error("名单文件损坏");
+        return ["Finder"];
+      }
+      if (cmd === "vc_blocklist_set") {
+        expect(args).toEqual({ apps: ["Finder", "微信"] });
+        return ["Finder", "微信"];
+      }
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("名单文件损坏");
+    const save = screen.getByRole("button", { name: "保存名单" });
+    expect(save).toBeDisabled();
+
+    // 读取失败时可直接输入完整名单覆盖保存修复
+    const area = screen.getByLabelText("遮蔽名单") as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "Finder\n微信" } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    expect(await screen.findByText("已保存")).toBeInTheDocument();
+    expect(screen.getByText("生效 2 个应用")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("遮蔽名单读取失败后点重试恢复列表", async () => {
+    let fail = true;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") {
+        if (fail) throw new Error("读取失败");
+        return ["微信"];
+      }
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取失败");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("遮蔽名单") as HTMLTextAreaElement).value,
+      ).toBe("微信");
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("清除留痕截图后刷新统计失败：给出部分成功提示而不静默", async () => {
+    let cleared = false;
+    let infoCalls = 0;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") {
+        infoCalls += 1;
+        if (cleared) throw new Error("磁盘读取失败");
+        return { count: 2, bytes: 2048 };
+      }
+      if (cmd === "vc_trace_shots_clear") {
+        cleared = true;
+        return 2;
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const clear = await screen.findByRole("button", { name: "清除留痕截图" });
+    await waitFor(() => expect(clear).toBeEnabled());
+    fireEvent.click(clear);
+    expect(
+      await screen.findByText("已清除 2 张，但刷新统计失败，请重试"),
+    ).toBeInTheDocument();
+    expect(infoCalls).toBeGreaterThanOrEqual(2);
   });
 
   it("开关从关到开时刷新热键注册状态", async () => {

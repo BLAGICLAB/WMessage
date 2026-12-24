@@ -39,8 +39,9 @@ const IRREVERSIBLE_WORDS_EN: &[&str] = &[
 /// 整词 / 整短语匹配：按非词字符切词，再检查连续词窗口（不做正则，
 /// 避开 Unicode 词边界的坑）
 fn contains_word(hay: &str, needle: &str) -> bool {
+    // 下划线也是词边界（send_now / send_message 的 send 必须命中断词表）
     let words: Vec<&str> = hay
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
     let target: Vec<&str> = needle.split_whitespace().collect();
@@ -113,6 +114,15 @@ mod tests {
         }
         assert!(!action_is_irreversible("草稿"), "普通词不命中");
         assert!(!action_is_irreversible("新建邮件"), "普通词不命中");
+    }
+
+    /// 下划线分隔的英文标识符也要命中（send_now / send_message）
+    #[test]
+    fn underscores_are_word_boundaries() {
+        assert!(action_is_irreversible("send_now"));
+        assert!(action_is_irreversible("send_message"));
+        assert!(action_is_irreversible("btn_delete_all"));
+        assert!(!action_is_irreversible("sendto"));
     }
 
     /// 英文不可逆词：整词命中、大小写不敏感、不误伤子串

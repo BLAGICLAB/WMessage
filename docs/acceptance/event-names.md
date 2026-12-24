@@ -277,6 +277,7 @@
 - `vc.auto_collapse_change`
 - `vc.blocked_app_skip`
 - `vc.blocklist_change`
+- `vc.blocklist_unavailable`
 - `vc.capture_skipped`
 - `vc.confirm_required`
 - `vc.enable_toggle`
@@ -352,3 +353,4 @@
 - `vc-turn-failed`
 - `vc-open-settings`
 - `vc-confirm`
+- `vc-confirm-resolved`

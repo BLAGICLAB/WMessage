@@ -83,6 +83,7 @@ DOCS = [
     ROOT / "docs/realmachine-c11-batch33-2026-12-23.md",
     ROOT / "docs/realmachine-c11-batch34-2026-12-24.md",
     ROOT / "docs/realmachine-windows-v070-2026-12-24.md",
+    ROOT / "docs/realmachine-voice-2026-12-25.md",
     ROOT / "docs/WORK-ITEM-REDESIGN-PLAN-2026-11-04.md",
     ROOT / "docs/ACCEPTANCE-PLAN-2026-10-30.md",
     ROOT / "docs/agent-audit-sop-zcode.md",

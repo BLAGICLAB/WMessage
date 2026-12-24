@@ -33,16 +33,26 @@ export function emitVcTurnAccepted(p: VcTurnAcceptedPayload): void {
   void invoke("vc_turn_bind", {
     turnId: p.turnId,
     sessionId: p.sessionId,
-  }).catch(() => {});
-  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-accepted", p).catch(() => {});
+  }).catch((e) => console.error("vc_turn_bind 失败：", e));
+  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-accepted", p).catch((e) =>
+    console.error("vc-turn-accepted 发送失败：", e),
+  );
 }
 
 export function emitVcTurnRejected(p: VcTurnRejectedPayload): void {
-  void invoke("vc_turn_end", { turnId: p.turnId }).catch(() => {});
-  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-rejected", p).catch(() => {});
+  void invoke("vc_turn_end", { turnId: p.turnId }).catch((e) =>
+    console.error("vc_turn_end 失败：", e),
+  );
+  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-rejected", p).catch((e) =>
+    console.error("vc-turn-rejected 发送失败：", e),
+  );
 }
 
 export function emitVcTurnFailed(p: VcTurnFailedPayload): void {
-  void invoke("vc_turn_end", { turnId: p.turnId }).catch(() => {});
-  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-failed", p).catch(() => {});
+  void invoke("vc_turn_end", { turnId: p.turnId }).catch((e) =>
+    console.error("vc_turn_end 失败：", e),
+  );
+  void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-failed", p).catch((e) =>
+    console.error("vc-turn-failed 发送失败：", e),
+  );
 }

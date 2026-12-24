@@ -39,6 +39,8 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
     app: &AppHandle<R>,
     enabled: bool,
 ) -> CommandResult<bool> {
+    // 与设置页改热键共用串行闸：注册/注销与开关切换不得交错
+    let _hotkey_guard = crate::voice::hotkey::op_lock();
     let dir = crate::paths::flags_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| CommandError::IoError(e.to_string()))?;
     let path = vc_flag_path(app);
@@ -47,11 +49,11 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
         // 先注册按住说话热键成功再写 flag：注册失败时开关保持关闭，
         // 避免「已开启但按键不可用」的半截状态
         if !before {
-            crate::voice::hotkey::ensure_registered(app)?;
+            crate::voice::hotkey::ensure_registered_locked(app)?;
         }
         if let Err(e) = crate::ui::write_flag_file(&path, b"1") {
             if !before {
-                crate::voice::hotkey::unregister_current(app);
+                crate::voice::hotkey::unregister_current_locked(app);
             }
             return Err(CommandError::IoError(format!("写语音操控开关失败：{e}")));
         }
@@ -71,7 +73,21 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
         // 不主动收掉会让麦克风采集线程与电平线程一直残留
         crate::voice::cancel_active(app);
         // flag 已删：注销按住说话热键（失败只记日志，保证关闭后不残留）
-        crate::voice::hotkey::unregister_current(app);
+        crate::voice::hotkey::unregister_current_locked(app);
+        // 关闭时停掉正在跑的语音回合（不动 pending：关闭后新回合进不来，
+        // 在这里把旧请求一起清掉，避免重新开启后被陈旧停止标记误伤）
+        for sid in crate::voice::active_voice_sessions() {
+            if let Err(e) = crate::bot::bot_stop(app.clone(), Some(sid.clone())) {
+                log::warn!(target: "vc::flag", "关闭语音操控时停止会话回合失败：{sid} / {e}");
+            }
+            crate::bot::clear_pending_stop(app, &sid);
+        }
+        if let Some(sid) = crate::voice::tracked_turn_session() {
+            if let Err(e) = crate::bot::bot_stop(app.clone(), Some(sid.clone())) {
+                log::warn!(target: "vc::flag", "关闭语音操控时停止在途语音回合失败：{sid} / {e}");
+            }
+            crate::bot::clear_pending_stop(app, &sid);
+        }
         // 关闭时清掉在途语音回合登记，避免重新开启后热键被旧状态占住
         crate::voice::clear_tracked_turn();
     }
@@ -118,6 +134,7 @@ mod tests {
     #[test]
     fn vc_toggle_round_trips() {
         let _g = VC_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _tracker = crate::voice::tracker_test_lock();
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         // 回到「关」：盘上可能残留别的测试留下的 flag
@@ -140,6 +157,7 @@ mod tests {
             std::fs::read_to_string(crate::db::data_dir(app).join("bot.log")).unwrap_or_default()
         }
         let _g = VC_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _tracker = crate::voice::tracker_test_lock();
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let _ = std::fs::remove_file(vc_flag_path(&handle));
@@ -187,6 +205,7 @@ mod tests {
     #[test]
     fn disabling_vc_cancels_active_recording() {
         let _g = VC_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _tracker = crate::voice::tracker_test_lock();
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let _ = std::fs::remove_file(vc_flag_path(&handle));

@@ -21,8 +21,8 @@ export type VcPillProps = {
   onOpenMain?: (sessionId?: string | null) => void;
   /** 录音中取消（vc_cancel） */
   onCancel?: () => void;
-  /** 回复中停止（bot_stop） */
-  onStop?: (sessionId: string) => void;
+  /** 回复中停止（vc_stop）：返回生效停止数（0 = 没停到）或抛错 */
+  onStop?: (sessionId: string) => void | Promise<number>;
   /** 回答浮窗里的提问：answer 带选项文本，assume 按假设继续（MCP 输入请求走拒绝） */
   onAskRespond?: (
     ask: VcPillAsk,
@@ -303,6 +303,8 @@ function AskPanel({
                 type="button"
                 className={ASK_OPTION_BTN}
                 disabled={locked || !onRespond}
+                aria-busy={submitting || undefined}
+                title={submitting ? "提交中…" : undefined}
                 onClick={() => void respond("answer", opt)}
               >
                 {submitting ? (
@@ -400,9 +402,20 @@ export function VcPill({
   };
   const collapse = () => dispatch({ type: "dismiss" });
   const stop = () => {
-    if (!state.sessionId) return;
+    const sid = state.sessionId;
+    if (!sid) return;
     dispatch({ type: "stop_requested" });
-    onStop?.(state.sessionId);
+    // 停止失败（命令拒绝 / 返回 0 没有可停的回合）恢复到可再次点击的状态，
+    // 不再永远卡在「正在停止…」
+    void Promise.resolve(onStop?.(sid))
+      .then((count) => {
+        if (typeof count === "number" && count <= 0) {
+          dispatch({ type: "stop_failed" });
+        }
+      })
+      .catch(() => {
+        dispatch({ type: "stop_failed" });
+      });
   };
 
   if (state.phase === "error" && state.error?.openSettings) {
@@ -519,7 +532,7 @@ export function VcPill({
           ask={state.ask}
           transcript={state.transcript}
           sessionId={state.sessionId}
-          stopping={state.statusDetail === "正在停止…"}
+          stopping={state.stopping}
           onRespond={onAskRespond}
           onStop={stop}
           onOpenMain={openMain}
@@ -550,10 +563,11 @@ export function VcPill({
           <button
             type="button"
             aria-label="停止生成"
-            title="停止生成"
+            title={state.stopping ? "正在停止…" : "停止生成"}
             className="btn-sm-action nm-outset shrink-0"
             onClick={stop}
-            disabled={!state.sessionId}
+            disabled={!state.sessionId || state.stopping}
+            aria-busy={state.stopping || undefined}
           >
             停止
           </button>

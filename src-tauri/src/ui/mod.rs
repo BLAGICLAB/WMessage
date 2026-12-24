@@ -430,6 +430,26 @@ fn without_own_windows(wins: Vec<UiWindow>) -> Vec<UiWindow> {
 
 // ── 平台分发 ───────────────────────────────────────────────────────────────
 
+/// 当前前台窗口是否属于本进程（wmessage 自己）
+///
+/// `list_windows` 按安全约定剔除本进程自己的窗口，焦点在 wmessage 自身窗口
+/// 时清单里不会有 focused 项。调用方据此区分「用户正在本应用里说话」与
+/// 「锁屏 / 没有外部窗口」，而不是把它当成故障。
+pub fn own_window_is_foreground() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::own_window_is_foreground()
+    }
+    #[cfg(windows)]
+    {
+        windows::own_window_is_foreground()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
 /// 枚举可接管窗口
 pub fn list_windows() -> Result<Vec<UiWindow>, String> {
     let wins = {
@@ -963,6 +983,33 @@ mod tests {
         ]);
         assert_eq!(kept.len(), 1, "自己的窗口必须从清单里剔掉");
         assert_eq!(kept[0].title, "别人的窗口");
+    }
+
+    /// 本进程是否在前台：平台实现必须真的查系统前台，不能恒真 / 恒假
+    #[test]
+    fn own_window_foreground_checks_platform_frontmost() {
+        let mac = include_str!("macos.rs");
+        let body = mac
+            .split("pub fn own_window_is_foreground")
+            .nth(1)
+            .and_then(|s| s.split("/// 前台应用的 pid").next())
+            .expect("macos 必须实现 own_window_is_foreground");
+        assert!(
+            body.contains("frontmost_app_pid") && body.contains("std::process::id"),
+            "macOS 必须比对前台应用 pid 与本进程 pid"
+        );
+        let win = include_str!("windows.rs");
+        let body = win
+            .split("pub fn own_window_is_foreground")
+            .nth(1)
+            .and_then(|s| s.split("/// 激活窗口").next())
+            .expect("windows 必须实现 own_window_is_foreground");
+        assert!(
+            body.contains("GetForegroundWindow")
+                && body.contains("GetWindowThreadProcessId")
+                && body.contains("std::process::id"),
+            "Windows 必须比对前台窗口 pid 与本进程 pid"
+        );
     }
 
     /// 接线守卫：入口都必须真的调自操作拦截

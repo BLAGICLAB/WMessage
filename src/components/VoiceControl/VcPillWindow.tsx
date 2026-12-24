@@ -44,8 +44,9 @@ export function VcPillWindow() {
         onCancel={() => {
           void invoke("vc_cancel").catch(() => {});
         }}
-        onStop={(sessionId) => {
-          void invoke("bot_stop", { sessionId }).catch(() => {});
+        onStop={async (sessionId) => {
+          const stopped = await invoke<number>("vc_stop", { sessionId });
+          return typeof stopped === "number" ? stopped : 0;
         }}
         onAskRespond={async (ask, action, answer) => {
           // MCP elicitation 走独立命令（空文本 = 拒绝）；普通提问走通知表应答

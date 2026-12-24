@@ -476,6 +476,24 @@ pub fn onboarding_probe() -> serde_json::Value {
 /// 截取主显示器画面 → AI_Gen_Files/wm-screen-<时间戳>.png，返回路径。
 /// 模型拿到路径后可接着 ocr_image 读屏上文字（读屏上内容不需要视觉模型）。
 pub async fn tool_screenshot(app: &AppHandle, _args: &str) -> ToolResult {
+    // 遮蔽名单：前台应用命中就整屏截图也拒绝；名单读不出来同样拒绝（fail-closed）
+    match crate::vc::blocklist::blocked_focused_app(app) {
+        Ok(Some(name)) => {
+            crate::audit::write_event(
+                app,
+                crate::audit::AuditLevel::Info,
+                "vc.blocked_app_skip",
+                &[("app", name.clone()), ("via", "screenshot".to_string())],
+            );
+            return ToolResult::denied(format!(
+                "「{name}」在你设置的遮蔽名单里：不截图。可在 设置 › 语音操控 调整遮蔽名单。"
+            ));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            return ToolResult::denied(format!("读取遮蔽名单失败，为保护隐私不截图：{e}"));
+        }
+    }
     // 纳秒时间戳防同毫秒并发同名覆盖（多核/线程池瞬间可撞同毫秒）
     let ts_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
     let ts_ms = if ts_ns != 0 {
@@ -809,5 +827,25 @@ mod tests {
                 "{key} 应为布尔值"
             );
         }
+    }
+
+    /// 遮蔽名单：整屏截图前必须查前台应用，命中/读取失败都拒绝且不触发采集
+    #[test]
+    fn screenshot_respects_blocklist_fail_closed() {
+        let src = desktop_src_before_tests();
+        let shot = src
+            .split("pub async fn tool_screenshot(")
+            .nth(1)
+            .expect("tool_screenshot 必须存在");
+        let check_at = shot
+            .find("blocked_focused_app(app)")
+            .expect("截图前必须查遮蔽名单");
+        let capture_at = shot.find("platform_capture").expect("截图实现");
+        assert!(check_at < capture_at, "查遮蔽名单必须在真正截屏之前");
+        assert!(shot.contains("vc.blocked_app_skip"), "命中必须留审计");
+        assert!(
+            shot.contains("读取遮蔽名单失败"),
+            "读取失败必须 fail-closed"
+        );
     }
 }

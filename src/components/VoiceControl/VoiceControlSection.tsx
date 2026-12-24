@@ -156,21 +156,30 @@ export function VoiceControlSection({
   const [blocklistBusy, setBlocklistBusy] = useState(false);
   const [blocklistMsg, setBlocklistMsg] = useState("");
   const [blocklistError, setBlocklistError] = useState("");
+  const [blocklistLoaded, setBlocklistLoaded] = useState(false);
   const [shotsInfo, setShotsInfo] = useState<ShotsInfo | null>(null);
   const [shotsBusy, setShotsBusy] = useState(false);
   const [shotsMsg, setShotsMsg] = useState("");
   const [shotsError, setShotsError] = useState("");
 
-  const refreshBlocklist = async () => {
+  const refreshBlocklist = async (): Promise<boolean> => {
     try {
       const apps = await invoke<unknown>("vc_blocklist_get");
-      if (Array.isArray(apps)) {
-        const list = apps.filter((x): x is string => typeof x === "string");
-        setBlocklist(list);
-        setBlocklistText(list.join("\n"));
+      if (!Array.isArray(apps)) {
+        setBlocklistLoaded(false);
+        setBlocklistError("读取遮蔽名单失败：返回格式异常，请重试");
+        return false;
       }
+      const list = apps.filter((x): x is string => typeof x === "string");
+      setBlocklist(list);
+      setBlocklistText(list.join("\n"));
+      setBlocklistError("");
+      setBlocklistLoaded(true);
+      return true;
     } catch (e) {
-      handleCommandError(e, "vc_blocklist_get", { silent: true });
+      setBlocklistLoaded(false);
+      setBlocklistError(errorText(e, "读取遮蔽名单失败，请重试"));
+      return false;
     }
   };
 
@@ -189,6 +198,8 @@ export function VoiceControlSection({
         : apps;
       setBlocklist(list);
       setBlocklistText(list.join("\n"));
+      setBlocklistError("");
+      setBlocklistLoaded(true);
       setBlocklistMsg("已保存");
     } catch (e) {
       setBlocklistError(errorText(e, "保存遮蔽名单失败，请重试"));
@@ -197,12 +208,19 @@ export function VoiceControlSection({
     }
   };
 
-  const refreshShots = async () => {
+  const refreshShots = async (): Promise<boolean> => {
     try {
       const info = await invoke<unknown>("vc_trace_shots_info");
-      if (isShotsInfo(info)) setShotsInfo(info);
+      if (!isShotsInfo(info)) {
+        setShotsError("统计留痕截图失败：返回格式异常，请重试");
+        return false;
+      }
+      setShotsInfo(info);
+      setShotsError("");
+      return true;
     } catch (e) {
-      handleCommandError(e, "vc_trace_shots_info", { silent: true });
+      setShotsError(errorText(e, "统计留痕截图失败，请重试"));
+      return false;
     }
   };
 
@@ -212,8 +230,15 @@ export function VoiceControlSection({
     setShotsMsg("");
     try {
       const removed = await invoke<unknown>("vc_trace_shots_clear");
-      await refreshShots();
-      if (typeof removed === "number") setShotsMsg(`已清除 ${removed} 张留痕截图`);
+      const count = typeof removed === "number" ? removed : null;
+      const refreshed = await refreshShots();
+      if (count === null) {
+        setShotsError("清除结果未知，请重试刷新统计");
+      } else if (!refreshed) {
+        setShotsError(`已清除 ${count} 张，但刷新统计失败，请重试`);
+      } else {
+        setShotsMsg(`已清除 ${count} 张留痕截图`);
+      }
     } catch (e) {
       setShotsError(errorText(e, "清除留痕截图失败，请重试"));
     } finally {
@@ -689,10 +714,27 @@ export function VoiceControlSection({
             type="button"
             className="btn-sm-action nm-outset"
             onClick={() => void saveBlocklist()}
-            disabled={blocklistBusy}
+            disabled={
+              blocklistBusy ||
+              (!blocklistLoaded && blocklistText.trim().length === 0)
+            }
+            title={
+              blocklistLoaded
+                ? undefined
+                : "读取失败：输入完整名单后可覆盖保存修复"
+            }
           >
             {blocklistBusy ? "…" : "保存名单"}
           </button>
+          {blocklistError && (
+            <button
+              type="button"
+              className="btn-sm-action nm-outset"
+              onClick={() => void refreshBlocklist()}
+            >
+              重试
+            </button>
+          )}
           {blocklist.length > 0 && (
             <span className="text-xs text-[var(--t5)]">
               生效 {blocklist.length} 个应用

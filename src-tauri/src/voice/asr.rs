@@ -295,13 +295,35 @@ pub(crate) fn decode_sense_voice(
     out.trim().to_string()
 }
 
-/// 加载词表文件（tokens.txt：`token id` 每行，ID 按行号 0 起计）
+/// 加载词表文件（tokens.txt：`token id` 每行，ID 从 0 起连续；空文件 / 格式
+/// 错误 / ID 跳号都报错——坏词表会让解码静默错位）
 fn load_tokens(path: &std::path::Path) -> Result<Vec<String>, String> {
     let content = std::fs::read_to_string(path).map_err(|e| format!("读词表失败：{e}"))?;
-    Ok(content
-        .lines()
-        .filter_map(|line| line.split_once(' ').map(|(tok, _)| tok.to_string()))
-        .collect())
+    let mut tokens = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (tok, id_str) = line
+            .rsplit_once(|c: char| c.is_whitespace())
+            .ok_or_else(|| format!("词表第 {line_no} 行格式错误（应为 `token id`）"))?;
+        let id: usize = id_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("词表第 {line_no} 行 ID 不是数字：{id_str}"))?;
+        let expected = tokens.len();
+        if id != expected {
+            return Err(format!(
+                "词表第 {line_no} 行 ID 不连续：期望 {expected}，实际 {id}"
+            ));
+        }
+        tokens.push(tok.trim().to_string());
+    }
+    if tokens.is_empty() {
+        return Err("词表为空".into());
+    }
+    Ok(tokens)
 }
 
 // ── ONNX 元数据 ────────────────────────────────────────────────────────────
@@ -353,8 +375,12 @@ fn read_metadata(session: &ort::session::Session) -> Result<ModelMeta, String> {
         .custom("lfr_window_shift")
         .and_then(|v| v.parse().ok())
         .unwrap_or(LFR_WINDOW_SHIFT);
-    if neg_mean.is_empty() || inv_stddev.is_empty() {
-        return Err("元数据 CMVN 向量为空".into());
+    if neg_mean.len() != LFR_DIM || inv_stddev.len() != LFR_DIM {
+        return Err(format!(
+            "元数据 CMVN 维度不符：neg_mean={} inv_stddev={}（期望 {LFR_DIM}）",
+            neg_mean.len(),
+            inv_stddev.len()
+        ));
     }
     Ok(ModelMeta {
         cmvn: CmvnParams {
@@ -441,6 +467,9 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
 ) -> Result<String, String> {
     let eng = engine(app)?;
     let vocab_size = eng.tokens.len();
+    if vocab_size == 0 {
+        return Err("识别词表为空".into());
+    }
 
     // ── fbank ──
     let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
@@ -480,7 +509,14 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
         .map_err(|e| format!("构造语言输入失败：{e}"))?;
     let text_norm = Tensor::from_array(([1usize], vec![eng.text_norm]))
         .map_err(|e| format!("构造规整输入失败：{e}"))?;
-    let mut session = eng.session.lock().expect("ASR 会话锁");
+    // 超时孤儿线程可能还占着会话锁：这里不阻塞等锁，直接让本次重试失败
+    let mut session = match eng.session.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err("上一次语音识别尚未完成，请稍后重试".into())
+        }
+    };
     let outputs = session
         .run(ort::inputs![
             "x" => x,
@@ -695,7 +731,55 @@ mod tests {
         std::fs::write(&path, "<unk> 0\n<s> 1\n你 2\n好 3\n").unwrap();
         let tokens = load_tokens(&path).unwrap();
         assert_eq!(tokens, vec!["<unk>", "<s>", "你", "好"]);
+        // 带空格 token 也能按最后一个空白切出 ID
+        std::fs::write(&path, "▁hello 0\n你 1\n").unwrap();
+        assert_eq!(load_tokens(&path).unwrap(), vec!["▁hello", "你"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 坏词表必须报错：空表、格式错误、ID 跳号、ID 非数字
+    #[test]
+    fn token_parsing_rejects_broken_tables() {
+        let dir = std::env::temp_dir().join(format!("vc-tok-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tokens.txt");
+        for (body, needle) in [
+            ("", "为空"),
+            ("<unk> 0\n<s> 2\n", "不连续"),
+            ("<unk>\n", "格式错误"),
+            ("<unk> x\n", "不是数字"),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            let err = load_tokens(&path).expect_err("坏词表必须报错");
+            assert!(err.contains(needle), "错误信息应包含「{needle}」：{err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 接线守卫：识别前校验词表非空 + 会话锁用 try_lock 防孤儿线程永久阻塞
+    #[test]
+    fn transcribe_guards_empty_vocab_and_busy_session() {
+        let src = include_str!("asr.rs");
+        let meta = src
+            .split("fn read_metadata")
+            .nth(1)
+            .and_then(|s| s.split("// ── 主入口").next())
+            .expect("read_metadata 必须存在");
+        assert!(
+            meta.contains("neg_mean.len() != LFR_DIM")
+                && meta.contains("inv_stddev.len() != LFR_DIM"),
+            "CMVN 维度不符必须报错"
+        );
+        let body = src
+            .split("pub(crate) fn transcribe")
+            .nth(1)
+            .and_then(|s| s.split("\n// ──").next())
+            .expect("transcribe 必须存在");
+        assert!(body.contains("vocab_size == 0"), "空词表必须在推理前拒绝");
+        assert!(
+            body.contains("try_lock()") && !body.contains(".lock().expect"),
+            "会话锁必须 try_lock，超时孤儿线程不得阻塞重试"
+        );
     }
 
     // ── 接线守卫 ──

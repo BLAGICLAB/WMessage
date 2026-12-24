@@ -253,21 +253,28 @@ pub(crate) async fn bot_chat_entry(
         _ => None,
     };
     // 语音回合：在会话守卫之后、用户行落库之前登记语音会话并装配屏幕上下文
-    // （空转录 / UI 自动化总开关未开 / 看不到前台窗口都直接拒绝，零落库）。
+    // （空转录 / UI 自动化总开关未开直接拒绝，零落库；没有外部前台窗口时跳过
+    // 屏幕上下文并照常继续）。
     // guard 持有到函数末尾：Drop 注销会话并清掉发送链没取走的上下文与截图。
     let mut _voice_fence = None;
+    let mut voice_turn_guard = None;
     let _vc_turn_guard = if let Some(turn_id) = voice_turn_id.as_deref() {
         let Some(sid) = session_id.as_deref() else {
+            crate::voice::discard_tracked_turn(turn_id);
             return Err(CommandError::Internal(
                 "语音操控需要一个聊天会话：当前没有选中会话。".into(),
             ));
         };
-        let guard = crate::vc::runner::begin_vc_turn(app, sid, &content)
+        // 命令层守卫先于 begin_vc_turn 挂上：早退（拒绝/异常）也会收掉在途
+        // 登记并补终态行，热键不会被一条永远不结束的回合占住
+        let guard = crate::voice::VoiceTurnGuard::new(app.clone(), turn_id, sid);
+        let vc_guard = crate::vc::runner::begin_vc_turn(app, sid, &content)
             .await
             .map_err(CommandError::Internal)?;
         crate::voice::bind_tracked_turn(turn_id, sid);
         _voice_fence = Some(crate::voice::VoiceTurnFence::bind(turn_id, sid));
-        Some(guard)
+        voice_turn_guard = Some(guard);
+        Some(vc_guard)
     } else {
         None
     };
@@ -345,6 +352,11 @@ pub(crate) async fn bot_chat_entry(
     //（msgs<2 静默跳过）还占掉该会话的限频窗口。抽取失败只记 WARN 审计。
     if out.extract_after_persist {
         crate::memory::extract::maybe_extract_from_session(app.clone(), session_id.clone(), true);
+    }
+    // 语音回合成功收尾：模型循环正常终态已清登记时不重复发事件；
+    // 早退路径（挂起恢复 / 批量执行 / 技能路由直接返回）在这里补终态
+    if let Some(mut guard) = voice_turn_guard.take() {
+        guard.finish_completed();
     }
     Ok(out.result)
 }

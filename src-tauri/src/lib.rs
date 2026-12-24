@@ -442,6 +442,7 @@ pub fn run() {
             // 在途 Python / MCP 子进程全部变孤儿（宿主管不到，还占着端口）。
             if let tauri::RunEvent::Exit = event {
                 cleanup_on_exit_once(app);
+                voice::pill::teardown_on_exit(app);
             }
         });
 }

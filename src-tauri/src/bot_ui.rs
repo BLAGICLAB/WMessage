@@ -82,20 +82,33 @@ async fn gate_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ToolResul
     ))
 }
 
-/// 窗口闸：窗口必须真实存在（窗口级授权）
-fn gate_window(window_id: &str) -> Result<UiWindow, ToolResult> {
+/// 窗口闸：窗口必须真实存在（窗口级授权）+ 遮蔽名单闸（工具层兜底：
+/// 工作过程中切到名单内应用、或非语音会话对着名单内应用操作，都拒绝）
+fn gate_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window_id: &str,
+) -> Result<UiWindow, ToolResult> {
     let windows = match crate::ui::list_windows() {
         Ok(w) => w,
         Err(e) => {
             return Err(ToolResult::error(e, Vec::new()));
         }
     };
-    match windows.into_iter().find(|w| w.id == window_id) {
-        Some(w) => Ok(w),
-        None => Err(ToolResult::denied(format!(
+    let Some(w) = windows.into_iter().find(|w| w.id == window_id) else {
+        return Err(ToolResult::denied(format!(
             "窗口 {window_id} 不存在（可能已关闭）。先用 list_windows 重新取窗口列表。"
-        ))),
+        )));
+    };
+    if let Err(msg) = crate::vc::blocklist::gate_app_with(app, &w.app) {
+        crate::audit::write_event(
+            app,
+            crate::audit::AuditLevel::Info,
+            "vc.blocked_app_skip",
+            &[("app", w.app.clone()), ("via", "tool".to_string())],
+        );
+        return Err(ToolResult::denied(msg));
     }
+    Ok(w)
 }
 
 /// 窗口身份比对：闸门放行时的那扇窗 vs 动作前再读到的那扇窗
@@ -400,8 +413,25 @@ fn resolve_target(window_id: &str, target: &str, max_depth: usize) -> Result<UiN
     }
 }
 
-/// 动作留痕截图（落 AI_Gen_Files；失败只记日志不阻断动作）
+/// 动作留痕截图（落 AI_Gen_Files；失败只记日志不阻断动作）。
+/// 截图前查遮蔽名单：前台是名单内应用就不截（fail-closed），日志也不记
 async fn trace_shot<R: tauri::Runtime>(app: &AppHandle<R>, tag: &str) -> Option<PathBuf> {
+    match crate::vc::blocklist::blocked_focused_app(app) {
+        Ok(Some(name)) => {
+            crate::audit::write_event(
+                app,
+                crate::audit::AuditLevel::Info,
+                "vc.blocked_app_skip",
+                &[("app", name), ("via", "trace_shot".to_string())],
+            );
+            return None;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            log::warn!(target: "bot_ui", "读取遮蔽名单失败，跳过留痕截图：{e}");
+            return None;
+        }
+    }
     let dir = match crate::db::gen_dir(app) {
         Ok(d) => d,
         Err(_) => return None,
@@ -429,20 +459,32 @@ async fn vc_action_feedback<R: tauri::Runtime>(
     app: &AppHandle<R>,
     vc: bool,
     window_id: &str,
+    app_name: &str,
     title: &str,
     pre_tree: Option<Vec<UiNode>>,
 ) -> (String, Vec<String>) {
     if !vc {
         return (String::new(), Vec::new());
     }
+    // 反馈同样受遮蔽名单约束：动作期间名单可能被改/切到名单内应用，
+    // 命中就不再读树、不再截图
+    if let Err(msg) = crate::vc::blocklist::gate_app_with(app, app_name) {
+        crate::audit::write_event(
+            app,
+            crate::audit::AuditLevel::Info,
+            "vc.blocked_app_skip",
+            &[
+                ("app", app_name.to_string()),
+                ("via", "feedback".to_string()),
+            ],
+        );
+        log::warn!(target: "bot_ui", "动作反馈被遮蔽名单拦截：{msg}");
+        return (String::new(), Vec::new());
+    }
     let post = crate::vc::context::snapshot_tree(window_id).await;
-    let (diff, png) = crate::vc::context::action_feedback(
-        window_id,
-        title,
-        pre_tree.as_deref(),
-        post.as_deref().unwrap_or(&[]),
-    )
-    .await;
+    let (diff, png) =
+        crate::vc::context::action_feedback(window_id, title, pre_tree.as_deref(), post.as_deref())
+            .await;
     let mut images = Vec::new();
     if let Some(png) = png {
         if let Ok(dir) = crate::db::gen_dir(app) {
@@ -462,12 +504,30 @@ pub async fn tool_list_windows<R: tauri::Runtime>(app: &AppHandle<R>, _args: &st
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
+    // 遮蔽名单读不出来就不列窗口（fail-closed）：窗口清单本身也是界面信息
+    let blocked = match crate::vc::blocklist::blocked_apps_with(app) {
+        Ok(b) => b,
+        Err(e) => {
+            return ToolResult::denied(format!("读取遮蔽名单失败，为保护隐私不列出窗口：{e}"));
+        }
+    };
     match crate::ui::list_windows() {
         Ok(windows) => {
+            let total = windows.len();
+            let windows: Vec<_> = windows
+                .into_iter()
+                .filter(|w| !crate::vc::blocklist::app_is_blocked(&w.app, &blocked))
+                .collect();
+            let hidden = total - windows.len();
+            let mut tail = String::new();
+            if hidden > 0 {
+                tail = format!("\n另有 {hidden} 个窗口在遮蔽名单里，已隐藏。");
+            }
             if windows.is_empty() {
                 return ToolResult::ok(
-                    "当前没有可接管的窗口（只列有标题的窗口；无标题面板 / 托盘窗不在清单里）"
-                        .to_string(),
+                    format!(
+                        "当前没有可接管的窗口（只列有标题的窗口；无标题面板 / 托盘窗不在清单里）{tail}"
+                    ),
                     Vec::new(),
                 );
             }
@@ -484,7 +544,11 @@ pub async fn tool_list_windows<R: tauri::Runtime>(app: &AppHandle<R>, _args: &st
                 })
                 .collect();
             ToolResult::ok(
-                format!("可接管窗口 {} 个：\n{}", windows.len(), lines.join("\n")),
+                format!(
+                    "可接管窗口 {} 个：\n{}{tail}",
+                    windows.len(),
+                    lines.join("\n")
+                ),
                 Vec::new(),
             )
         }
@@ -504,7 +568,7 @@ pub async fn tool_activate_window<R: tauri::Runtime>(app: &AppHandle<R>, args: &
             "activate_window 缺少 windowId 参数（先用 list_windows 拿窗口 id）",
         );
     }
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -542,7 +606,7 @@ pub async fn tool_ui_inspect<R: tauri::Runtime>(app: &AppHandle<R>, args: &str) 
     if window_id.is_empty() {
         return ToolResult::denied("ui_inspect 缺少 windowId 参数（先用 list_windows 拿窗口 id）");
     }
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -623,7 +687,7 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
         return ToolResult::denied("ui_click 缺少 windowId 参数（先用 list_windows 拿窗口 id）");
     }
     let target = v["target"].as_str().unwrap_or("").trim().to_string();
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -715,7 +779,7 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
                 text.push_str(&format!("\n动作后截图：{}", a.display()));
             }
             let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
             if !vc_diff.is_empty() {
                 text.push('\n');
                 text.push_str(vc_diff.trim_end());
@@ -759,7 +823,7 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
     if let Some(t) = gate_no_line_break(&text) {
         return t;
     }
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -871,7 +935,7 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
             let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
             if !vc_diff.is_empty() {
                 out.push('\n');
                 out.push_str(vc_diff.trim_end());
@@ -916,7 +980,7 @@ pub async fn tool_wait_for_element<R: tauri::Runtime>(
         .as_i64()
         .unwrap_or(DEFAULT_WAIT_MS)
         .clamp(0, MAX_WAIT_MS);
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -983,7 +1047,7 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
             ));
         }
     };
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };
@@ -1063,7 +1127,7 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
             let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
             if !vc_diff.is_empty() {
                 out.push('\n');
                 out.push_str(vc_diff.trim_end());
@@ -1118,7 +1182,7 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
         }
     };
     let lines = v["lines"].as_i64().unwrap_or(5).clamp(1, 30);
-    let w = match gate_window(&window_id) {
+    let w = match gate_window(app, &window_id) {
         Ok(w) => w,
         Err(t) => return t,
     };

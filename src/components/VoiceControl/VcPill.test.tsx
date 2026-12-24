@@ -77,12 +77,12 @@ describe("VcPill", () => {
 
     emitState({
       phase: "error",
-      code: "no_speech",
-      message: "没有识别到语音",
+      code: "VC_MIC_DENIED",
+      message: "需要麦克风权限",
     });
     expect(
       await screen.findByRole("button", {
-        name: "语音操控出错：没有识别到语音",
+        name: "语音操控出错：需要麦克风权限",
       }),
     ).toBeInTheDocument();
 
@@ -120,7 +120,7 @@ describe("VcPill", () => {
     await screen.findByRole("button", { name: "语音操控：待命中" });
     emitState({
       phase: "error",
-      code: "mic_permission",
+      code: "VC_MIC_DENIED",
       message: "需要麦克风权限",
     });
     const user = userEvent.setup();
@@ -130,6 +130,25 @@ describe("VcPill", () => {
       }),
     );
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("无语音等非设置类错误展示普通错误卡片（可收起），不把用户往设置页推", async () => {
+    const onOpenSettings = vi.fn();
+    render(<VcPill onOpenSettings={onOpenSettings} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emitState({ phase: "error", code: "no_speech", message: "没有识别到语音" });
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent("没有识别到语音");
+    expect(
+      screen.queryByRole("button", { name: /语音操控出错/ }),
+    ).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "收起" }));
+    expect(
+      await screen.findByRole("button", { name: "语音操控：待命中" }),
+    ).toBeInTheDocument();
+    expect(onOpenSettings).not.toHaveBeenCalled();
   });
 
   it("vc_state 返回失败时仍按待命渲染（不崩）", async () => {
@@ -731,6 +750,76 @@ describe("VcPill", () => {
     expect(within(working).getByText("正在思考…")).toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "语音操控：需要你决定" }),
+    ).toBeNull();
+  });
+
+  it("停止失败（返回 0 / 命令拒绝）恢复可再次点击，不卡在正在停止…", async () => {
+    const onStop = vi.fn().mockResolvedValue(0);
+    render(<VcPill onOpenSettings={() => {}} onStop={onStop} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+
+    const stopBtn = screen.getByRole("button", { name: "停止生成" });
+    await user.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(stopBtn).toBeEnabled();
+    });
+    expect(screen.queryByText("正在停止…")).toBeNull();
+
+    onStop.mockRejectedValueOnce(new Error("vc_stop 失败"));
+    await user.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(stopBtn).toBeEnabled();
+    });
+    expect(screen.queryByText("正在停止…")).toBeNull();
+  });
+
+  it("vc-confirm-resolved 按 id 清掉待确认回到处理中，错归属的 vc-confirm 不生效", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+
+    act(() =>
+      emit("vc-confirm", {
+        id: "c-stale",
+        tool: "ui_click",
+        detail: "上一轮",
+        sessionId: "s1",
+        turnId: "t0",
+      }),
+    );
+    expect(
+      screen.queryByRole("region", { name: "语音操控：待确认" }),
+    ).toBeNull();
+
+    act(() =>
+      emit("vc-confirm", {
+        id: "c9",
+        tool: "ui_click",
+        detail: "点击删除",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const pending = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(pending.textContent).toContain("待确认：ui_click");
+
+    act(() => emit("vc-confirm-resolved", { id: "c-other" }));
+    expect(
+      screen.getByRole("region", { name: "语音操控：待确认" }),
+    ).toBeInTheDocument();
+
+    act(() => emit("vc-confirm-resolved", { id: "c9" }));
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    expect(
+      screen.queryByRole("region", { name: "语音操控：待确认" }),
     ).toBeNull();
   });
 });

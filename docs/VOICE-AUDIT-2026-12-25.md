@@ -4,8 +4,8 @@
 > `bot_chat` / `bot_ui` / `bot_model_loop` / 设置页的接线。
 > 基线：HEAD `be28a9a1`（`feat(vc): ui_batch 确定性动作批次与生产语音回合接入`）；工作区另有 5 份
 > 2026-12-17/12-22 未跟踪文档（`CODE-REFINEMENT-PLAN`、`LAN-COLLAB-*`、`VOICE-INPUT-*`），本轮未改动。
-> 性质：**只读审计**（2026-12-25 初轮未修源码）；同日**修复轮**已按本报告 F-01~F-18 实施修复（工作区未提交改动），逐项改动、门禁与实机复验记录见 §7。
-> 挂账：本报告全部发现登记在 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二「语音操控专项（VC-1~VC-18）」。
+> 性质：**只读审计**（2026-12-25 初轮未修源码）；同日**首轮修复**已按本报告 F-01~F-18 实施并提交 `f0f94543`（逐项改动、门禁与实机复验记录见 §7.1~§7.4）；随后**第二轮多角度全面复核**（三路只读 verifier，综合 5.7/10、FAIL，4 条 P1 + 15 条 P2/P3）的修复已实施并提交（2026-12-25），逐项见 §7.5；实机测试中即时发现并修复项见 §7.6，真实数据目录实机结果见 §7.7。
+> 挂账：本报告全部发现与两轮修复状态登记在 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二「语音操控专项（VC-1~VC-18）」与 §三。
 
 ## 0. 结论摘要
 
@@ -671,6 +671,63 @@
 1. 本机仍无音频输入设备（`AVCaptureDevice` 0 个）：真实录音 / 波形 / VAD / ASR / 60 秒自动收口 / 关闭开关取消录音（F-02、F-03、F-10 采集链）未实机执行，仅 L1 测试与黄金向量/真模型冒烟背书。
 2. 隔离 HOME 钥匙串不能完成 UI 自动化总开关授权（未触碰真实钥匙串）：UI 自动化开启后的语音回合、确认置前 + 系统通知 + 浮窗待确认（F-07 前端待确认态）、范围闸、180 秒超时、`ui_batch` 真机字幕与 D-9/D-11 等仍未实机走通；F-07 与 F-14 的前端部分由组件/reducer 测试与实机界面检查覆盖，但端到端确认流未执行。
 3. 多屏/混合 DPI、Windows 全部项未验证。
-4. 修复改动为工作区未提交状态（用户未要求提交）。
+4. 首轮修复提交 `f0f94543`；第二轮复核修复已实施提交（2026-12-25）并完成真实数据目录实机（§7.7）。
 
 > 附：初轮只读审计不修改源码；修复轮状态与余项见上文 §7 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E / §三。
+
+### 7.5 第二轮多角度全面复核与修复（2026-12-25 提交）
+
+> 触发：首轮修复提交 `f0f94543` 后，三路独立只读 verifier 对实现与并发、音频与隐私安全、前端契约与验收文档全面复核，综合 **5.7/10、FAIL**（4 条 P1 + 15 条 P2/P3）。用户要求「先修复，我再实机测试」；修复已实施提交（2026-12-25），用户实机验证见 §7.6/§7.7。
+
+**P1（4 条）**
+
+- TurnTracker 早退泄漏与终态收敛：`voice/mod.rs` 新增 `VoiceTurnGuard`（覆盖 `begin_vc_turn` 早退与异常返回，收尾在途登记、清暂存停止请求、补发 `bot-turn-status`），`bot_chat.rs` 入口挂守卫，`session_id` 缺失分支 `discard_tracked_turn`；测试 `voice_turn_guard_converges_terminal_status`、`vc_turn_end_clears_pending_stop_for_bound_session`。
+- Windows 采集流未启动：`voice/audio.rs::build_input_stream` 建流后显式 `stream.play()`（CoreAudio 幂等，WASAPI 默认暂停）；源码守卫测试 `capture_stream_must_call_play_after_build`。
+- 遮蔽名单下沉到工具层并 fail-closed：`vc/blocklist.rs` 读取/解析失败返回 Err（保存可修复损坏文件）；`bot_ui.rs` 窗口闸 `gate_window`/`trace_shot`/`vc_action_feedback`/`tool_list_windows` 与 `bot_desktop.rs::tool_screenshot` 全拦截；`press_sync` 名单不可用写 `vc.blocklist_unavailable` 审计并拒绝录音；测试 `blocklist_round_trips_and_audits_only_on_change`、`every_ui_tool_gate_checks_blocklist_fail_closed`、`screenshot_respects_blocklist_fail_closed` 等。
+- 确认详情脱敏：`bot_slash.rs::private_safe_detail` 把 `ui_type` 输入正文截为「输入内容已隐去（仅主窗口确认框可见）」；原始详情只进主窗口确认框（`PendingConfirmRequest` 与 `bot-confirm`），审计/系统通知/浮窗 `vc-confirm` 用安全文案；测试 `ui_type_detail_is_masked_outside_confirm_dialog` 等。
+
+**P2/P3（按面汇总）**
+
+- 采集/收口竞态：`CaptureState` + `FinalizeGuard` 同锁代际守卫；`finalize_capture` 后台收口，`release_sync` 不再阻塞热键；`vc_state` 改同步只读快照；ASR 限时 30 秒（`ASR_TIMEOUT_SECS`/`run_with_timeout`）；取消收口竞态收敛；热键与开关共用 `hotkey::op_lock`，关闭时停活跃语音回合并清暂存停止请求/在途登记。
+- 停止链路：新增 `vc_stop` 命令替代浮窗直调 `bot_stop`；`bot_stop_for_voice` 仅在途登记绑定该会话时暂存停止请求；`clear_pending_stop` 在 `vc_turn_end`/守卫收尾/关闭开关清理；前端 `stopping` 独立字段、`stop_failed` 恢复，清理 `vcBridge.ts` 空 catch。
+- 前端状态机与契约：`turn_accepted` 乱序（先于 transcript）直接进 working；`snapshot_phase` 仅本地 idle 应用防挂载竞态；`vc-confirm-resolved` 按 id 清除待确认并校验 session/turnId 归属；`errorOpensSettings` 白名单（`no_speech`/`turn_pending` 不推设置页）；设置页读写失败显式错误与「重试」，空文本读取失败时禁止覆盖保存。
+- 隐私与上下文：`vc/context.rs` 的 `action_feedback` 缺动作后树不 diff、`tree_diff` 按出现次数配对重复键、`format_tree` 按字符计数；`vc/policy.rs::contains_word` 把 `_` 当词边界；`vc/trace_shots.rs` 不跟随符号链接；`voice/asr.rs` 校验词表格式/CMVN 维度/空词表/并发识别（`try_lock`）；`voice/models.rs` 下载标记改 RAII `DownloadGuard` 并去除 `expect`；`lib.rs` 退出路径补 `teardown_on_exit` 幂等兜底。
+- 文档/门禁：`tests-audit/audit_module_map.py` 修复同行多文件条目漏检并校验 §6.4 文件数；架构文档行数/文件数、SPEC、验收卡/矩阵/队列、事件名（`vc-confirm-resolved`/`vc.blocklist_unavailable`）、设计文档、台账同步。
+
+**门禁结果（2026-12-25 第二轮修复后）**
+
+- `cd src-tauri && cargo fmt --all -- --check` ✅；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` ✅
+- `cargo nextest run --manifest-path src-tauri/Cargo.toml --no-fail-fast -j num-cpus` ✅ **3114 passed / 15 skipped**
+- `npx tsc --noEmit` ✅；`npx oxlint src` ✅（仅仓库既有 warning）；`npx knip --no-progress` ✅；`npx vitest run` ✅ **150 文件 / 1577 passed**
+- `tests-audit/audit_*.py` 12 文件 ✅ **71 passed**；`python3 tests-audit/audit_no_eval.py` ✅；`python3 scripts/audit-card-greps.py` ✅（380 条判据 / 待查 0）；`python3 scripts/gen-acceptance-queue.py --check` ✅；`python3 scripts/tool-hotspots.py` ✅
+
+**当时仍未实机（用户接手验证；其中真实录音/ASR、语音回合、确认窗与 `ui_batch` 已在 2026-12-25 真实数据目录实机覆盖，见 §7.7）**：真实麦克风录音/波形/VAD/ASR、同热键与浮窗停止链路、确认置前+系统通知+脱敏+`vc-confirm-resolved`、遮蔽名单按下热键与工具层拦截、Windows 采集流 `play()` 实机；本轮仅 L1 自动化与源码守卫背书。
+
+
+### 7.6 实机测试即时修复（2026-12-25，用户真实数据目录；已实机复验通过）
+
+- **界面/前台：焦点在 wmessage 自身窗口时语音回合报「看不到前台窗口」—— ✅ 已修 + 实机复验通过（2026-12-25 06:57:14）**
+  - 现象：用户在真实环境（`~/Library/Application Support/com.renshi.wmessage/`）按住热键说「打开浏览器」，聊天里回「⚠️ 内部错误：看不到前台窗口（清单里没有标注「（前台）」的窗口）。确认桌面没有锁屏后重试。」；当时前台是 wmessage 自己的窗口（主窗口 /「语音操控」设置窗）。
+  - 根因：`list_windows` 按安全约定剔除本进程窗口；`vc/context.rs::assemble` 只看 `wins` 里的 `focused` 项，焦点在本进程窗口时必然找不到，被当成故障硬拒；而同场景属于常态（用户在 wmessage 里说话、说「打开浏览器」）。
+  - 修法：`ui::own_window_is_foreground()`（macOS 比对 `NSWorkspace.frontmostApplication` 与 `std::process::id()`；Windows 比对 `GetForegroundWindow` 归属 pid 与本进程）区分自身窗口；`vc/context.rs::assemble` 返回 `ContextOutcome::Ready` / `ContextOutcome::Skipped(SkipReason::{OwnWindow,NoForeground})`；无外部前台窗口时不读自身界面、不报错，`vc/runner.rs` 照常登记会话并暂存 `format_skipped_context`（告知模型本轮无屏幕上下文，可先用 `list_windows`/`activate_window` 或直接 `open_url`），审计 `vc.capture_skipped`（`reason=own_window` / `no_foreground`；有窗口但截图失败仍记 `reason=screenshot_unavailable`）。
+  - 测试：`vc::context::tests::missing_foreground_reason_distinguishes_own_window`、`skipped_context_explains_reason_and_next_step`、`assemble_skips_when_no_external_foreground_window`、`vc::runner::tests::begin_registers_and_guard_carries_cleanup`（补跳过分支断言）、`ui::tests::own_window_foreground_checks_platform_frontmost`；`cargo nextest run vc:: ui::` 112 passed / 3021 skipped。
+  - 文档同步：SPEC 6-144、`docs/VOICE-CONTROL-DESIGN-2026-12-23.md` §4.4/事件表、`docs/acceptance/cards-09-voice.md` ACC-P-38、`matrix.csv` 6-144、架构行数与总行数（18.3 万）、本报告与台账 §三。
+  - **实机复验（2026-12-25 真实数据目录）**：06:57:14 焦点在 wmessage 主窗口说「你好，打开浏览器。」→ `bot.log` 记录 `vc.capture_skipped | session=3ba895cd… | reason=own_window` → `vc.turn_start | chars=9` → `tool.call open_url {"url":"https://www.bing.com"}` → `desktop.open_url https://www.bing.com/` → 回复「已用默认浏览器打开必应首页…」成功（trace 909，turns=1/tools=1/ms=2818）；随后 06:57:29 外部 Chrome 前台（`reason=screenshot_unavailable`）与 06:58:56（`reason=own_window`）也均正常进入回合，未再出现「看不到前台窗口」。证据：`docs/realmachine-voice-2026-12-25.md`、录屏目录 `~/smokedata-voice-audit-1225/live-test-20261225-0650/`。
+
+### 7.7 真实数据目录实机测试结果（2026-12-25 06:45–07:07）
+
+> 完整逐轮记录、帧证据与未覆盖清单见 `docs/realmachine-voice-2026-12-25.md`；以下为概要。第二轮复核修复 + §7.6 修复在真实数据目录跑完整语音会话，录屏 42 段、日志无崩溃。
+
+- **录屏校验**：`part-001.mov` ~ `part-042.mov` 共 42 段 / 1257.36s / 约 3.6 GB，`ffprobe` 全部可读（ok=42 / bad=0）；关键帧归档 `.../live-test-20261225-0650/verify-frames/`。
+- **日志校验**：`bot.log` 共 1784 行（本轮 06:29–07:05 共 410 行）；`error.log` 同时段 8 条 WARN、0 ERROR；`DiagnosticReports` 无新增 `wmessage-*.ips`（最新 04:44 历史报告）；无 `vc.turn_timeout` / `vc.blocked_app_skip` / `vc.blocklist_*` / `vc.trace_shots_clear` 事件，`voice-blocklist.json` 不存在。
+- **已实机覆盖**：
+  1. §7.6 自身窗口修复复验通过（06:57:14「你好，打开浏览器。」→ `vc.capture_skipped reason=own_window` → `open_url` 必应成功）。
+  2. 真实麦克风录音与本地识别 3 轮全部成文（「你好，打开浏览器。」chars=9、「我想看看今天的新闻，帮我搜一下今天的新闻。」chars=21、「关闭网页。」chars=5），录屏 part-026 26s 帧见浮窗「录音中 0:00 松开发送」。
+  3. 语音范围闸：`web_search` 被拒（`pre_execute.deny` + `vc.scope_denied | tool=web_search`），模型改用桌面工具完成「看新闻」。
+  4. 确认底线部分：4 次 `vc.confirm_required`（`ui_scroll` ×1、`ui_click` ×3），录屏帧确认主窗口置前、确认窗、浮窗「待确认：ui_scroll / ui_click（请到主窗口确认）」，批准后动作执行、浮窗待确认清除回到「正在思考」（part-024/025/027/030 帧）。
+  5. `ui_batch`：语音轮触发 2 批——批 1 两步（`activate_window` + `ui_scroll`）确认后 2/2 完成，浮窗帧见「批量操作 1/2：切换窗口…」；批 2 首步 `ui_click` 找不到控件被拒、余步 `skipped`。
+  6. 三轮语音连续执行无串轮；普通打字会话与语音事件无混杂。
+- **实测新发现（未修，记录台账）**：
+  - **VC-19（P2）**：语音「关闭网页」未达成——模型三次点击落到 chrome://settings 侧栏并多开设置标签页；确认窗与窗口身份复核正常拒绝/拦截（日志 WARN「窗口已经不是刚才那扇窗了」），无安全绕过。
+  - **VC-20（P2）**：外部 Chrome 前台时出现 `vc.capture_skipped | reason=screenshot_unavailable`（控件树可用但 turn-start 窗口截图缺失，模型用 `screenshot` 工具成功整屏截图）；根因未排查。
+- **仍未实机**：遮蔽名单按下热键/工具层拦截与坏文件 fail-closed、留痕截图清除、录音中关闭开关取消采集、60 秒自动收口、同热键/浮窗 `vc_stop` 停止、180 秒超时、`ui_type` 脱敏与确认拒绝路径、系统通知横幅、`vc-confirm-resolved` 直接观测、非法批次整批预检、仅保留最后执行步骤截图、设置页模型下载/坏文件恢复、Windows `play()`、多屏/混合 DPI（仍转 C-15 与 ACC-P-36~39 缺口）。
