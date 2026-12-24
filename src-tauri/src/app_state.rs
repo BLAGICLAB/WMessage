@@ -1,8 +1,8 @@
 //! 执行期全局状态单一入口：各表定义集中在此，业务模块 `pub(crate) use` 引入
 //! 原名字；表访问器按 `try_state` 注入（测试用 per-test `manage` 隔离）。
 //!
-//! 全局状态总表（AppState 的 15 张表：skill_runs / artifact_registry /
-//! sched_running / stop_registry / chat_running / exec_running / pending /
+//! 全局状态总表（AppState 的 16 张表：skill_runs / artifact_registry /
+//! sched_running / stop_registry / pending_stops / chat_running / exec_running / pending /
 //! confirm_requests / question_waiters / ask_contexts / subagent_stops /
 //! trace_registry / services / services_usage / apps_sessions，及刻意留在进程级的
 //! NEXT_STOP_ID 与 tool_guard::SESSION_ORIGINS）的类型、生命周期、
@@ -26,6 +26,12 @@ use tauri::Manager;
 /// /stop 注册表形状：执行实例 id → (停止标志, 是否用户交互触发, 触发会话)
 pub(crate) type StopMap =
     Mutex<HashMap<u64, (Arc<std::sync::atomic::AtomicBool>, bool, Option<String>)>>;
+
+/// 停止请求暂存表形状：session_id → 记下时刻（毫秒）
+///
+/// 语音回合同热键停止可能在执行守卫创建前到达（前端已接受回合、后端还在进
+/// 命令前），先记一笔，`StopGuard::new` 创建时消费并立即置位停止。
+pub(crate) type PendingStopMap = Mutex<HashMap<String, i64>>;
 
 // STOP_REGISTRY 已迁入 `AppState.stop_registry`（访问器见文件尾）。
 // NEXT_STOP_ID 留在这里：它是 id 发号器（不是表），无需 app 即可发号；
@@ -91,9 +97,9 @@ pub(crate) struct ActiveAppSession {
 
 /// 应用级状态容器：全局可变状态的注入式载体（`tauri::Manager::manage` 注入）。
 ///
-/// 逐步收口；已迁入 **15 张**（以结构体实际字段为准）：`skill_runs`（SKILL_RUNS）、
+/// 逐步收口；已迁入 **16 张**（以结构体实际字段为准）：`skill_runs`（SKILL_RUNS）、
 /// `artifact_registry`（产物登记）、`sched_running`（SCHED_RUNNING）、
-/// `stop_registry`（STOP_REGISTRY）、`chat_running`（CHAT_RUNNING）、
+/// `stop_registry`（STOP_REGISTRY）、`pending_stops`（待消费停止请求）、`chat_running`（CHAT_RUNNING）、
 /// `exec_running`（EXEC_RUNNING）、`pending`（PENDING）、
 /// `confirm_requests`（CONFIRMS）、`question_waiters`、`ask_contexts`、
 /// `subagent_stops`、`trace_registry`、`services`、`services_usage`、
@@ -121,6 +127,8 @@ pub(crate) struct AppState {
     pub(crate) sched_running: Arc<Mutex<HashSet<String>>>,
     /// /stop 停止注册表（`StopGuard` 持有；`StopMap` 值 = 停止标志 + 是否交互触发 + 触发会话）
     pub(crate) stop_registry: Arc<StopMap>,
+    /// 停止请求暂存表（`bot_stop_for_voice` 记、`StopGuard::new` 消费）
+    pub(crate) pending_stops: PendingStopMap,
     /// 会话级聊天防重入（`ChatGuard` 持有；无会话 id 时不加锁）
     pub(crate) chat_running: Arc<Mutex<HashSet<String>>>,
     /// 任务卡执行防重入（`ExecGuard` 持有，同一 task_id 同时只允许一个执行实例）
@@ -241,6 +249,11 @@ pub(crate) fn sched_running<R: tauri::Runtime>(
 /// 查注入实例，停止功能就真的坏了。id 发号仍是全局 `NEXT_STOP_ID`。
 pub(crate) fn stop_registry<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Arc<StopMap> {
     ext(app).stop_registry.clone()
+}
+
+/// 待消费停止请求表访问器（无 RAII 守卫，借用引用）
+pub(crate) fn pending_stops<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> &PendingStopMap {
+    &ext(app).pending_stops
 }
 
 /// 会话级聊天防重入表访问器：Arc 克隆（`ChatGuard::drop` 靠它清本会话槽位）。

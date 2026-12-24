@@ -38,7 +38,7 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
     if !crate::ui::ui_enabled(app).await {
         return Err("语音操控以「允许机器人操作桌面界面」开关为前置：请先到设置页打开它。".into());
     }
-    let ctx = context::assemble().await?;
+    let ctx = context::assemble(app).await?;
     crate::vc::register_vc_session(session_id);
     crate::vc::reset_turn_budget(session_id);
     if let Some(png) = &ctx.screenshot_png {
@@ -146,11 +146,19 @@ mod tests {
         let guard = entry.find("ChatGuard::acquire").expect("会话守卫");
         let begin = entry.find("begin_vc_turn").expect("语音回合登记");
         let bind = entry.find("bind_tracked_turn").expect("语音回合绑定会话");
+        let fence = entry
+            .find("VoiceTurnFence::bind")
+            .expect("语音回合必须登记事件信封映射");
         let write = entry.find("user_turn_context").expect("用户行落库");
         assert!(
-            guard < begin && begin < bind && bind < write,
-            "顺序必须是 会话守卫 → begin_vc_turn → bind_tracked_turn → 用户行落库：\
-             guard={guard} begin={begin} bind={bind} write={write}"
+            guard < begin && begin < bind && bind < fence && fence < write,
+            "顺序必须是 会话守卫 → begin_vc_turn → bind_tracked_turn → VoiceTurnFence → 用户行落库：\
+             guard={guard} begin={begin} bind={bind} fence={fence} write={write}"
+        );
+        let stream = include_str!("../bot/stream_log.rs");
+        assert!(
+            stream.contains("active_voice_turn(sid)") && stream.contains("voiceTurnId"),
+            "流式事件出口必须给语音回合盖 voiceTurnId 信封"
         );
 
         let flow = include_str!("../bot_chat/flow.rs");

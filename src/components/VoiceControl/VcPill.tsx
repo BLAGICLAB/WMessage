@@ -526,13 +526,15 @@ export function VcPill({
         />
       );
     }
-    const statusLine =
-      state.caption ?? state.statusDetail ?? "正在思考…";
+    const pendingConfirm = state.confirm;
+    const statusLine = pendingConfirm
+      ? `待确认：${pendingConfirm.tool}（请到主窗口确认）`
+      : (state.caption ?? state.statusDetail ?? "正在思考…");
     const shown = statusLine.endsWith("…") ? statusLine : `${statusLine}…`;
     return (
       <div
         role="region"
-        aria-label="语音操控：处理中"
+        aria-label={pendingConfirm ? "语音操控：待确认" : "语音操控：处理中"}
         className="nm-card vc-pill-anim w-[360px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
       >
         <div className="flex items-start justify-between gap-2">
@@ -561,7 +563,10 @@ export function VcPill({
             aria-hidden
             className="vc-pill-rec-dot h-1.5 w-1.5 rounded-full bg-[var(--brand)]"
           />
-          <span className="truncate" title={shown}>
+          <span
+            className="truncate"
+            title={pendingConfirm?.detail || shown}
+          >
             {shown}
           </span>
         </div>

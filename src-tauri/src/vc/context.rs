@@ -33,7 +33,9 @@ pub(crate) struct ScreenContext {
 
 /// 装配前台窗口的屏幕上下文。树是必需的（失败上抛）；截图尽力而为
 /// （失败返回 None，由调用方留审计——降级为纯树文本，不阻断一轮指令）。
-pub(crate) async fn assemble() -> Result<ScreenContext, String> {
+pub(crate) async fn assemble<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<ScreenContext, String> {
     let wins = tauri::async_runtime::spawn_blocking(crate::ui::list_windows)
         .await
         .map_err(|e| format!("窗口枚举任务失败：{e}"))?
@@ -41,6 +43,13 @@ pub(crate) async fn assemble() -> Result<ScreenContext, String> {
     let win = wins.into_iter().find(|w| w.focused).ok_or_else(|| {
         "看不到前台窗口（清单里没有标注「（前台）」的窗口）。确认桌面没有锁屏后重试。".to_string()
     })?;
+    let blocked = crate::vc::blocklist::blocked_apps_with(app);
+    if crate::vc::blocklist::app_is_blocked(&win.app, &blocked) {
+        return Err(format!(
+            "「{}」在你设置的遮蔽名单里：不读取界面也不截图。可在 设置 › 语音操控 调整遮蔽名单。",
+            win.app
+        ));
+    }
     let wid = win.id.clone();
     let nodes = tauri::async_runtime::spawn_blocking(move || {
         crate::ui::inspect_tree(

@@ -236,14 +236,27 @@ pub(crate) async fn bot_chat_entry(
             return Ok(busy_chat_result());
         }
     };
-    // 语音回合：在会话守卫之后、用户行落库之前登记语音会话并装配屏幕上下文
-    // （空转录 / UI 自动化总开关未开 / 看不到前台窗口都直接拒绝，零落库）。
-    // guard 持有到函数末尾：Drop 注销会话并清掉发送链没取走的上下文与截图。
-    let _vc_turn_guard = if let Some(turn_id) = voice_turn_id
+    let voice_turn_id = voice_turn_id
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-    {
+        .map(str::to_string);
+    // 执行停止守卫提前到会话守卫之后、语音上下文装配之前创建：同热键停止
+    // 从这一刻起就能生效，不再等屏幕上下文装配与主链路（语音回合另起超时看门狗）
+    let stop = StopGuard::new(app, true, session_id.clone());
+    let _voice_timer = match (voice_turn_id.as_deref(), session_id.as_deref()) {
+        (Some(_), Some(sid)) => Some(crate::bot::start_voice_turn_timer(
+            app,
+            stop.token(),
+            sid.to_string(),
+        )),
+        _ => None,
+    };
+    // 语音回合：在会话守卫之后、用户行落库之前登记语音会话并装配屏幕上下文
+    // （空转录 / UI 自动化总开关未开 / 看不到前台窗口都直接拒绝，零落库）。
+    // guard 持有到函数末尾：Drop 注销会话并清掉发送链没取走的上下文与截图。
+    let mut _voice_fence = None;
+    let _vc_turn_guard = if let Some(turn_id) = voice_turn_id.as_deref() {
         let Some(sid) = session_id.as_deref() else {
             return Err(CommandError::Internal(
                 "语音操控需要一个聊天会话：当前没有选中会话。".into(),
@@ -253,6 +266,7 @@ pub(crate) async fn bot_chat_entry(
             .await
             .map_err(CommandError::Internal)?;
         crate::voice::bind_tracked_turn(turn_id, sid);
+        _voice_fence = Some(crate::voice::VoiceTurnFence::bind(turn_id, sid));
         Some(guard)
     } else {
         None
@@ -278,6 +292,7 @@ pub(crate) async fn bot_chat_entry(
         session_id.clone(),
         reasoning_effort,
         TurnOrigin::User,
+        stop,
     )
     .await
     {

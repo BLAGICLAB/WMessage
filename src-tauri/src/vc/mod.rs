@@ -8,10 +8,10 @@
 //! - `scope.rs`：语音会话的工具范围（纯函数）；
 //! - `context.rs` / `runner.rs`：屏幕上下文装配与一轮指令的发起。
 //!
-//! **音频内核未实施**：采集 / VAD / 识别按
-//! `docs/VOICE-INPUT-DESIGN-2026-12-17.md`（cpal + SenseVoice ONNX）单独落地，
-//! 生产上没有任何入口能开启语音会话——登记表在册即生效，谁登记谁负责注销；
-//! 没有音频内核时登记表恒为空，语音会话口径自然不触发，普通聊天零影响。
+//! 音频内核（采集 / VAD / SenseVoice ONNX 识别，见 `voice/` 与
+//! `docs/VOICE-INPUT-DESIGN-2026-12-17.md`）与生产入口（`bot_chat` 的
+//! `voiceTurnId` 经 `runner::begin_vc_turn` 登记）均已接线：登记表在册即生效，
+//! 谁登记谁负责注销；普通聊天不登记，语音会话口径自然不触发。
 //!
 //! 边界（复用，不放宽）：桌面动作仍走 `bot_ui` 工具及四道闸；语音会话只是在
 //! 其上**加严**确认、范围与预算，不新增动作通道。
@@ -19,11 +19,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+pub mod blocklist;
 pub mod config;
 pub mod context;
 pub mod policy;
 pub mod runner;
 pub mod scope;
+pub mod trace_shots;
 
 /// 在册语音会话（聊天会话 id）。runner 在发起一轮前登记、回合结束注销；进程
 /// 退出不持久——语音会话本来就是瞬时态。

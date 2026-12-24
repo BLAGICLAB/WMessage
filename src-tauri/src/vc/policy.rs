@@ -18,8 +18,8 @@ const IRREVERSIBLE_WORDS_CJK: &[&str] = &[
     "授权", "同意", "发布",
 ];
 
-/// 英文不可逆词（整词匹配，大小写不敏感——"send" 不误伤 "sendto"；整词口径
-/// 与 `bot_ui::contains_word` 同款）
+/// 英文不可逆词 / 短语（整词或连续词窗口匹配，大小写不敏感——"send" 不误伤
+/// "sendto"，"place order" 覆盖两词短语）
 const IRREVERSIBLE_WORDS_EN: &[&str] = &[
     "send",
     "submit",
@@ -33,16 +33,25 @@ const IRREVERSIBLE_WORDS_EN: &[&str] = &[
     "authorize",
     "sign",
     "publish",
+    "place order",
 ];
 
-/// 整词匹配：词元恰好等于该词（不做正则，避开 Unicode 词边界的坑）
+/// 整词 / 整短语匹配：按非词字符切词，再检查连续词窗口（不做正则，
+/// 避开 Unicode 词边界的坑）
 fn contains_word(hay: &str, needle: &str) -> bool {
-    hay.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|w| w == needle)
+    let words: Vec<&str> = hay
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let target: Vec<&str> = needle.split_whitespace().collect();
+    if target.is_empty() {
+        return false;
+    }
+    words.windows(target.len()).any(|w| w == target.as_slice())
 }
 
-/// 控件文案是否命中不可逆词表（判定材料：标题 + 描述；控件标题常省略主语，
-/// 描述（AXDescription / UIA HelpText）是第二证据）
+/// 控件文案是否命中不可逆词表（判定材料：标题 + 描述 + 角色 + 取值；控件
+/// 标题常省略主语，描述（AXDescription / UIA HelpText）与取值是第二证据）
 pub fn action_is_irreversible(text: &str) -> bool {
     let lower = text.to_lowercase();
     if IRREVERSIBLE_WORDS_CJK.iter().any(|w| lower.contains(w)) {
@@ -55,7 +64,21 @@ pub fn action_is_irreversible(text: &str) -> bool {
 
 /// 拼接控件的判定材料（bot_ui 的点击 / 输入确认闸用它取材料）
 pub fn node_action_text(node: &UiNode) -> String {
-    format!("{} {}", node.title, node.description)
+    format!(
+        "{} {} {} {}",
+        node.title,
+        node.description,
+        node.role,
+        node.value.as_deref().unwrap_or("")
+    )
+}
+
+/// 语音会话控件确认口径（bot_ui 点击 / 输入共用）：不在信任名单的应用一律
+/// 确认；语音会话里再叠加底线——命中不可逆词表或无标题控件一律确认
+pub fn node_needs_confirm(trusted: bool, vc_session: bool, node: &UiNode) -> bool {
+    !trusted
+        || (vc_session
+            && (node.title.trim().is_empty() || action_is_irreversible(&node_action_text(node))))
 }
 
 /// 回车（enter）是确认 / 发送键：语音会话里一律要确认
@@ -131,6 +154,94 @@ mod tests {
         assert!(
             !action_is_irreversible(&node_action_text(&mk("草稿", ""))),
             "普通控件不命中"
+        );
+    }
+
+    /// 英文短语命中（Place order）与判定材料含角色 / 取值
+    #[test]
+    fn english_phrases_and_extra_node_fields_are_checked() {
+        for t in [
+            "Place Order",
+            "place order",
+            "Click to place order now",
+            "PLACE  ORDER",
+        ] {
+            assert!(action_is_irreversible(t), "「{t}」必须命中短语");
+        }
+        assert!(!action_is_irreversible("order history"), "缺 place 不命中");
+        let mk = |title: &str, description: &str, role: &str, value: Option<&str>| UiNode {
+            id: "1:0.0".into(),
+            role: role.into(),
+            title: title.into(),
+            description: description.into(),
+            value: value.map(str::to_string),
+            identifier: None,
+            enabled: Some(true),
+            position: Some((0.0, 0.0)),
+            size: Some((10.0, 10.0)),
+            depth: 0,
+            actionable: true,
+            is_password: false,
+        };
+        assert!(
+            action_is_irreversible(&node_action_text(&mk(
+                "",
+                "",
+                "AXButton",
+                Some("Place order")
+            ))),
+            "取值里的不可逆短语必须参与判定"
+        );
+        assert!(
+            action_is_irreversible(&node_action_text(&mk("草稿", "", "submit", None))),
+            "角色必须参与判定"
+        );
+    }
+
+    /// 语音会话确认底线：无标题控件一律确认，不可逆短语 / 可信应用细则
+    #[test]
+    fn vc_confirm_requires_untitled_and_irreversible_controls() {
+        let mk = |title: &str, description: &str, value: Option<&str>| UiNode {
+            id: "1:0.0".into(),
+            role: "AXButton".into(),
+            title: title.into(),
+            description: description.into(),
+            value: value.map(str::to_string),
+            identifier: None,
+            enabled: Some(true),
+            position: Some((0.0, 0.0)),
+            size: Some((10.0, 10.0)),
+            depth: 0,
+            actionable: true,
+            is_password: false,
+        };
+        assert!(
+            node_needs_confirm(false, false, &mk("草稿", "", None)),
+            "名单外应用始终确认"
+        );
+        assert!(
+            !node_needs_confirm(true, false, &mk("", "", None)),
+            "普通聊天在可信应用里不受语音底线约束"
+        );
+        assert!(
+            node_needs_confirm(true, true, &mk("", "", None)),
+            "语音会话无标题控件一律确认"
+        );
+        assert!(
+            node_needs_confirm(true, true, &mk("   ", "", None)),
+            "空白标题同样按无标题一律确认"
+        );
+        assert!(
+            node_needs_confirm(true, true, &mk("Place Order", "", None)),
+            "可信应用里的 Place Order 仍须确认"
+        );
+        assert!(
+            node_needs_confirm(true, true, &mk("普通按钮", "", Some("place order"))),
+            "取值里的不可逆短语仍须确认"
+        );
+        assert!(
+            !node_needs_confirm(true, true, &mk("草稿", "", Some("draft"))),
+            "可信应用 + 有标题 + 可逆控件免确认"
         );
     }
 

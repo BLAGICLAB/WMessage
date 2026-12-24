@@ -10,6 +10,23 @@ fn click_confirm_is_decided_by_app_trust_alone() {
     assert!(!click_needs_confirm(true), "信任应用免确认");
 }
 
+/// 接线守卫：ui_click 与 ui_type 都必须走统一的语音确认底线内核
+/// （可信应用里的无标题控件、Place order 等不可逆动作都不能漏确认）
+#[test]
+fn ui_click_and_type_use_shared_vc_confirm_policy() {
+    let src = include_str!("../bot_ui.rs");
+    assert_eq!(
+        src.matches("node_needs_confirm(trusted, vc, &node)")
+            .count(),
+        2,
+        "ui_click 与 ui_type 都必须调用 vc::policy::node_needs_confirm"
+    );
+    assert!(
+        !src.contains("action_is_irreversible(&crate::vc::policy::node_action_text("),
+        "不得再在内联判定里只读词表（会绕过无标题控件确认底线）"
+    );
+}
+
 /// 信任名单判定：trim 后字面精确比较（大小写敏感），空名不命中——
 /// 应用名来自系统枚举，填错了等同于没加（弹窗照旧），不会误放行别家应用
 #[test]

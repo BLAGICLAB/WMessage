@@ -432,6 +432,7 @@ pub fn run() {
                 // 先清理资源（API server / 活动 Skill / 在途 Python 子进程），
                 // 再销毁主窗口 —— 只 destroy 的话，子进程与服务线程全部变孤儿
                 cleanup_on_exit_once(app);
+                voice::pill::teardown_on_exit(app);
                 if let Some(main) = app.get_webview_window("main") {
                     let _ = main.destroy();
                 }

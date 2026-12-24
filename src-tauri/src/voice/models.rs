@@ -73,9 +73,23 @@ struct ModelSpec {
     accept: &'static str,
 }
 
-/// 语音模型根目录：`{data_dir}/voice-models/`
+/// 语音模型根目录：默认 `{data_dir}/voice-models/`；环境变量
+/// `WMESSAGE_VOICE_MODEL_DIR` 显式指定时优先（手工放置 / 真模型冒烟测试）。
 pub(crate) fn models_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
-    crate::db::data_dir(app).join("voice-models")
+    resolve_models_dir(
+        crate::db::data_dir(app),
+        std::env::var_os("WMESSAGE_VOICE_MODEL_DIR"),
+    )
+}
+
+fn resolve_models_dir(
+    data_dir: std::path::PathBuf,
+    env_override: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    match env_override {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+        _ => data_dir.join("voice-models"),
+    }
 }
 
 fn spec_path<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> std::path::PathBuf {
@@ -92,6 +106,22 @@ static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, FileStamp>>> = OnceLock::new();
 
 fn verified_cache() -> &'static Mutex<HashMap<PathBuf, FileStamp>> {
     VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 流式读取文件算 sha256（分块缓冲，不把 239MB 模型整份读进内存）
+fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// 单份模型是否就绪（存在且大小对得上；sha 已知时一并验，验过且文件未变走缓存）
@@ -112,12 +142,9 @@ fn spec_ready<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> bool {
         if cached {
             return true;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(digest) = sha256_file(&path) else {
             return false;
         };
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(&bytes);
-        let digest = format!("{:x}", hasher.finalize());
         if digest != sha {
             return false;
         }
@@ -181,14 +208,14 @@ pub async fn vc_model_download<R: tauri::Runtime>(
         .iter()
         .find(|(k, _)| *k == key)
         .map(|(_, spec)| *spec)
-        .ok_or_else(|| CommandError::Internal(format!("未知模型：{key}")))?;
+        .ok_or_else(|| CommandError::VcModelUnavailable(format!("未知模型：{key}")))?;
     // 下载中的互斥用 tokio Mutex（guard 要跨 await，std 的 guard 会把 future
     // 变成非 Send，Tauri 命令要求可 Send）
     {
         // std 锁：guard 在 await 前显式 drop（下载等待期间不占锁）
         let mut guard = DOWNLOADING.lock().expect("模型下载锁");
         if guard.iter().any(|k| k.as_str() == key) {
-            return Err(CommandError::Internal(
+            return Err(CommandError::VcBusy(
                 "该模型正在下载中，请等当前下载完成".into(),
             ));
         }
@@ -217,78 +244,70 @@ async fn download_async<R: tauri::Runtime>(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CommandError::IoError(e.to_string()))?;
     }
-    // 半份文件先写 .part，校验通过才改名——中断不留「存在但坏」的假模型
+    // 半份文件先写 .part，边收边写盘边算哈希，校验通过才改名——
+    // 中断不留「存在但坏」的假模型，也不把整份模型缓存在内存里
     let part = path.with_extension("part");
-    let mut last_progress_mb = 0u64;
-
-    let mut downloaded: Option<Vec<u8>> = None;
     let mut last_err = String::new();
     for url in spec.urls {
-        match fetch_model(url, spec.accept, spec.bytes, &mut last_progress_mb, app).await {
-            Ok(bytes) => {
-                downloaded = Some(bytes);
-                break;
-            }
-            Err(e) => last_err = e,
-        }
-    }
-    let bytes = downloaded.ok_or_else(|| {
-        CommandError::Internal(format!(
-            "模型下载失败（所有源都不可达）：{last_err}。请检查网络后重试。"
-        ))
-    })?;
-    if bytes.len() as u64 != spec.bytes {
         let _ = std::fs::remove_file(&part);
-        return Err(CommandError::Internal(format!(
-            "模型下载不完整：收到 {} 字节，应为 {} 字节",
-            bytes.len(),
-            spec.bytes
-        )));
-    }
-    if let Some(sha) = spec.sha256 {
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(&bytes);
-        let digest = format!("{:x}", hasher.finalize());
-        if digest != sha {
-            let _ = std::fs::remove_file(&part);
-            return Err(CommandError::Internal(
-                "模型校验失败（sha256 对不上，疑似下载损坏）".into(),
-            ));
+        match fetch_model_to_part(url, spec, &part, app).await {
+            Ok(()) => {
+                // 复核落盘的 .part：大小与 sha256 都通过了才换成正式文件
+                let ready = std::fs::metadata(&part).is_ok_and(|m| m.len() == spec.bytes);
+                let digest_ok = match (ready, spec.sha256) {
+                    (true, Some(want)) => sha256_file(&part).is_ok_and(|got| got == want),
+                    (true, None) => true,
+                    (false, _) => false,
+                };
+                if !digest_ok {
+                    let _ = std::fs::remove_file(&part);
+                    last_err = if ready {
+                        "模型校验失败（sha256 对不上，疑似下载损坏）".into()
+                    } else {
+                        format!("模型下载不完整：应为 {} 字节", spec.bytes)
+                    };
+                    continue;
+                }
+                std::fs::rename(&part, &path).map_err(|e| CommandError::IoError(e.to_string()))?;
+                return Ok(());
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                last_err = e;
+            }
         }
     }
-    // 写盘走 blocking 线程（239MB 的写是毫秒级，但口径统一不占 async 线程）
-    let write_part = part.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::ui::write_flag_file(&write_part, &bytes))
-        .await
-        .map_err(|e| CommandError::IoError(format!("写模型文件任务失败：{e}")))?
-        .map_err(|e| CommandError::IoError(format!("写模型文件失败：{e}")))?;
-    std::fs::rename(&part, &path).map_err(|e| CommandError::IoError(e.to_string()))?;
-    Ok(())
+    Err(CommandError::VcModelUnavailable(format!(
+        "模型下载失败（所有源都不可达）：{last_err}。请检查网络后重试。"
+    )))
 }
 
-/// 单源流式下载：async reqwest 读字节流，边收边发进度事件（每 1MB 一条，
-/// 不刷屏）；收满期望字节数即截断（防止坏源无限吐）。进度经通道转交
-/// 命令层发（emit 需要事件循环侧，这里只做采集）。
-async fn fetch_model<R: tauri::Runtime>(
+/// 单源流式下载：async reqwest 读字节流，边收边写 `.part` 并增量算 sha256；
+/// 每 1MB 发一条 `vc-model-progress` 进度事件（不刷屏）；收满期望字节数即
+/// 截断（防止坏源无限吐）。失败时调用方删除 `.part`。
+async fn fetch_model_to_part<R: tauri::Runtime>(
     url: &str,
-    accept: &str,
-    expect_bytes: u64,
-    last_progress_mb: &mut u64,
+    spec: &ModelSpec,
+    part: &std::path::Path,
     app: &tauri::AppHandle<R>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(), String> {
+    use std::io::Write;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|e| format!("构建下载客户端失败：{e}"))?;
     let mut req = client.get(url).header("User-Agent", "wmessage-voice");
-    if !accept.is_empty() {
-        req = req.header("Accept", accept);
+    if !spec.accept.is_empty() {
+        req = req.header("Accept", spec.accept);
     }
     let mut resp = req.send().await.map_err(|e| format!("请求失败：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    let mut out: Vec<u8> = Vec::with_capacity(expect_bytes as usize);
+    let mut file = std::fs::File::create(part).map_err(|e| format!("创建模型临时文件失败：{e}"))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut got: u64 = 0;
+    let mut last_progress_mb = 0u64;
     loop {
         let Some(chunk) = resp
             .chunk()
@@ -297,25 +316,42 @@ async fn fetch_model<R: tauri::Runtime>(
         else {
             break;
         };
-        out.extend_from_slice(&chunk);
-        if out.len() as u64 > expect_bytes {
-            return Err(format!("下载超过期望大小（{expect_bytes} 字节）"));
+        got += chunk.len() as u64;
+        if got > spec.bytes {
+            return Err(format!("下载超过期望大小（{} 字节）", spec.bytes));
         }
-        let mb = out.len() as u64 / (1024 * 1024);
-        if mb > *last_progress_mb {
-            *last_progress_mb = mb;
+        file.write_all(&chunk)
+            .map_err(|e| format!("写入模型临时文件失败：{e}"))?;
+        hasher.update(&chunk);
+        let mb = got / (1024 * 1024);
+        if mb > last_progress_mb {
+            last_progress_mb = mb;
             use tauri::Emitter;
             let _ = app.emit(
                 "vc-model-progress",
                 serde_json::json!({
                     "file": url.rsplit('/').next().unwrap_or(url),
-                    "got": out.len() as u64,
-                    "total": expect_bytes,
+                    "got": got,
+                    "total": spec.bytes,
                 }),
             );
         }
     }
-    Ok(out)
+    file.flush()
+        .map_err(|e| format!("刷新模型临时文件失败：{e}"))?;
+    if got != spec.bytes {
+        return Err(format!(
+            "模型下载不完整：收到 {got} 字节，应为 {} 字节",
+            spec.bytes
+        ));
+    }
+    if let Some(sha) = spec.sha256 {
+        let digest = format!("{:x}", hasher.finalize());
+        if digest != sha {
+            return Err("模型校验失败（sha256 对不上，疑似下载损坏）".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -386,6 +422,82 @@ mod tests {
         let digest = format!("{:x}", hasher.finalize());
         assert_eq!(digest, SILERO.sha256.expect("silero 必须有已知哈希"));
         assert_eq!(fixture.len() as u64, SILERO.bytes);
+    }
+
+    /// 流式哈希与夹具哈希一致；缺失文件返回 Err
+    #[test]
+    fn sha256_file_matches_known_digest() {
+        let dir = std::env::temp_dir().join(format!("wm-sha-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("silero.onnx");
+        let fixture = include_bytes!("../../tests/fixtures/silero_vad_16k_op15.onnx");
+        std::fs::write(&path, fixture).expect("写夹具");
+        assert_eq!(
+            sha256_file(&path).expect("流式哈希"),
+            SILERO.sha256.expect("silero sha")
+        );
+        assert!(sha256_file(&dir.join("missing.onnx")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 校验与下载都走流式写盘 + 增量哈希，不再整文件读入/缓存内存
+    #[test]
+    fn verify_and_download_are_streaming() {
+        let src = include_str!("models.rs");
+        let ready = src
+            .split("fn spec_ready")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("spec_ready 必须存在");
+        assert!(
+            !ready.contains(concat!("std::fs::re", "ad(")),
+            "spec_ready 不得整份读盘进内存"
+        );
+        assert!(ready.contains("sha256_file"), "必须用流式文件哈希");
+        let download = src
+            .split("async fn download_async")
+            .nth(1)
+            .and_then(|s| s.split("/// 单源流式下载").next())
+            .expect("download_async 必须存在");
+        assert!(
+            !download.contains("Vec<u8>"),
+            "下载不得把整份模型缓存进内存"
+        );
+        assert!(
+            !download.contains("write_flag_file"),
+            "不得等下载完才一次性写盘"
+        );
+        assert!(
+            download.contains("remove_file(&part)"),
+            "失败必须清理半份 .part"
+        );
+        let fetch = src
+            .split("async fn fetch_model_to_part")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("fetch_model_to_part 必须存在");
+        assert!(fetch.contains("write_all(&chunk)"), "必须边收边写盘");
+        assert!(fetch.contains("hasher.update(&chunk)"), "必须增量算哈希");
+        assert!(fetch.contains("File::create(part)"), "临时文件名固定 .part");
+    }
+
+    /// 模型目录解析：环境变量非空时优先，否则落在数据目录 voice-models
+    #[test]
+    fn models_dir_env_override_wins_over_data_dir() {
+        let data = std::path::PathBuf::from("/tmp/wm-data");
+        assert_eq!(
+            resolve_models_dir(data.clone(), None),
+            data.join("voice-models")
+        );
+        assert_eq!(
+            resolve_models_dir(data.clone(), Some(std::ffi::OsString::new())),
+            data.join("voice-models"),
+            "空环境变量按未设置处理"
+        );
+        assert_eq!(
+            resolve_models_dir(data, Some("/opt/voice-models".into())),
+            std::path::PathBuf::from("/opt/voice-models")
+        );
     }
 
     /// 接线守卫：模型命令必须注册进 invoke_handler

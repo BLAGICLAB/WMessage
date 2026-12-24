@@ -50,6 +50,21 @@ P1-1 / P2-1~P2-5 / P3-1~P3-3 已修并提交（见 §三）；P3-4 已删无引�
 P1-1 / P2-1 / P3-1~P3-5 已修并提交（见 §三）；修复未做实机（并入 C-13）；
 仓库大资产 2026-12-19 拍板保留现状（A-9 关闭，见 §四）；3 份 2026-12-17 文档仍未跟踪（保持 D-15）。
 
+### 语音操控模块审计与 macOS 实机（2026-12-25）
+
+报告 `docs/VOICE-AUDIT-2026-12-25.md`：**1 P0 + 6 P1 + 7 P2 + 4 P3 = 18 条**（F-01~F-18）。
+**只读审计**（未修源码，未提交）。门禁定向全绿：`cargo test --lib voice::` 68 passed/1 ignored、
+`cargo test --lib vc::` 29 passed、clippy `-D warnings` exit 0、`npx tsc --noEmit` exit 0、
+定向 vitest 4 文件 62 passed、12 个 tests-audit pytest 71 passed（未跑全量 `test-all.sh`/Windows）。
+macOS 实机（隔离 HOME，`HOME=/tmp/wm-voice-audit`，HEAD `be28a9a1` debug 二进制 + Vite dev）：启动、
+原生浮窗（layer=25，52×52）、设置页真实数据（热键已注册/模型全部就绪/麦克风已授权）、合成 Ctrl+KeyQ
+前置失败错误卡片（312×44）、开启开关（确认 → flag → 浮窗重建）均通过；**关闭语音操控开关 2/2 进程 abort
+崩溃（P0，见 VC-1）**；本机 0 个音频输入设备且未对真实钥匙串代授权，真实录音/VAD/ASR、UI 自动化开启后的
+完整语音回合/`ui_batch`/停止/确认等未实测（报告 §4.4 如实声明）。全部发现登记 §二 E（VC-1~VC-18）；
+证据副本 `~/smokedata-voice-audit-1225/`。**2026-12-25 修复轮已实施（工作区改动未提交）**：
+VC-1~VC-13、VC-15~VC-18 闭环（证据 §三），VC-14 部分闭环（遮蔽名单 + 留痕截图清除已落，余项仍挂 §二 E），
+F-01 关闭/退出崩溃与 F-14 界面已在隔离 HOME 实机复验（报告 §7）；实机全链仍欠见 §二 C「C-15」。
+
 ## §二 未完成挂账（逐条验证过现状，按处置方式分组）
 
 ### A. 待拍板（决策面）
@@ -129,6 +144,7 @@ P1-1 / P2-1 / P3-1~P3-5 已修并提交（见 §三）；修复未做实机（�
 | ~~C-12~~ | **D-11 修复的实机复验**（2026-11-29 登记，代码已修 cab822ec） | ✅ **2026-11-29 实机复验 PASS**：重编二进制（ACL 失效）→ 给 MCP 服务器配 env（`SMOKE_C12_TOKEN=abc123`）保存 → 钥匙串授权弹窗挂在屏上，**应用界面完整渲染且点击有响应**（不冻）；`sample` 栈逐帧实证：写路径 `mcp_server_save → mcp_server_save_blocking → SecKeychain::set_generic_password` 整条链在 **tokio BlockingTask（spawn_blocking）线程**上，主线程在 `[NSApplication run]`（空闲）；启动期水合读同款（读在 worker 线程、界面同时渲染）；取消授权时 stderr 记「机密读取失败…下次重试」且**应用不崩**；写入落库有 `mcp.server_saved` 审计行 + 钥匙串条目在盘。（方法注：钥匙串授权框是系统弹窗，合成点击点不动，只能 `pkill SecurityAgent` 取消——等价于用户点「拒绝」） |
 | ~~C-13~~ | **2026-12-18 两轮审计修复的实机复验**（首轮 P1-1 / P2-3 / P2-4 等 + 第二轮 P1-1 / P2-1 / P3-1~P3-5） | 首轮：`/compact` 失败提示保留原消息（真机触发一次失败压缩）；整库备份覆盖已有目标文件成功且中断不毁旧文件；CSP 收紧后应用启动与字体 / 内嵌资源正常；定时 daily / weekly 跨 DST 行为随下次时区切换观察（单测已用 FixedOffset 模拟）。第二轮：`/compact` 失败后占位气泡即时消失；二次恢复失败后原暂存仍可在重启时生效；超大/损坏备份包被拒收且无 `.tmp` 残留；撤回失败显示真实错误文本；dev 工具链升级后开发运行与构建正常——随下一轮实机冒烟一并跑。**✅ 2026-12-19 实机执行完成**（清单与结果回填：`docs/realmachine-c13-smoke-test-2026-12-19.md`）：7 项 PASS（C13-01/03/05/06/08 及 C13-02 覆盖与失败保旧；C13-02 中断窗口未实机构造，以失败保旧实机 + 原子写单测背书）、C13-07 部分通过（P3-3 文案修复通过，失败后弹层未自动关闭转 B-18）、C13-04 单测背书 + 实机预览/保存/首跑正常但不写 PASS（真实 DST 切换转 C-14）。证据行见 §三 |
 | C-14 | **daily / weekly 跨 DST 真实时区切换观察**（自 C-13 / C13-04 拆出）：2026-12-19 实机时区为 China Standard Time（UTC+8，无 DST），只能验证 UI 预览、规则保存与首跑；春拨 / 秋拨与 weekly 跨 DST 仅由 `cargo test --lib sched_tests` 31 passed（FixedOffset 模拟）背书 | 触发条件：下次真实时区切换日（或把系统时区切到有 DST 的时区并跨切换时刻）在定时页观察 daily / weekly 下次触发时间与执行记录；结果回填 `docs/realmachine-c13-smoke-test-2026-12-19.md` C13-04 或新建实机观察记录 |
+| C-15 | **语音操控实机全链**（2026-12-25 修复轮登记）：本机无音频输入设备且隔离 HOME 钥匙串不能授权 UI 自动化总开关——真实录音/波形/VAD/ASR/60 秒自动收口/关闭取消录音、UI 自动化开启后的语音回合、确认置前+系统通知+浮窗待确认、范围闸与 180 秒超时、`ui_batch` 浮窗字幕、多屏/混合 DPI、Windows 均未实机验证 | 已有 L1 与报告 §7.1；隔离 HOME 已实测 F-01 关闭/重开/退出不崩溃与 F-14 遮蔽名单保存/留痕一键清除（证据 `~/smokedata-voice-audit-1225/fix-2026-12-25/`）；验收卡 `docs/acceptance/cards-09-voice.md`（ACC-P-36~39）、待验队列 `docs/acceptance/realmachine-queue.md` |
 
 ### D. 文档账实（低危但会误导后来者）
 
@@ -152,9 +168,23 @@ P1-1 / P2-1 / P3-1~P3-5 已修并提交（见 §三）；修复未做实机（�
 | ✅ **2026-11-29 已补锚点（f986336c）** | pack 覆盖确认守卫加条件真值断言（存在 `if out_exists` 分支且判定不得被写成恒假） |
 | D-15 | **3 份 2026-12-17 文档未入库**：`docs/CODE-REFINEMENT-PLAN-2026-12-17.md`、`docs/VOICE-INPUT-DESIGN-2026-12-17.md`、`docs/VOICE-INPUT-RESEARCH-2026-12-17.md` 仍为未跟踪状态（2026-12-18 全量审计轮确认非本轮产物） | **待拍板**：入库（补进 AGENTS 地图）或删除；决定前保持未跟踪、不随提交入库 |
 
+### E. 语音操控专项（2026-12-25，只读审计产出；余项挂账）
+
+> 全部条目正文、原文 Receipt 与复现步骤见 `docs/VOICE-AUDIT-2026-12-25.md`（VC-n 对应报告 F-n）。
+> **2026-12-25 修复轮**：VC-1~VC-13、VC-15~VC-18 已在工作区修复并通过 L1 自动化与部分实机（逐项证据见 §三「语音操控修复轮」行与报告 §7）；F-01 关闭/退出崩溃与 F-14 界面已在隔离 HOME 实机复验；实机全链欠账转 C-15。下表仅保留仍未实现/未闭环的余项（VC-14 拆分）。
+
+| # | 事项 | 出处与现状证据 | 级别 |
+|---|---|---|---|
+| VC-14a | **D-9 鼠标抢占未实现**：设计 `:476` 推荐「做」；全仓无 preempt / 抢占 / pause_override 实现 | 报告 F-14 第 2 点；`docs/VOICE-CONTROL-DESIGN-2026-12-23.md:476`；2026-12-25 修复轮只落遮蔽名单/留痕清除/文案，未动此面 | P2 |
+| VC-14b | **D-11 操控模型 + 视觉探针、R6 诊断卡未实现**：无指定操控模型配置、无视觉探针/诊断卡 | 报告 F-14 第 4 点；设计 `:334,:422,:453`；设置页口径说明已如实写「操控模型与诊断随后续批次提供」 | P2 |
+| VC-14c | **`vc-partial` / `vc-caption` / `vc-error` 事件未实现**（`vc-confirm` 已在修复轮补后端事件 + 浮窗待确认态） | 报告 F-14 第 4 点；设计 `:334`；`src/components/VoiceControl/useVcPillState.ts` 无对应监听 | P3 |
+
+**实机未覆盖（仍欠，2026-12-25 修复轮后）**：本机无音频输入设备（`AVCaptureDevice` 0 个），且隔离 HOME 钥匙串不能完成 UI 自动化授权（未触碰真实钥匙串）——真实录音/波形/VAD/ASR/60 秒上限、关闭开关取消录音、语音回合/确认置前+通知+浮窗待确认/`ui_batch`/停止/提问卡/自动收起、多屏/混合 DPI、Windows 未验证（报告 §7.4）；统一转 C-15。
+
 ## §三 本轮验证确认已闭环（防止重复翻出）
 | 事项 | 证据 |
 |---|---|
+| 语音操控修复轮（2026-12-25，F-01~F-13、F-15~F-18；VC-14 部分闭环） | 工作区未提交改动（用户要求修复、未要求提交）；逐项改动与测试锚点见 `docs/VOICE-AUDIT-2026-12-25.md` §7.1：F-01 浮窗还原原类再销毁（`pill_native::restore`/`pill.rs::teardown_on_exit`/`lib.rs` 退出钩子）+ 实机复验；F-02 60s 看门狗线程截断；F-03 关闭开关 `cancel_active`；F-04 FINALIZING/FinalizeGuard 互斥与取消令牌；F-05 `pending_stops`+`PENDING_STOP_TTL_MS=10_000`+`StopGuard::new` 消费+`bot_stop_for_voice`；F-06 `vc/policy.rs` 英文短语/role+value/无标题确认 + `bot_ui` 共享判定；F-07 `ask_confirm_inner` 语音会话置前+审计 `vc.confirm_required`+系统通知+`vc-confirm` 浮窗事件，前端 `useVcPillState`/`VcPill` 待确认态；F-08 `VC_TURN_TIMEOUT_SECS=180` + `VoiceTurnTimer` 超时审计 `vc.turn_timeout`；F-09 五个语音错误码 Rust/TS 双向同步；F-10 全采样格式 + 6 阶 Butterworth 低通 + 跨回调 `StreamResampler`；F-11 下载 `.part` 流式 sha256 + 引擎失败不永久缓存；F-12 `voice_asr_golden.json` 10 组黄金向量 + `WMESSAGE_VOICE_MODEL_DIR` + 真模型 ignored 冒烟实测通过；F-13 SPEC 6-142~6-145 + `cards-09-voice.md`（ACC-P-36~39）+ 矩阵 4 行 + 队列重生成 + event-names 补 6 条（316）+ devplan/SOP/架构同步；F-14 `vc/blocklist.rs`（`voice-blocklist.json`、`vc_blocklist_get/set`、press/context 双层拦截、`vc.blocked_app_skip`/`vc.blocklist_change`）+ `vc/trace_shots.rs`（`vc_trace_shots_info/clear`、`vc.trace_shots_clear`）+ 设置页「隐私与留痕」卡与文案校正；F-15 过期注释；F-16 忽略回合错误态 + stop 结果先行；F-17 `VOICE_TURNS`/`VoiceTurnFence` + `emit_recorded` 注入 `voiceTurnId` + 前端 `matchesTurn` 围栏；F-18 损坏热键字符串原样保留。门禁：`cargo fmt --check` ✅、clippy `-D warnings` ✅、`npx tsc --noEmit` ✅、`npx oxlint src` ✅、nextest 3100 passed/15 skipped、vitest 150 文件 1566 passed、tests-audit 12 个 pytest 71 passed + 独立守卫 4 个通过（card-greps 待查 0）。实机（隔离 HOME `/tmp/wm-voice-audit`，debug 重建 + Vite dev）：开关开启 52×52 layer=25 浮窗/flag/审计 → 关闭不崩溃（进程存活、stderr 0 ObjC 异常、无新 `.ips`）→ 重开 → ⌘Q 退出 `app_exit_cleanup` 无崩溃；遮蔽名单 `Finder` 保存落盘 + `vc.blocklist_change count=1` + 重启回显；放 `wm-ui-test-fix.png` 重启显示 1 张·1.2 KB → 清除 0 张·0 B + `vc.trace_shots_clear removed=1 bytes=1234` + `keep-fix.txt` 保留；证据 `~/smokedata-voice-audit-1225/fix-2026-12-25/`（`fix-*.png`、`bot.log`、`app-fix*.out`）。仍未实机：真实麦克风录音/语音回合/确认待确认/`ui_batch`（C-15）；VC-14 余项见 §二 E |
 | C-1 冒烟剩余 8 卡实机收口（2026-12-24） | 第三十四批 M204/M205/M206/M207/M217/M218/M219/M228 逐卡结果见 `docs/realmachine-c11-batch34-2026-12-24.md` §二：M204 PASS（B-26 修复后）、M205 PASS、M206 判据 1/3 PASS + 判据 2 L1 背书、M207 PASS（基线历史 8 处披露）、M217 判据 1/2 PASS + 3 部分（L1）、M218 PASS、M219 PASS、M228 PASS（基线历史 4 处披露）；证据 `artifacts/b34-evidence/`（索引 `b34-evidence-index.txt`）、`artifacts/b34-shots/`、本地桩与 fixtures 见 `batch34/`；B-26 修复见 §二 B-26 行，观察项 B-27 登记待修 |
 | B-27 OAuth 过期角标把不足 24 小时令牌误报已过期（2026-12-24） | 提交 c9f0eb59：`McpPanel.tsx` 的 `oauthExpiryText` 改为到期时刻才判已过期，不足 1 天按剩余小时/分钟显示；`McpPanel.test.tsx` 新增 6 条用例先红（1 小时令牌/30 分钟令牌/列表角标 3 failed）后绿（定向 32 passed）；`npx tsc --noEmit` 0 错；修复前观察见 `docs/realmachine-c11-batch34-2026-12-24.md` §二/§三（本轮未再做实机复验，纯文案计算由组件用例覆盖边界） |
 | B-18 撤回失败后弹层未自动关闭（2026-12-19） | 提交 ab84467a：`ChatPanel.tsx` 的 `runTurnRollback` `catch` 分支清 `turnRollbackAnchor` 自动关弹层；`ChatPanel.send.test.tsx` 新增「撤回失败：弹层自动关闭、撤回入口恢复可再次打开」先红（弹层仍在 DOM 断言失败）后绿；全量门禁 `bash scripts/test-all.sh` 通过（nextest 2872 passed / 12 skipped，vitest 136 文件 / 1373 tests，tests-audit 70 passed，4 个独立守卫通过），`npx tsc --noEmit` 0 错，`npx oxlint src` 25 条既有 warning 不变 |

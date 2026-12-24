@@ -12,7 +12,7 @@
 //! frame_shift=10ms(160 样本)、frame_length=25ms(400 样本)、preemph=0.97、
 //! remove_dc=true、dither=0、round_to_power_of_two=true(FFT=512)、use_energy=false。
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// frame_shift 10ms @ 16kHz
 const FRAME_SHIFT: usize = 160;
@@ -384,40 +384,54 @@ struct AsrEngine {
     tokens: Vec<String>,
 }
 
-static ENGINE: OnceLock<Result<AsrEngine, String>> = OnceLock::new();
+/// 只缓存**成功**加载的引擎：首次加载失败（瞬时 ORT 异常 / 模型刚下载完）
+/// 不写缓存，用户重新下载模型后无需重启即可重试
+static ENGINE: OnceLock<Mutex<Option<Arc<AsrEngine>>>> = OnceLock::new();
 
-/// 惰性加载识别引擎（模型 + 词表 + 元数据）。失败缓存原因。
-fn engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<&'static AsrEngine, String> {
-    ENGINE
-        .get_or_init(|| {
-            let dir = models::models_dir(app);
-            let model_path = dir.join("sensevoice/model.int8.onnx");
-            let tokens_path = dir.join("sensevoice/tokens.txt");
-            if !model_path.exists() {
-                return Err("识别模型未下载：请到 设置 › 语音操控 下载语音模型".into());
-            }
-            crate::ort_env::preflight()?;
-            let session = std::panic::catch_unwind(|| {
-                ort::session::Session::builder()
-                    .map_err(|e| format!("ORT 会话构建失败：{e}"))?
-                    .commit_from_file(&model_path)
-                    .map_err(|e| format!("加载识别模型失败：{e}"))
-            })
-            .map_err(|_| "识别模型加载 panic（ORT 环境异常）".to_string())??;
-            let meta = read_metadata(&session)?;
-            let tokens = load_tokens(&tokens_path)?;
-            Ok(AsrEngine {
-                session: Mutex::new(session),
-                cmvn: meta.cmvn,
-                window_size: meta.window_size,
-                window_shift: meta.window_shift,
-                language: meta.language,
-                text_norm: meta.text_norm,
-                tokens,
-            })
-        })
-        .as_ref()
-        .map_err(|e| e.clone())
+/// 加载识别引擎（模型 + 词表 + 元数据）；失败直接返回原因、不写缓存
+fn load_engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<AsrEngine, String> {
+    let dir = models::models_dir(app);
+    let model_path = dir.join("sensevoice/model.int8.onnx");
+    let tokens_path = dir.join("sensevoice/tokens.txt");
+    if !model_path.exists() {
+        return Err("识别模型未下载：请到 设置 › 语音操控 下载语音模型".into());
+    }
+    crate::ort_env::preflight()?;
+    let session = std::panic::catch_unwind(|| {
+        ort::session::Session::builder()
+            .map_err(|e| format!("ORT 会话构建失败：{e}"))?
+            .commit_from_file(&model_path)
+            .map_err(|e| format!("加载识别模型失败：{e}"))
+    })
+    .map_err(|_| "识别模型加载 panic（ORT 环境异常）".to_string())??;
+    let meta = read_metadata(&session)?;
+    let tokens = load_tokens(&tokens_path)?;
+    Ok(AsrEngine {
+        session: Mutex::new(session),
+        cmvn: meta.cmvn,
+        window_size: meta.window_size,
+        window_shift: meta.window_shift,
+        language: meta.language,
+        text_norm: meta.text_norm,
+        tokens,
+    })
+}
+
+/// 惰性加载识别引擎：命中缓存直接复用；未命中时加载并在成功后写入缓存
+fn engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Arc<AsrEngine>, String> {
+    let cell = ENGINE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some(engine) = guard.as_ref() {
+            return Ok(Arc::clone(engine));
+        }
+    }
+    let loaded = Arc::new(load_engine(app)?);
+    let mut guard = cell.lock().map_err(|_| "识别引擎缓存锁中毒".to_string())?;
+    if let Some(existing) = guard.as_ref() {
+        return Ok(Arc::clone(existing));
+    }
+    *guard = Some(Arc::clone(&loaded));
+    Ok(loaded)
 }
 
 /// 识别一段 16k 单声道 PCM（已过 VAD 静音裁剪），返回文本。
@@ -685,6 +699,211 @@ mod tests {
     }
 
     // ── 接线守卫 ──
+
+    /// 引擎缓存只存成功结果：加载失败不写缓存，后续调用仍会真实重试
+    #[test]
+    fn engine_cache_only_stores_successful_loads() {
+        let src = include_str!("asr.rs");
+        assert!(
+            !src.contains(concat!("OnceLock<Result<", "AsrEngine")),
+            "不得把失败结果永久缓存进 OnceLock"
+        );
+        assert!(
+            src.contains("static ENGINE: OnceLock<Mutex<Option<Arc<AsrEngine>>>>"),
+            "引擎缓存必须是可重试的成功缓存"
+        );
+        let body = src
+            .split("fn engine<R: tauri::Runtime>")
+            .nth(1)
+            .and_then(|s| s.split("/// 识别一段").next())
+            .expect("engine 必须存在");
+        let load_at = body.find("load_engine(app)?").expect("未命中必须加载");
+        let store_at = body.find("*guard = Some").expect("成功后写缓存");
+        assert!(
+            load_at < store_at,
+            "必须先加载成功再写缓存（失败路径直接返回不落缓存）"
+        );
+    }
+
+    /// 接线守卫：engine 失败不缓存——mock 数据目录缺模型时连续两次都返回 Err
+    #[test]
+    fn missing_model_engine_call_returns_err_each_time() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        assert!(engine(&handle).is_err());
+        assert!(engine(&handle).is_err());
+    }
+
+    // ── 黄金特征向量对拍（独立参考实现见 scripts/gen-voice-asr-golden.py）──
+
+    fn synth_golden_pcm(case: &serde_json::Value) -> Vec<i16> {
+        let len = case["len"].as_u64().expect("用例 len") as usize;
+        match case["kind"].as_str().expect("用例 kind") {
+            "tones" => {
+                let dc = case.get("dc").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let components: Vec<(f64, f64, f64)> = case["components"]
+                    .as_array()
+                    .expect("tones 需要 components")
+                    .iter()
+                    .map(|c| {
+                        (
+                            c["amp"].as_f64().expect("amp"),
+                            c["freq"].as_f64().expect("freq"),
+                            c.get("phase").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        )
+                    })
+                    .collect();
+                (0..len)
+                    .map(|i| {
+                        let mut value = dc;
+                        for (amp, freq, phase) in &components {
+                            value += amp
+                                * (std::f64::consts::TAU * freq * i as f64 / TARGET_RATE as f64
+                                    + phase)
+                                    .sin();
+                        }
+                        value.trunc().clamp(-32768.0, 32767.0) as i16
+                    })
+                    .collect()
+            }
+            "lcg_noise" => {
+                let mut state = case["seed"].as_u64().expect("seed") as u32;
+                (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+                        (((state >> 15) & 0x7fff) as i32 - 16384) as i16
+                    })
+                    .collect()
+            }
+            other => panic!("未知用例类型：{other}"),
+        }
+    }
+
+    fn assert_feature_close(label: &str, got: &[f32], want: &[f32]) {
+        assert_eq!(got.len(), want.len(), "{label} 长度不一致");
+        let mut worst = 0.0_f32;
+        let mut worst_idx = 0usize;
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            let rel = (g - w).abs() / (1.0 + w.abs());
+            if rel > worst {
+                worst = rel;
+                worst_idx = i;
+            }
+        }
+        assert!(
+            worst <= 1e-3,
+            "{label} 与参考实现偏差过大：idx={worst_idx} got={} want={} rel={worst}",
+            got[worst_idx],
+            want[worst_idx]
+        );
+    }
+
+    /// 10 条合成音频的 fbank / LFR / CMVN 与独立 numpy 参考实现逐值对拍，
+    /// 覆盖空/不足一帧、整帧边界与长度对齐
+    #[test]
+    fn golden_fbank_lfr_cmvn_matches_reference() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/voice_asr_golden.json"))
+                .expect("黄金向量 fixture JSON 可解析");
+        assert_eq!(fixture["sample_rate"].as_u64(), Some(TARGET_RATE as u64));
+        assert_eq!(
+            fixture["lfr_window_size"].as_u64(),
+            Some(LFR_WINDOW_SIZE as u64)
+        );
+        assert_eq!(
+            fixture["lfr_window_shift"].as_u64(),
+            Some(LFR_WINDOW_SHIFT as u64)
+        );
+        let read_vec = |key: &str| -> Vec<f32> {
+            fixture[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("fixture 缺 {key}"))
+                .iter()
+                .map(|v| v.as_f64().expect("数值") as f32)
+                .collect()
+        };
+        let neg_mean = read_vec("neg_mean");
+        let inv_stddev = read_vec("inv_stddev");
+        assert_eq!(neg_mean.len(), LFR_DIM);
+        assert_eq!(inv_stddev.len(), LFR_DIM);
+
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 10, "黄金向量应为 10 条合成音频");
+        let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
+        let window = hamming_window(FRAME_LENGTH);
+        for case in cases {
+            let name = case["name"].as_str().expect("用例 name");
+            let pcm = synth_golden_pcm(case);
+            let frames = extract_frames(&pcm);
+            assert_eq!(
+                frames.len(),
+                case["frame_count"].as_u64().expect("frame_count") as usize,
+                "{name} 帧数"
+            );
+            let fbank: Vec<f32> = frames
+                .iter()
+                .flat_map(|f| frame_to_fbank(f, &window, fft.as_ref()))
+                .collect();
+            let want_fbank: Vec<f32> = case["fbank"]
+                .as_array()
+                .expect("fbank")
+                .iter()
+                .map(|v| v.as_f64().expect("数值") as f32)
+                .collect();
+            assert_eq!(fbank.len(), frames.len() * MEL_BINS, "{name} fbank 形状");
+            assert_feature_close(&format!("{name}/fbank"), &fbank, &want_fbank);
+
+            let lfr = apply_lfr(&fbank, MEL_BINS, LFR_WINDOW_SIZE, LFR_WINDOW_SHIFT);
+            let want_lfr: Vec<f32> = case["lfr"]
+                .as_array()
+                .expect("lfr")
+                .iter()
+                .map(|v| v.as_f64().expect("数值") as f32)
+                .collect();
+            assert_eq!(
+                lfr.len(),
+                case["lfr_frames"].as_u64().expect("lfr_frames") as usize * LFR_DIM,
+                "{name} LFR 形状"
+            );
+            assert_feature_close(&format!("{name}/lfr"), &lfr, &want_lfr);
+
+            let mut cmvn = lfr;
+            apply_cmvn(&mut cmvn, LFR_DIM, &neg_mean, &inv_stddev);
+            let want_cmvn: Vec<f32> = case["cmvn"]
+                .as_array()
+                .expect("cmvn")
+                .iter()
+                .map(|v| v.as_f64().expect("数值") as f32)
+                .collect();
+            assert_feature_close(&format!("{name}/cmvn"), &cmvn, &want_cmvn);
+        }
+    }
+
+    /// 真模型推理冒烟（手动）：需模型已下载，可用 WMESSAGE_VOICE_MODEL_DIR 指定目录
+    #[test]
+    #[ignore = "真模型推理冒烟（需模型已下载，手动跑）"]
+    fn real_model_pipeline_smoke() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let eng = engine(&handle)
+            .expect("识别模型应已下载（可用 WMESSAGE_VOICE_MODEL_DIR 指定 voice-models 目录）");
+        assert_eq!(eng.cmvn.neg_mean.len(), LFR_DIM);
+        assert_eq!(eng.cmvn.inv_stddev.len(), LFR_DIM);
+        assert_eq!(eng.window_size, LFR_WINDOW_SIZE);
+        assert_eq!(eng.window_shift, LFR_WINDOW_SHIFT);
+        assert!(
+            eng.tokens.len() > 1000,
+            "词表规模异常：{}",
+            eng.tokens.len()
+        );
+        let pcm: Vec<i16> = (0..TARGET_RATE as usize)
+            .map(|i| {
+                ((i as f32 * 440.0 * std::f32::consts::TAU / TARGET_RATE as f32).sin() * 6000.0)
+                    as i16
+            })
+            .collect();
+        transcribe(&handle, &pcm).expect("合成音频不应让推理失败");
+    }
 
     /// transcribe 必须按 SenseVoice 契约喂全四个输入并走解码函数
     /// （只传 x 的真模型推理必报 Missing Input: text_norm）

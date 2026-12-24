@@ -191,13 +191,15 @@ mod tests {
     }
 
     /// 真模型冒烟（macOS）：对合成音频（正弦「语音」+ 静音头尾）跑一遍裁剪，
-    /// 验 VAD 能把静音头尾切掉。依赖模型已在数据目录（先在设置里点下载）。
-    /// 手动跑：cargo test --lib voice::vad -- --ignored --nocapture
+    /// 验 VAD 能把静音头尾切掉。依赖模型已下载；可用 WMESSAGE_VOICE_MODEL_DIR
+    /// 指定模型目录（mock_app 的数据目录与真实数据目录不同）。
+    /// 手动跑：WMESSAGE_VOICE_MODEL_DIR=... cargo test --lib voice::vad -- --ignored --nocapture
     #[test]
     #[ignore = "真 VAD 冒烟（依赖模型已下载，手动跑）"]
     fn vad_trims_silence_on_synth_audio() {
         let app = tauri::test::mock_app();
-        let mut vad = VadSession::load(app.handle()).expect("VAD 模型应已下载");
+        let mut vad = VadSession::load(app.handle())
+            .expect("VAD 模型应已下载（可用 WMESSAGE_VOICE_MODEL_DIR 指定 voice-models 目录）");
         let silence: Vec<i16> = vec![0; TARGET_RATE as usize]; // 1s 静音
         let tone: Vec<i16> = (0..TARGET_RATE as usize)
             .map(|i| {

@@ -313,7 +313,8 @@ pub(super) async fn bot_chat_inner(
             });
         }
     };
-    bot_chat_guarded(app, messages, session_id, reasoning_effort, origin).await
+    let stop = StopGuard::new(&app, true, session_id.clone());
+    bot_chat_guarded(app, messages, session_id, reasoning_effort, origin, stop).await
 }
 
 /// 前置闸已由调用方完成后的主链路。调用方持守卫时**不得**再经
@@ -325,6 +326,7 @@ pub(super) async fn bot_chat_guarded(
     session_id: Option<String>,
     reasoning_effort: Option<String>,
     origin: TurnOrigin,
+    stop: StopGuard,
 ) -> CommandResult<ChatOutcome> {
     // L0 pre_ingest（设计 §二）：输入侧唯一改写点，在**所有**输入判定之前。
     // 位置是刻意的——挂起恢复、技能路由、纠正检测、批量执行触发四处都扫
@@ -368,7 +370,6 @@ pub(super) async fn bot_chat_guarded(
             });
         }
     }
-    let stop = StopGuard::new(&app, true, session_id.clone());
     // 步骤 2：bypass_llm_on_pre_step_hit 开关读取：
     // true = 新行为（pre-step 路由生效），false = LEGACY 旧链路（路由命中一律丢弃，LLM 自由决策）。
     // 必须在任何路由判定之前读取——主流程禁止任何步骤抢跑。

@@ -2,11 +2,12 @@
 //!
 //! 形态：标志文件（`vc-enabled.flag`，0600），与 py / services / api 等默认关
 //! 模块同款——**flag 缺失 = 关**。与 ui 总开关的区别：那道闸管「机器人能否
-//! 动手」（flag + 凭据存储令牌双因子），这道只管「功能的界面入口是否存在」
-//! （胶囊显隐 + 未来的热键入口），不构成执行闸，所以不需要令牌化；真正的
-//! 执行前置（ui_enabled）与动作闸都在工具层，不受本开关影响。
+//! 动手」（flag + 凭据存储令牌双因子），这道只管功能入口（胶囊显隐与按住
+//! 说话热键），不构成执行闸，所以不需要令牌化；真正的执行前置（ui_enabled）
+//! 与动作闸都在工具层，不受本开关影响。
 //!
-//! 开关变更留审计并同步桌面浮窗（胶囊即时退出 / 出现）。
+//! 开关变更留审计并同步桌面浮窗（胶囊即时退出 / 出现）；关闭会取消进行中的
+//! 录音与会话收口。
 
 use tauri::AppHandle;
 
@@ -66,6 +67,9 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
                 )))
             }
         }
+        // 关闭时取消进行中的录音/收口：热键已注销后松开事件不会再来，
+        // 不主动收掉会让麦克风采集线程与电平线程一直残留
+        crate::voice::cancel_active(app);
         // flag 已删：注销按住说话热键（失败只记日志，保证关闭后不残留）
         crate::voice::hotkey::unregister_current(app);
         // 关闭时清掉在途语音回合登记，避免重新开启后热键被旧状态占住
@@ -176,6 +180,25 @@ mod tests {
         assert!(
             src.contains("crate::vc::config::vc_set_enabled"),
             "vc_set_enabled 必须注册进 invoke_handler"
+        );
+    }
+
+    /// 关闭开关时必须取消进行中的录音（停流/停电平/清占位），不能留给进程退出
+    #[test]
+    fn disabling_vc_cancels_active_recording() {
+        let _g = VC_FLAG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let _ = std::fs::remove_file(vc_flag_path(&handle));
+        crate::voice::clear_tracked_turn();
+        let _ = vc_set_enabled_with(&handle, true).expect("开启语音操控");
+        crate::voice::install_active_for_test();
+        assert!(crate::voice::active_for_test(), "测试前置：录音占位应存在");
+        let off = vc_set_enabled_with(&handle, false).expect("关闭语音操控");
+        assert!(!off);
+        assert!(
+            !crate::voice::active_for_test(),
+            "关闭开关必须取消进行中的录音会话"
         );
     }
 

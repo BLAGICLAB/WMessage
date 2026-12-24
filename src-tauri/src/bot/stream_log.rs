@@ -241,9 +241,12 @@ pub fn emit_recorded<R: Runtime>(
     mut payload: serde_json::Value,
 ) {
     if let Some(sid) = session_id {
-        // 信封：会话号由出口统一盖章（前端按会话过滤靠它）
+        // 信封：会话号与在途语音回合号由出口统一盖章（前端按会话 + turn 过滤靠它）
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("sessionId".into(), serde_json::json!(sid));
+            if let Some(turn_id) = crate::voice::active_voice_turn(sid) {
+                obj.insert("voiceTurnId".into(), serde_json::json!(turn_id));
+            }
         }
         if let Some(seq) = record(sid, event, &payload) {
             if let Some(obj) = payload.as_object_mut() {
@@ -361,6 +364,41 @@ mod tests {
         );
         // 盖章不挤掉业务载荷
         assert!(r.events[0].payload["steps"].is_array());
+    }
+
+    /// 语音回合信封：在途映射存在时流式事件带 voiceTurnId，守卫 drop 后不再带
+    #[test]
+    fn emit_recorded_stamps_active_voice_turn() {
+        let app = tauri::test::mock_app();
+        let s = sid("voice-turn");
+        begin(&s);
+        let fence = crate::voice::VoiceTurnFence::bind("turn-1", &s);
+        emit_recorded(
+            app.handle(),
+            Some(&s),
+            "bot-chat-delta",
+            serde_json::json!({ "text": "a" }),
+        );
+        let r = replay(&s, 0);
+        assert_eq!(r.events.len(), 1);
+        assert_eq!(
+            r.events[0].payload["voiceTurnId"],
+            serde_json::json!("turn-1"),
+            "语音回合流式事件必须带 voiceTurnId 信封"
+        );
+        drop(fence);
+        emit_recorded(
+            app.handle(),
+            Some(&s),
+            "bot-chat-delta",
+            serde_json::json!({ "text": "b" }),
+        );
+        let r = replay(&s, 0);
+        assert_eq!(r.events.len(), 2);
+        assert!(
+            r.events[1].payload.get("voiceTurnId").is_none(),
+            "回合守卫 drop 后不得再盖 voiceTurnId"
+        );
     }
 
     #[test]

@@ -52,6 +52,11 @@ export type CommandErrorCode =
   | "CONFIRM_TIMEOUT"
   | "CONFIRM_REJECTED"
   | "DOMAIN_RULE"
+  | "VC_DISABLED"
+  | "VC_UI_AUTOMATION_OFF"
+  | "VC_MIC_DENIED"
+  | "VC_MODEL_UNAVAILABLE"
+  | "VC_BUSY"
   | "VC_HOTKEY_TAKEN"
   | "INTERNAL";
 
@@ -80,6 +85,11 @@ export const ALL_COMMAND_ERROR_CODES: readonly CommandErrorCode[] = [
   "CONFIRM_TIMEOUT",
   "CONFIRM_REJECTED",
   "DOMAIN_RULE",
+  "VC_DISABLED",
+  "VC_UI_AUTOMATION_OFF",
+  "VC_MIC_DENIED",
+  "VC_MODEL_UNAVAILABLE",
+  "VC_BUSY",
   "VC_HOTKEY_TAKEN",
   "INTERNAL",
 ];
@@ -153,6 +163,16 @@ function hintForCode(code: string): string | null {
     case "DOMAIN_RULE":
       // 域规则：message 已带 [domain] 前缀，hint 只给通用下一步
       return "请按提示调整后重试；若反复失败请反馈日志";
+    case "VC_DISABLED":
+      return "请到设置页「语音操控」打开开关";
+    case "VC_UI_AUTOMATION_OFF":
+      return "请到设置页「机器人」开启「允许机器人操作桌面界面」";
+    case "VC_MIC_DENIED":
+      return "请检查系统麦克风权限与输入设备";
+    case "VC_MODEL_UNAVAILABLE":
+      return "请到设置页「语音操控」下载或重新下载语音模型";
+    case "VC_BUSY":
+      return "请等当前操作完成后再试";
     case "VC_HOTKEY_TAKEN":
       return "请换一个热键（可能与系统或其他应用冲突）";
     case "DB_ERROR":

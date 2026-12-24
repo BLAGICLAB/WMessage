@@ -49,6 +49,13 @@ export type VcPillAsk = {
   resolved: VcPillAskResolved | null;
 };
 
+/** 语音会话中需要用户确认的动作（由 vc-confirm 投影，主窗口负责弹窗） */
+type VcPillConfirm = {
+  id: string;
+  tool: string;
+  detail: string;
+};
+
 export type VcPillState = {
   phase: VcPillPhase;
   /** 本轮语音 turn 标识（识别完成即确定，迟到事件按它丢弃） */
@@ -75,6 +82,8 @@ export type VcPillState = {
   handshakePending: boolean;
   /** 当前提问（提问阻塞模型轮，同一时刻至多一张；答完保留结论到下一问/回合收尾） */
   ask: VcPillAsk | null;
+  /** 当前待确认动作（浮窗转待确认，主窗口弹确认窗） */
+  confirm: VcPillConfirm | null;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -94,6 +103,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   lastDeltaSeq: 0,
   handshakePending: false,
   ask: null,
+  confirm: null,
 };
 
 export type VcPillAction =
@@ -110,7 +120,14 @@ export type VcPillAction =
   | { type: "turn_failed"; turnId: string; message: string }
   | { type: "handshake_timeout"; turnId: string }
   | { type: "stop_requested" }
-  | { type: "bot_delta"; sessionId: string; seq?: number | null; text: string }
+  | { type: "confirm_required"; id: string; tool: string; detail: string }
+  | {
+      type: "bot_delta";
+      sessionId: string;
+      seq?: number | null;
+      voiceTurnId?: string | null;
+      text: string;
+    }
   | { type: "bot_tool"; sessionId: string; id?: string | null; name?: string | null }
   | { type: "bot_tool_done"; sessionId: string; id?: string | null }
   | {
@@ -127,6 +144,7 @@ export type VcPillAction =
   | {
       type: "bot_upserted";
       sessionId: string;
+      voiceTurnId?: string | null;
       role?: string | null;
       content?: string | null;
     }
@@ -219,6 +237,14 @@ function fresh(): VcPillState {
 
 function matchesSession(state: VcPillState, sessionId: string): boolean {
   return state.sessionId !== null && state.sessionId === sessionId;
+}
+
+/** turn 级围栏：信封带 voiceTurnId 时必须命中当前语音回合（普通打字事件不带，保持兼容） */
+function matchesTurn(
+  state: VcPillState,
+  voiceTurnId?: string | null,
+): boolean {
+  return !voiceTurnId || state.turnId === voiceTurnId;
 }
 
 function terminalOutcome(status: string): VcPillOutcome {
@@ -336,6 +362,7 @@ export function vcPillReducer(
         final: false,
         awaitingFinal: false,
         ask: null,
+        confirm: null,
         error: {
           code: action.reason,
           message: action.message,
@@ -367,6 +394,7 @@ export function vcPillReducer(
         activeToolId: null,
         statusDetail: null,
         ask: null,
+        confirm: null,
         error: null,
       };
     }
@@ -387,11 +415,31 @@ export function vcPillReducer(
     }
     case "stop_requested": {
       if (state.phase !== "working") return state;
-      return { ...state, caption: null, statusDetail: "正在停止…" };
+      return {
+        ...state,
+        caption: null,
+        statusDetail: "正在停止…",
+        confirm: null,
+      };
+    }
+    case "confirm_required": {
+      if (state.phase !== "working") return state;
+      const tool = action.tool.trim();
+      if (!action.id || !tool) return state;
+      return {
+        ...state,
+        confirm: {
+          id: action.id,
+          tool,
+          detail: action.detail.trim(),
+        },
+        statusDetail: null,
+      };
     }
     case "bot_delta": {
       if (state.phase !== "working" || state.final) return state;
       if (!matchesSession(state, action.sessionId)) return state;
+      if (!matchesTurn(state, action.voiceTurnId)) return state;
       if (!action.text) return state;
       if (
         action.seq != null &&
@@ -429,7 +477,7 @@ export function vcPillReducer(
       ) {
         return state;
       }
-      return { ...state, activeToolId: null, caption: null };
+      return { ...state, activeToolId: null, caption: null, confirm: null };
     }
     case "bot_ui_step": {
       if (state.phase !== "working") return state;
@@ -536,6 +584,7 @@ export function vcPillReducer(
           activeToolId: null,
           statusDetail: null,
           ask: null,
+          confirm: null,
           awaitingFinal: !state.final,
         };
       }
@@ -545,14 +594,20 @@ export function vcPillReducer(
       if (state.phase !== "working") return state;
       if (!matchesSession(state, action.sessionId)) return state;
       if (typeof action.text !== "string") return state;
-      return { ...state, reply: action.text, final: true };
+      return { ...state, reply: action.text, final: true, confirm: null };
     }
     case "bot_upserted": {
       if (!matchesSession(state, action.sessionId)) return state;
+      if (!matchesTurn(state, action.voiceTurnId)) return state;
       if (action.role !== "assistant") return state;
       if (typeof action.content !== "string") return state;
       if (state.phase === "working") {
-        return { ...state, reply: action.content, final: true };
+        return {
+          ...state,
+          reply: action.content,
+          final: true,
+          confirm: null,
+        };
       }
       if (state.phase === "done" && state.awaitingFinal) {
         return {
@@ -676,6 +731,19 @@ export function useVcPillState() {
   useTauriListen<unknown>("vc-stop-requested", () => {
     dispatch({ type: "stop_requested" });
   });
+  useTauriListen<{ id?: unknown; tool?: unknown; detail?: unknown }>(
+    "vc-confirm",
+    (p) => {
+      if (p && typeof p.id === "string" && typeof p.tool === "string") {
+        dispatch({
+          type: "confirm_required",
+          id: p.id,
+          tool: p.tool,
+          detail: typeof p.detail === "string" ? p.detail : "",
+        });
+      }
+    },
+  );
   useTauriListen<{ turnId?: unknown; text?: unknown }>(
     "vc-transcript-ready",
     (p) => {
@@ -733,6 +801,7 @@ export function useVcPillState() {
   useTauriListen<{
     sessionId?: unknown;
     seq?: unknown;
+    voiceTurnId?: unknown;
     text?: unknown;
   }>("bot-chat-delta", (p) => {
     if (p && typeof p.sessionId === "string" && typeof p.text === "string") {
@@ -740,6 +809,8 @@ export function useVcPillState() {
         type: "bot_delta",
         sessionId: p.sessionId,
         seq: typeof p.seq === "number" ? p.seq : null,
+        voiceTurnId:
+          typeof p.voiceTurnId === "string" ? p.voiceTurnId : null,
         text: p.text,
       });
     }
@@ -854,6 +925,7 @@ export function useVcPillState() {
   });
   useTauriListen<{
     sessionId?: unknown;
+    voiceTurnId?: unknown;
     role?: unknown;
     content?: unknown;
   }>("bot-msg-upserted", (p) => {
@@ -861,6 +933,8 @@ export function useVcPillState() {
       dispatch({
         type: "bot_upserted",
         sessionId: p.sessionId,
+        voiceTurnId:
+          typeof p.voiceTurnId === "string" ? p.voiceTurnId : null,
         role: typeof p.role === "string" ? p.role : null,
         content: typeof p.content === "string" ? p.content : null,
       });

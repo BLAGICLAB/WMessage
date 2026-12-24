@@ -539,6 +539,54 @@ describe("VoiceControlSection", () => {
     expect(screen.queryByText(/状态：尚未注册/)).not.toBeInTheDocument();
   });
 
+  it("遮蔽名单读取/保存；留痕截图显示占用并一键清除", async () => {
+    let shots = { count: 2, bytes: 2048 };
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return ["微信"];
+      if (cmd === "vc_blocklist_set") {
+        expect(args).toEqual({ apps: ["微信", "Finder"] });
+        return ["微信", "Finder"];
+      }
+      if (cmd === "vc_trace_shots_info") return shots;
+      if (cmd === "vc_trace_shots_clear") {
+        shots = { count: 0, bytes: 0 };
+        return 2;
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const area = (await screen.findByLabelText("遮蔽名单")) as HTMLTextAreaElement;
+    await waitFor(() => expect(area.value).toBe("微信"));
+    fireEvent.change(area, { target: { value: "微信\nFinder" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存名单" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("vc_blocklist_set", {
+        apps: ["微信", "Finder"],
+      });
+    });
+    expect(await screen.findByText("已保存")).toBeInTheDocument();
+    expect(screen.getByText("生效 2 个应用")).toBeInTheDocument();
+
+    expect(await screen.findByText(/2 张 · 2\.0 KB/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除留痕截图" }));
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("vc_trace_shots_clear");
+    });
+    expect(await screen.findByText(/0 张 · 0 B/)).toBeInTheDocument();
+    expect(screen.getByText("已清除 2 张留痕截图")).toBeInTheDocument();
+  });
+
   it("自动收起卡片：读取开关并按当前值取反保存", async () => {
     mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "vc_model_status") return noModels;

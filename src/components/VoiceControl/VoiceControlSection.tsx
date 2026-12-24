@@ -56,6 +56,21 @@ const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = {
 
 type Progress = { file: string; got: number; total: number };
 
+type ShotsInfo = { count: number; bytes: number };
+
+function isShotsInfo(v: unknown): v is ShotsInfo {
+  if (!v || typeof v !== "object") return false;
+  const info = v as { count?: unknown; bytes?: unknown };
+  return typeof info.count === "number" && typeof info.bytes === "number";
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 type HotkeyPreset = { shortcut: string; display: string; label: string };
 
 /** 后端 vc_hotkey_get / vc_hotkey_set 的返回（camelCase 对齐） */
@@ -136,6 +151,75 @@ export function VoiceControlSection({
   const [autoCollapse, setAutoCollapse] = useState<boolean | null>(null);
   const [autoCollapseBusy, setAutoCollapseBusy] = useState(false);
   const [autoCollapseError, setAutoCollapseError] = useState("");
+  const [blocklist, setBlocklist] = useState<string[]>([]);
+  const [blocklistText, setBlocklistText] = useState("");
+  const [blocklistBusy, setBlocklistBusy] = useState(false);
+  const [blocklistMsg, setBlocklistMsg] = useState("");
+  const [blocklistError, setBlocklistError] = useState("");
+  const [shotsInfo, setShotsInfo] = useState<ShotsInfo | null>(null);
+  const [shotsBusy, setShotsBusy] = useState(false);
+  const [shotsMsg, setShotsMsg] = useState("");
+  const [shotsError, setShotsError] = useState("");
+
+  const refreshBlocklist = async () => {
+    try {
+      const apps = await invoke<unknown>("vc_blocklist_get");
+      if (Array.isArray(apps)) {
+        const list = apps.filter((x): x is string => typeof x === "string");
+        setBlocklist(list);
+        setBlocklistText(list.join("\n"));
+      }
+    } catch (e) {
+      handleCommandError(e, "vc_blocklist_get", { silent: true });
+    }
+  };
+
+  const saveBlocklist = async () => {
+    setBlocklistBusy(true);
+    setBlocklistError("");
+    setBlocklistMsg("");
+    try {
+      const apps = blocklistText
+        .split(/\r?\n/)
+        .map((name) => name.trim())
+        .filter((name) => name.length > 0);
+      const saved = await invoke<unknown>("vc_blocklist_set", { apps });
+      const list = Array.isArray(saved)
+        ? saved.filter((x): x is string => typeof x === "string")
+        : apps;
+      setBlocklist(list);
+      setBlocklistText(list.join("\n"));
+      setBlocklistMsg("已保存");
+    } catch (e) {
+      setBlocklistError(errorText(e, "保存遮蔽名单失败，请重试"));
+    } finally {
+      setBlocklistBusy(false);
+    }
+  };
+
+  const refreshShots = async () => {
+    try {
+      const info = await invoke<unknown>("vc_trace_shots_info");
+      if (isShotsInfo(info)) setShotsInfo(info);
+    } catch (e) {
+      handleCommandError(e, "vc_trace_shots_info", { silent: true });
+    }
+  };
+
+  const clearShots = async () => {
+    setShotsBusy(true);
+    setShotsError("");
+    setShotsMsg("");
+    try {
+      const removed = await invoke<unknown>("vc_trace_shots_clear");
+      await refreshShots();
+      if (typeof removed === "number") setShotsMsg(`已清除 ${removed} 张留痕截图`);
+    } catch (e) {
+      setShotsError(errorText(e, "清除留痕截图失败，请重试"));
+    } finally {
+      setShotsBusy(false);
+    }
+  };
 
   const refreshHotkey = async () => {
     try {
@@ -228,6 +312,8 @@ export function VoiceControlSection({
     void refreshStatus();
     void refreshMic();
     void refreshAutoCollapse();
+    void refreshBlocklist();
+    void refreshShots();
     // 去系统设置勾选后切回本窗口即刷新授权态，不用重进设置页
     const onFocus = () => {
       void refreshMic();
@@ -576,6 +662,87 @@ export function VoiceControlSection({
       </div>
 
       <div className="nm-card p-5">
+        <h2 className="text-lg font-semibold text-[var(--t1)]">隐私与留痕</h2>
+        <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
+          遮蔽名单：名单内的应用在前台时，按下热键不会打开麦克风，也不读取界面或截图。
+          每行填一个应用名（整名匹配、大小写不敏感）。
+        </p>
+        <label
+          htmlFor="vc-blocklist"
+          className="mt-3 block text-sm font-medium text-[var(--t2)]"
+        >
+          遮蔽名单
+        </label>
+        <textarea
+          id="vc-blocklist"
+          rows={3}
+          value={blocklistText}
+          onChange={(e) => {
+            setBlocklistText(e.target.value);
+            setBlocklistMsg("");
+          }}
+          placeholder={"例如：微信\nFinder"}
+          className="nm-inset mt-1.5 w-full rounded-md px-2.5 py-1.5 text-sm text-[var(--t1)]"
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-sm-action nm-outset"
+            onClick={() => void saveBlocklist()}
+            disabled={blocklistBusy}
+          >
+            {blocklistBusy ? "…" : "保存名单"}
+          </button>
+          {blocklist.length > 0 && (
+            <span className="text-xs text-[var(--t5)]">
+              生效 {blocklist.length} 个应用
+            </span>
+          )}
+          {blocklistMsg && (
+            <span className="text-xs text-[var(--success)]" role="status">
+              {blocklistMsg}
+            </span>
+          )}
+        </div>
+        {blocklistError && (
+          <p className="mt-2 text-xs leading-5 text-[var(--danger)]" role="alert">
+            {blocklistError}
+          </p>
+        )}
+
+        <div className="mt-4 space-y-2 border-t border-[var(--edge)] pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 text-sm text-[var(--t4)]">
+              动作留痕截图（AI_Gen_Files/wm-ui-*.png）
+              {shotsInfo && (
+                <span className="ml-1.5 text-xs text-[var(--t5)]">
+                  {shotsInfo.count} 张 · {formatBytes(shotsInfo.bytes)}
+                </span>
+              )}
+            </p>
+            <button
+              type="button"
+              className="btn-sm-action shrink-0 nm-outset"
+              onClick={() => void clearShots()}
+              disabled={shotsBusy || !shotsInfo || shotsInfo.count === 0}
+            >
+              {shotsBusy ? "…" : "清除留痕截图"}
+            </button>
+          </div>
+          {shotsMsg && (
+            <p className="text-xs text-[var(--success)]" role="status">
+              {shotsMsg}
+            </p>
+          )}
+          {shotsError && (
+            <p className="text-xs leading-5 text-[var(--danger)]" role="alert">
+              {shotsError}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="nm-card p-5">
         <div className="flex items-center justify-between gap-4">
           <h2 className="text-lg font-semibold text-[var(--t1)]">
             语音内核（本地模型）
@@ -710,10 +877,10 @@ export function VoiceControlSection({
       <div className="nm-card p-5">
         <h2 className="text-lg font-semibold text-[var(--t1)]">口径说明</h2>
         <p className="mt-2 text-xs leading-5 text-[var(--t5)]">
-          识别全程本地推理、不出本机（模型经镜像源下载一次）。只看前台应用窗口；
-          遮蔽名单、操控模型与诊断随内核收尾批次提供。识别文本落在聊天会话里
-          （与打字消息同等对待），发给模型的窗口截图只在内存；动作留痕截图可一键清除。
-          审计只记动作元数据，不记识别文本。
+          识别全程本地推理、不出本机（模型经镜像源下载一次）。只看前台应用窗口，
+          命中遮蔽名单的应用不开麦克风、不读界面也不截图；操控模型与诊断随后续批次提供。
+          识别文本落在聊天会话里（与打字消息同等对待），发给模型的窗口截图只在内存；
+          动作留痕截图可在上方查看占用并一键清除。审计只记动作元数据，不记识别文本。
         </p>
       </div>
     </div>

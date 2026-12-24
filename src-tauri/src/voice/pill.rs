@@ -233,8 +233,26 @@ fn show_window<R: tauri::Runtime>(app: &AppHandle<R>) {
 
 fn close_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(PILL_LABEL) {
+        if let Err(e) = crate::voice::pill_native::restore(&window) {
+            log::warn!(target: "voice::pill", "还原语音胶囊原生窗口类失败：{e}");
+        }
         if let Err(e) = window.destroy() {
             log::warn!(target: "voice::pill", "销毁语音胶囊浮窗失败：{e}");
+        }
+    }
+    LAST_SIZE.store(0, Ordering::Relaxed);
+    *ANCHOR.lock().expect("锚定屏锁") = None;
+}
+
+/// 应用退出时收掉浮窗：先还原原生窗口类再销毁，避免 WKWebView 移除
+/// KVO 观察者时抛 ObjC 异常导致退出崩溃
+pub(crate) fn teardown_on_exit<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(PILL_LABEL) {
+        if let Err(e) = crate::voice::pill_native::restore(&window) {
+            log::warn!(target: "voice::pill", "还原语音胶囊原生窗口类失败：{e}");
+        }
+        if let Err(e) = window.destroy() {
+            log::warn!(target: "voice::pill", "退出时销毁语音胶囊浮窗失败：{e}");
         }
     }
     LAST_SIZE.store(0, Ordering::Relaxed);
@@ -477,6 +495,54 @@ mod tests {
             move_target_on_anchor_change(Some(&a), &scaled, 360.0, 260.0),
             Some((1540.0, 800.0)),
             "缩放不同视为换屏"
+        );
+    }
+
+    /// 销毁/退出浮窗之前必须先还原被替换的原生窗口类：WKWebView 在窗口上注册的
+    /// KVO 观察者与窗口 isa 绑定，直接销毁被换过类的窗口会让移除观察者抛 ObjC
+    /// 异常跨 FFI 导致进程 abort
+    #[test]
+    fn close_restores_native_class_before_destroy() {
+        let src = include_str!("pill.rs");
+        let close = src
+            .split("fn close_window")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("close_window 必须存在");
+        let restore_at = close
+            .find("pill_native::restore")
+            .expect("销毁浮窗前必须还原原生窗口类");
+        let destroy_at = close.find("window.destroy()").expect("必须销毁浮窗");
+        assert!(
+            restore_at < destroy_at,
+            "还原原生窗口类必须发生在 destroy 之前"
+        );
+        let teardown = src
+            .split("pub(crate) fn teardown_on_exit")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("退出兜底必须销毁浮窗并还原原生窗口类");
+        let exit_restore = teardown
+            .find("pill_native::restore")
+            .expect("退出路径必须还原原生窗口类");
+        let exit_destroy = teardown
+            .find("window.destroy()")
+            .expect("退出路径必须销毁浮窗");
+        assert!(
+            exit_restore < exit_destroy,
+            "退出路径同样必须先还原原生窗口类再销毁"
+        );
+        let lib = include_str!("../lib.rs");
+        let branch = lib
+            .find("if let tauri::RunEvent::ExitRequested")
+            .expect("ExitRequested 分支必须存在");
+        let exit_block = lib[branch..]
+            .split("RunEvent::Exit = event")
+            .next()
+            .expect("ExitRequested 分支必须存在");
+        assert!(
+            exit_block.contains("voice::pill::teardown_on_exit(app)"),
+            "应用退出路径必须收掉浮窗并还原原生窗口类"
         );
     }
 

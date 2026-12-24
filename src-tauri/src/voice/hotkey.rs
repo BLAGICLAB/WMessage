@@ -493,6 +493,14 @@ fn write_settings<R: tauri::Runtime>(
     sc: Shortcut,
     auto_collapse: bool,
 ) -> CommandResult<()> {
+    write_settings_raw(app, &sc.into_string(), auto_collapse)
+}
+
+fn write_settings_raw<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    hotkey: &str,
+    auto_collapse: bool,
+) -> CommandResult<()> {
     let path = settings_path(app);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -500,12 +508,20 @@ fn write_settings<R: tauri::Runtime>(
     }
     let body = serde_json::to_string_pretty(&SettingsFile {
         version: SETTINGS_VERSION,
-        hotkey: sc.into_string(),
+        hotkey: hotkey.to_string(),
         auto_collapse,
     })
     .map_err(|e| CommandError::IoError(format!("序列化热键配置失败：{e}")))?;
     crate::db::atomic_write(&path, &body)
         .map_err(|e| CommandError::IoError(format!("写入热键配置失败：{e}")))
+}
+
+/// 读取配置里原始热键字符串（JSON 可解析且字段非空即原样返回，即使键位已无法识别）：
+/// 仅切换自动收起时据此保留原字段，不静默覆写为默认键位
+fn stored_hotkey_raw<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let raw = std::fs::read_to_string(settings_path(app)).ok()?;
+    let parsed: SettingsFile = serde_json::from_str(&raw).ok()?;
+    (!parsed.hotkey.trim().is_empty()).then_some(parsed.hotkey)
 }
 
 #[derive(Default)]
@@ -805,8 +821,9 @@ pub(crate) fn set_auto_collapse_with<R: tauri::Runtime>(
     if before == enabled {
         return Ok(enabled);
     }
-    let sc = configured_shortcut(app, Platform::current());
-    write_settings(app, sc, enabled)?;
+    let raw =
+        stored_hotkey_raw(app).unwrap_or_else(|| default_for(Platform::current()).into_string());
+    write_settings_raw(app, &raw, enabled)?;
     crate::audit::write_event(
         app,
         crate::audit::AuditLevel::Info,
@@ -1223,6 +1240,43 @@ mod tests {
         assert!(!set_auto_collapse_with(&handle, false).expect("关闭自动收起"));
         assert!(!auto_collapse_enabled(&handle));
         assert_eq!(audit_count(), before + 2, "关闭必须留一条审计");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&flag);
+    }
+
+    /// 配置损坏（热键字符串无法识别）时切换自动收起不得静默重置热键为默认
+    #[test]
+    fn auto_collapse_toggle_preserves_unparseable_hotkey() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let path = settings_path(&handle);
+        std::fs::create_dir_all(path.parent().expect("配置目录")).expect("创建配置目录");
+        let _ = std::fs::remove_file(&path);
+        let flag = crate::paths::flags_dir(&handle).join("vc-enabled.flag");
+        let _ = std::fs::remove_file(&flag);
+
+        let broken = r#"{"version":1,"hotkey":"no-such-modifier+KeyZ","autoCollapse":false}"#;
+        std::fs::write(&path, broken).expect("写损坏热键配置");
+        assert!(
+            parse_stored(broken, Platform::current()).is_none(),
+            "用例热键必须确实无法识别"
+        );
+
+        assert!(set_auto_collapse_with(&handle, true).expect("开启自动收起"));
+        let saved = std::fs::read_to_string(&path).expect("配置必须落盘");
+        let parsed: serde_json::Value = serde_json::from_str(&saved).expect("合法 JSON");
+        assert_eq!(
+            parsed["hotkey"], "no-such-modifier+KeyZ",
+            "损坏热键字符串必须原样保留，不得被默认键位覆写"
+        );
+        assert_eq!(parsed["autoCollapse"], true);
+        assert_eq!(
+            configured_shortcut(&handle, Platform::current()),
+            default_for(Platform::current()),
+            "运行期仍按默认键位回落，不因坏配置卡死"
+        );
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&flag);

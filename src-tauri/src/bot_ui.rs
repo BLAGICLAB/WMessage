@@ -640,11 +640,7 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
     // 双手不在键盘上
     let trusted = app_is_trusted(app, &w.app);
     let vc = crate::vc::is_vc_session(session_id);
-    let needs_confirm = click_needs_confirm(trusted)
-        || (vc
-            && crate::vc::policy::action_is_irreversible(&crate::vc::policy::node_action_text(
-                &node,
-            )));
+    let needs_confirm = crate::vc::policy::node_needs_confirm(trusted, vc, &node);
     let detail = click_confirm_detail(
         &w.title,
         &w.app,
@@ -787,11 +783,7 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
     // 会话叠加不可逆底线（命中词表的控件一律确认）
     let trusted = app_is_trusted(app, &w.app);
     let vc = crate::vc::is_vc_session(session_id);
-    let needs_confirm = click_needs_confirm(trusted)
-        || (vc
-            && crate::vc::policy::action_is_irreversible(&crate::vc::policy::node_action_text(
-                &node,
-            )));
+    let needs_confirm = crate::vc::policy::node_needs_confirm(trusted, vc, &node);
     let detail = format!(
         "在「{}」（应用 {}）的「{}」里输入：{}",
         w.title,

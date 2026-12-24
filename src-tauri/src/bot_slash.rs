@@ -11,8 +11,11 @@
 //! 设计目标：bot_chat / bot_execute_task / bot_scheduler 共享 StopGuard，
 //! 切到这里后 bot_model_loop.rs 只 import StopGuard，不再持有底层注册表。
 
+use std::sync::mpsc;
+use std::time::Duration;
+
 use crate::error::CommandResult;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 // /stop 停止标志（按执行实例隔离）
 
@@ -49,13 +52,23 @@ impl StopGuard {
         if let Ok(mut m) = registry.lock() {
             m.insert(id, (flag.clone(), interactive, session_id.clone()));
         }
-        Self {
+        let guard = Self {
             id,
             flag,
             interactive,
             session_id,
             registry,
+        };
+        // 语音同热键停止可能先于守卫创建到达：创建时消费暂存的停止请求
+        if guard.interactive
+            && guard
+                .session_id
+                .as_deref()
+                .is_some_and(|sid| take_pending_stop(app, sid))
+        {
+            guard.flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        guard
     }
 
     pub fn stopped(&self) -> bool {
@@ -170,9 +183,27 @@ pub fn bot_stop<R: tauri::Runtime>(
     app: AppHandle<R>,
     session_id: Option<String>,
 ) -> Result<usize, String> {
+    bot_stop_impl(&app, session_id, false)
+}
+
+/// 语音回合同热键停止：目标会话的执行守卫若尚未创建（前端已接受回合、后端
+/// 还在进命令前），暂存一笔待消费停止请求并计入生效数；`StopGuard::new`
+/// 创建时消费并立即置位，避免「浮窗显示正在停止、机器人却继续执行」。
+pub(crate) fn bot_stop_for_voice<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    session_id: Option<String>,
+) -> Result<usize, String> {
+    bot_stop_impl(app, session_id, true)
+}
+
+fn bot_stop_impl<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session_id: Option<String>,
+    defer_to_next_guard: bool,
+) -> Result<usize, String> {
     // /stop 本身留痕——区分「用户停过」与「自己跑完」
     crate::bot::audit_log(
-        &app,
+        app,
         // session_id 前端传入，转义防日志伪造/多行撕裂
         &format!(
             "bot_stop | session: {}",
@@ -180,7 +211,7 @@ pub fn bot_stop<R: tauri::Runtime>(
         ),
     );
     // Skill 调度器联动：强制终止本会话的活动技能（None = 全部会话）
-    crate::bot_skills::skill_terminate_all(&app, "用户停止", session_id.as_deref());
+    crate::bot_skills::skill_terminate_all(app, "用户停止", session_id.as_deref());
     // 逐步执行联动：清掉本会话挂起的子任务确认
     let app2 = app.clone();
     let sid = session_id.clone();
@@ -189,7 +220,15 @@ pub fn bot_stop<R: tauri::Runtime>(
     });
     // 锁中毒返回 Err 给前端，不静默吞；
     // 确认弹窗收尾与注册表无关，锁失败也要照常执行
-    let stopped = flag_session_stopped(&app, session_id.as_deref());
+    let stopped = flag_session_stopped(app, session_id.as_deref())?;
+    let mut effective = stopped;
+    if defer_to_next_guard && stopped == 0 {
+        if let Some(sid) = session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            record_pending_stop(app, sid);
+            effective = 1;
+        }
+    }
+    let app = app.clone();
     // 本会话在途确认弹窗立即按拒绝收尾——sender 随条目 drop，
     // 等待侧 rx 立即收到 Err 走超时拒绝分支；/stop 后迟到的确认点击不再放行危险动作
     {
@@ -241,7 +280,77 @@ pub fn bot_stop<R: tauri::Runtime>(
         });
     }
     // 置位数量原样带回前端（0 = 本会话没有可停的交互实例）
-    stopped
+    Ok(effective)
+}
+
+/// 待消费停止请求的有效期（毫秒）：覆盖「前端已接受语音回合 → 后端创建
+/// StopGuard」的窗口；超时视为失效，避免旧请求误伤后续回合
+const PENDING_STOP_TTL_MS: i64 = 10_000;
+
+/// 记一笔待消费停止请求（语音同热键停止在守卫创建前到达）
+fn record_pending_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_id: &str) {
+    let map = crate::app_state::pending_stops(app);
+    let Ok(mut m) = map.lock() else {
+        log::warn!(target: "bot_slash", "待消费停止请求表锁中毒，停止请求未登记");
+        return;
+    };
+    let now = crate::db::now_ms();
+    m.retain(|_, ts| now.saturating_sub(*ts) <= PENDING_STOP_TTL_MS);
+    m.insert(session_id.to_string(), now);
+}
+
+/// 消费待消费停止请求：有效期内返回 true（读取即移除）
+fn take_pending_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_id: &str) -> bool {
+    let map = crate::app_state::pending_stops(app);
+    let Ok(mut m) = map.lock() else {
+        return false;
+    };
+    let now = crate::db::now_ms();
+    m.remove(session_id)
+        .is_some_and(|ts| now.saturating_sub(ts) <= PENDING_STOP_TTL_MS)
+}
+
+/// 语音回合超时看门狗：到点强制置位停止标志并留审计；回合提前结束时
+/// Drop 取消（发送端 drop → 线程立即退出）
+pub(crate) struct VoiceTurnTimer {
+    _cancel: mpsc::Sender<()>,
+}
+
+/// 启动语音回合超时计时（预算 = `bot::constants::VC_TURN_TIMEOUT_SECS`）
+pub(crate) fn start_voice_turn_timer<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    token: StopToken,
+    session_id: String,
+) -> VoiceTurnTimer {
+    let (cancel_tx, cancel_rx) = mpsc::channel::<()>();
+    let app = app.clone();
+    let budget = Duration::from_secs(u64::from(crate::bot::constants::VC_TURN_TIMEOUT_SECS));
+    std::thread::spawn(move || match cancel_rx.recv_timeout(budget) {
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            if token.stopped() {
+                return;
+            }
+            token.stop();
+            crate::audit::write_event(
+                &app,
+                crate::audit::AuditLevel::Warn,
+                "vc.turn_timeout",
+                &[
+                    (
+                        "session",
+                        crate::bot::truncate_for_log(&session_id, 60).to_string(),
+                    ),
+                    (
+                        "budget_secs",
+                        crate::bot::constants::VC_TURN_TIMEOUT_SECS.to_string(),
+                    ),
+                ],
+            );
+            let _ = app.emit_to("vc-pill", "vc-stop-requested", ());
+        }
+    });
+    VoiceTurnTimer { _cancel: cancel_tx }
 }
 
 /// /stop 置位内核：本会话交互实例的停止标志置位，返回置位数量。
@@ -345,6 +454,26 @@ async fn ask_confirm_inner<R: tauri::Runtime>(
     if kind == CONFIRM_KIND_DANGER {
         crate::bot_skills::skill_mark_paused(app, tool, session_id, &id);
     }
+    // 语音会话确认：主窗口可能被隐藏 / 最小化 / 遮挡，先把主窗口带到前台并
+    // 发系统通知（浮窗同步转「待确认」），用户不必守着屏幕也能看到确认请求
+    if session_id.is_some_and(|sid| crate::vc::is_vc_session(Some(sid))) {
+        if let Some(main) = app.get_webview_window("main") {
+            crate::bring_main_to_front(&main);
+        }
+        let short = crate::bot::truncate_for_log(detail, 120);
+        crate::audit::write_event(
+            app,
+            crate::audit::AuditLevel::Info,
+            "vc.confirm_required",
+            &[("tool", tool.to_string()), ("detail", short.to_string())],
+        );
+        notify_voice_confirm(app, tool, detail);
+        let _ = app.emit_to(
+            "vc-pill",
+            "vc-confirm",
+            serde_json::json!({ "id": id, "tool": tool, "detail": short }),
+        );
+    }
     // 确认弹窗只由主窗口的 ConfirmMap 呈现（bot-confirm 全窗广播 + ConfirmMap 挂主窗口）。
     // 主窗口不可见时没人能点确认，等满超时只会白等一轮——直接按默认拒绝走。
     let main_visible = app
@@ -419,6 +548,27 @@ async fn ask_confirm_inner<R: tauri::Runtime>(
             crate::bot_skills::skill_confirm_result(app, false, session_id, &id); // 超时默认拒绝
             deny
         }
+    }
+}
+
+/// 语音确认的系统通知（插件未注册 / 发送失败只记日志，不阻断确认弹窗）
+fn notify_voice_confirm<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tool: &str, detail: &str) {
+    let Some(state) = app.try_state::<tauri_plugin_notification::Notification<R>>() else {
+        log::warn!(target: "bot_slash", "系统通知插件未注册，语音确认通知未发送");
+        return;
+    };
+    if let Err(e) = state
+        .inner()
+        .builder()
+        .title("语音操控需要确认")
+        .body(format!(
+            "{}：{}",
+            tool,
+            crate::bot::truncate_for_log(detail, 120)
+        ))
+        .show()
+    {
+        log::warn!(target: "bot_slash", "语音确认系统通知发送失败：{e}");
     }
 }
 
@@ -745,6 +895,63 @@ mod command_result_tests {
         assert!(!g3.stopped(), "后台实例不受影响");
     }
 
+    /// 语音同热键停止先于 StopGuard 创建：暂存请求必须在守卫创建时消费并置位
+    #[test]
+    fn pending_stop_before_guard_is_consumed_on_creation() {
+        let app = mock_handle();
+        super::record_pending_stop(&app, "vc-pending-sess");
+        let g = super::StopGuard::new(&app, true, Some("vc-pending-sess".into()));
+        assert!(g.stopped(), "先到的停止请求必须在守卫创建时生效");
+        let g2 = super::StopGuard::new(&app, true, Some("vc-pending-sess".into()));
+        assert!(!g2.stopped(), "消费一次即移除，不误伤后续回合");
+        // 过期请求作废
+        let map = crate::app_state::pending_stops(&app);
+        crate::db::lock::lock_or_recover(map, "pending_stops test")
+            .insert("vc-stale-sess".into(), crate::db::now_ms() - 60_000);
+        let g3 = super::StopGuard::new(&app, true, Some("vc-stale-sess".into()));
+        assert!(!g3.stopped(), "过期停止请求不得生效");
+        // 后台实例不消费交互停止
+        super::record_pending_stop(&app, "vc-bg-sess");
+        let g4 = super::StopGuard::new(&app, false, Some("vc-bg-sess".into()));
+        assert!(!g4.stopped());
+    }
+
+    /// 语音停止在无在册守卫时暂存并计为生效；守卫创建后立即停止
+    #[test]
+    fn bot_stop_for_voice_defers_until_guard_exists() {
+        let app = mock_handle();
+        let n = super::bot_stop_for_voice(&app, Some("vc-defer-sess".into())).expect("停止应成功");
+        assert_eq!(n, 1, "尚未创建守卫时暂存停止请求并计为生效");
+        let g = super::StopGuard::new(&app, true, Some("vc-defer-sess".into()));
+        assert!(g.stopped(), "守卫创建时消费暂存请求并立即停止");
+        let g2 = super::StopGuard::new(&app, true, Some("vc-defer-other".into()));
+        let n = super::bot_stop_for_voice(&app, Some("vc-defer-other".into())).expect("停止应成功");
+        assert_eq!(n, 1, "已有守卫时直接置位并返回生效数");
+        assert!(g2.stopped());
+    }
+
+    /// 语音回合 3 分钟超时预算常量与看门狗接线
+    #[test]
+    fn voice_turn_timeout_budget_and_watchdog_are_wired() {
+        assert_eq!(crate::bot::constants::VC_TURN_TIMEOUT_SECS, 180);
+        let chat = include_str!("bot_chat.rs");
+        assert!(
+            chat.contains("start_voice_turn_timer"),
+            "语音回合入口必须启动超时看门狗"
+        );
+        let src = include_str!("bot_slash.rs");
+        assert!(src.contains("vc.turn_timeout"), "超时强制停止必须留审计");
+        let stop = src
+            .split("pub(crate) fn start_voice_turn_timer")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("start_voice_turn_timer 必须存在");
+        assert!(
+            stop.contains("token.stop()"),
+            "超时后必须置位停止令牌强制停止模型循环"
+        );
+    }
+
     /// 同会话两条并行交互执行（例如主回合 + 任务卡执行同时跑）：
     /// 置位数量必须是 2，前端停止回显照此显示「已停 N 条」。
     #[test]
@@ -829,6 +1036,80 @@ mod command_result_tests {
         .expect("rx 存活应送达");
         let reply = rx.blocking_recv().unwrap();
         assert!(!reply.approved && reply.always);
+    }
+}
+
+#[cfg(test)]
+mod voice_confirm_tests {
+    use super::test_handle as mock_handle;
+
+    /// 语音会话确认路径：置前 + 审计 vc.confirm_required + 通知/浮窗接线；
+    /// 主窗口仍不可见时继续按默认拒绝，不让流程白等
+    #[tokio::test]
+    async fn voice_confirm_brings_main_front_and_audits() {
+        let app = mock_handle();
+        let sid = format!("vc-confirm-{}", std::process::id());
+        crate::vc::register_vc_session(&sid);
+        let log_path = crate::db::data_dir(&app).join("bot.log");
+        let before = std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .matches("vc.confirm_required")
+            .count();
+        let approved =
+            super::ask_user_confirm(&app, "ui_click", "点击「发送」", true, Some(&sid)).await;
+        assert!(!approved, "主窗口不可见仍按默认拒绝");
+        let after = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert_eq!(
+            after.matches("vc.confirm_required").count(),
+            before + 1,
+            "语音会话的确认请求必须审计 vc.confirm_required"
+        );
+        assert!(after.contains("confirm_skipped"), "拒绝路径照旧留痕");
+        // 非语音会话不写语音确认审计
+        let ordinary = format!("ordinary-{}", std::process::id());
+        let _ =
+            super::ask_user_confirm(&app, "ui_click", "点击「发送」", true, Some(&ordinary)).await;
+        let after2 = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert_eq!(
+            after2.matches("vc.confirm_required").count(),
+            before + 1,
+            "非语音会话不得写语音确认审计"
+        );
+        crate::vc::unregister_vc_session(&sid);
+    }
+
+    /// 接线守卫：语音确认必须先把主窗口置前（在可见性检查之前）并走系统通知与浮窗事件
+    #[test]
+    fn voice_confirm_wires_front_notification_and_pill_event() {
+        let src = include_str!("bot_slash.rs");
+        let body = src
+            .split("async fn ask_confirm_inner")
+            .nth(1)
+            .and_then(|s| s.split("fn notify_voice_confirm").next())
+            .expect("ask_confirm_inner 必须存在");
+        let vc = body
+            .find("is_vc_session")
+            .expect("确认路径必须识别语音会话");
+        let front = body
+            .find("bring_main_to_front")
+            .expect("语音确认必须把主窗口带到前台");
+        let visible = body
+            .find("let main_visible")
+            .expect("主窗口可见性检查必须存在");
+        assert!(
+            vc < front && front < visible,
+            "置前必须在主窗口可见性检查之前：vc={vc} front={front} visible={visible}"
+        );
+        assert!(body.contains("vc.confirm_required"), "语音确认必须留审计");
+        assert!(
+            body.contains("notify_voice_confirm"),
+            "语音确认必须发系统通知"
+        );
+        assert!(body.contains("vc-confirm"), "语音确认必须通知浮窗转待确认");
+        assert!(
+            src.contains("try_state::<tauri_plugin_notification::Notification<R>>()"),
+            "系统通知走现有 notification 插件"
+        );
     }
 }
 

@@ -144,6 +144,48 @@ fn final_row_lands_after_the_main_chain_in_chat_entry() {
     );
 }
 
+/// 语音同热键停止窗口：StopGuard 与超时看门狗必须在会话守卫之后、
+/// 语音上下文装配之前创建；主链路不再自己新建 StopGuard
+#[test]
+fn stop_guard_and_voice_timer_precede_vc_context_in_chat_entry() {
+    let src = include_str!("../bot_chat.rs");
+    let start = src.find("async fn bot_chat_entry(").expect("入口函数起点");
+    let body = &src[start..];
+    let end = body.find("\n}\n").map(|i| i + 3).unwrap_or(body.len());
+    let entry = &body[..end];
+    let guard = entry.find("ChatGuard::acquire").expect("会话守卫");
+    let stop = entry
+        .find("StopGuard::new(app, true")
+        .expect("执行停止守卫");
+    let timer = entry
+        .find("start_voice_turn_timer")
+        .expect("语音回合超时看门狗");
+    let begin = entry.find("begin_vc_turn").expect("语音上下文装配");
+    assert!(
+        guard < stop && stop < timer && timer < begin,
+        "顺序必须是 会话守卫 → StopGuard → 超时看门狗 → begin_vc_turn：\
+         guard={guard} stop={stop} timer={timer} begin={begin}"
+    );
+    let flow = include_str!("flow.rs");
+    let guarded = flow
+        .split("pub(super) async fn bot_chat_guarded")
+        .nth(1)
+        .expect("bot_chat_guarded 必须存在");
+    assert!(
+        !guarded.contains("StopGuard::new"),
+        "主链路不得再自行创建 StopGuard（必须用入口传入的守卫，同热键停止才无窗口期）"
+    );
+    let inner = flow
+        .split("pub(super) async fn bot_chat_inner")
+        .nth(1)
+        .and_then(|s| s.split("pub(super) async fn bot_chat_guarded").next())
+        .expect("bot_chat_inner 必须存在");
+    assert!(
+        inner.contains("StopGuard::new"),
+        "后台入口自取守卫时也必须先创建 StopGuard 再进主链"
+    );
+}
+
 /// 接线守卫：自动记忆抽取必须在终稿行落库之后触发。
 /// 抽取任务异步读 bot_messages 重建最近对话；挂在主链里（落行前）时首轮会话
 /// 只有用户行被 msgs<2 静默跳过，还占掉该会话 30 分钟限频窗口。

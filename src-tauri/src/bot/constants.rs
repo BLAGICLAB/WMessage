@@ -333,3 +333,7 @@ pub const SUBAGENT_STALL_TIMEOUT_SECS: u64 = 600;
 /// （ui_click / ui_type / ui_key）。语音多一层识别误差，预算比普通轮的工具
 /// 调用安全网紧两个量级——跑飞了要能停。
 pub const VC_MAX_MUTATING_ACTIONS: u32 = 12;
+
+/// 语音回合最长运行时间（秒）：一轮语音指令从发起到强制停止的墙钟预算
+/// （设计口径：一轮最多 12 个改动类动作、最长 3 分钟）。
+pub const VC_TURN_TIMEOUT_SECS: u32 = 180;

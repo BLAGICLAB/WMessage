@@ -9,7 +9,7 @@
 > 为什么不用「只取发射点」：有些事件的落点是 `format!` 拼串或别的 helper（如 `skill_step_fail`），
 > 只认发射点会漏收真事件，而漏收的代价是卡里写了白名单外的名字、门禁当场拦下。
 >
-> 共 305 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
+> 共 316 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
 > 以及中文期望文案（按 `format!` 运行时拼出，按既有约定不进对拍闸）。
 
 - `api.handler_panic`
@@ -275,11 +275,16 @@
 - `user.input_normalized`
 - `user.message`
 - `vc.auto_collapse_change`
+- `vc.blocked_app_skip`
+- `vc.blocklist_change`
 - `vc.capture_skipped`
+- `vc.confirm_required`
 - `vc.enable_toggle`
 - `vc.hotkey_change`
 - `vc.scope_denied`
+- `vc.trace_shots_clear`
 - `vc.turn_start`
+- `vc.turn_timeout`
 - `wm.graph.filters`
 - `wm.graph.looseness`
 - `wm.graph.looseness.v2`
@@ -346,3 +351,4 @@
 - `vc-turn-rejected`
 - `vc-turn-failed`
 - `vc-open-settings`
+- `vc-confirm`

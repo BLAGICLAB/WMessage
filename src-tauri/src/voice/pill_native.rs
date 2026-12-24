@@ -21,8 +21,26 @@ pub(crate) fn apply<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), 
     }
 }
 
+/// 销毁浮窗之前还原被替换的原生窗口类（幂等）。
+///
+/// macOS 上 WKWebView 会在宿主窗口注册 KVO 观察者（窗口 isa 变成 KVO 动态类）；
+/// 若带着替换后的面板类直接销毁，移除观察者会抛 `NSRangeException`，ObjC 异常跨
+/// FFI 无法被 Rust 捕获，进程直接 abort。销毁前把 isa 还原回替换前记录的原类。
+pub(crate) fn restore<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::restore(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
     use tauri::WebviewWindow;
@@ -74,6 +92,9 @@ mod macos {
             .clone()
     }
 
+    /// 类替换前的原类指针（KVO 动态类）；0 = 未替换 / 已还原
+    static ORIGINAL_CLASS: AtomicUsize = AtomicUsize::new(0);
+
     pub(super) fn apply<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
         let raw = window
             .ns_window()
@@ -84,16 +105,18 @@ mod macos {
         let new_cls = panel_class()?;
         // SAFETY: 指针来自 Tauri 的 ns_window，生命周期覆盖本次同步改造
         let obj: &AnyObject = unsafe { &*raw.cast::<AnyObject>() };
-        if obj.class() == new_cls {
+        let old_cls = obj.class();
+        if old_cls == new_cls {
             return Ok(());
         }
-        let old_size = obj.class().instance_size();
+        let old_size = old_cls.instance_size();
         let new_size = new_cls.instance_size();
         if old_size != new_size {
             return Err(format!(
                 "浮窗窗口类实例大小不一致（{old_size} vs {new_size}），保持普通浮窗"
             ));
         }
+        ORIGINAL_CLASS.store(old_cls as *const AnyClass as usize, Ordering::Release);
         // SAFETY: 新类是 NSPanel 子类且实例大小与旧类逐字节一致（上一步已核对）
         unsafe {
             let _ = AnyObject::set_class(obj, new_cls);
@@ -125,6 +148,33 @@ mod macos {
             use objc2::msg_send;
             // SAFETY: 上面已确认方法存在；参数为 BOOL，仅用于同步窗口激活标记
             let _: () = unsafe { msg_send![ns_window, _setPreventsActivation: Bool::YES] };
+        }
+        Ok(())
+    }
+
+    /// 销毁前还原原类；从未替换过 / 已还原时为空操作
+    pub(super) fn restore<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+        let original = ORIGINAL_CLASS.swap(0, Ordering::AcqRel);
+        if original == 0 {
+            return Ok(());
+        }
+        let raw = window
+            .ns_window()
+            .map_err(|e| format!("读取浮窗原生窗口失败：{e}"))?;
+        if raw.is_null() {
+            return Err("浮窗原生窗口句柄为空".into());
+        }
+        let new_cls = panel_class()?;
+        // SAFETY: 指针来自 Tauri 的 ns_window，生命周期覆盖本次同步还原
+        let obj: &AnyObject = unsafe { &*raw.cast::<AnyObject>() };
+        if obj.class() != new_cls {
+            return Ok(());
+        }
+        // SAFETY: 记录的原类是替换前同一窗口的真实类（同一进程同一实例）；
+        // 实例大小在 apply 时已核对一致
+        let original_cls: &AnyClass = unsafe { &*(original as *const AnyClass) };
+        unsafe {
+            let _ = AnyObject::set_class(obj, original_cls);
         }
         Ok(())
     }

@@ -165,7 +165,7 @@ describe("hintForCode 全覆盖（每个 code 必须有专属 hint）", () => {
   // 后端加新 code 时这里自动跟上，本测试迫使前端同步补 hint
   //（防再次出现 TASK_INVALID_STATE 落默认分支的漏配）。
   it("ALL_COMMAND_ERROR_CODES 全部有专属 hint（💡 行），无 code 落默认分支", () => {
-    expect(ALL_COMMAND_ERROR_CODES.length).toBe(25);
+    expect(ALL_COMMAND_ERROR_CODES.length).toBe(30);
     for (const code of ALL_COMMAND_ERROR_CODES) {
       alertSpy.mockClear();
       handleCommandError(ce(code, false));
@@ -181,6 +181,24 @@ describe("hintForCode 全覆盖（每个 code 必须有专属 hint）", () => {
     );
     const text = alertSpy.mock.calls[0][0] as string;
     expect(text).toContain("任务当前状态不允许该操作");
+  });
+
+  it("语音错误码 hint 指向对应设置入口", () => {
+    const expectations: Array<[string, string]> = [
+      ["VC_DISABLED", "语音操控"],
+      ["VC_UI_AUTOMATION_OFF", "允许机器人操作桌面界面"],
+      ["VC_MIC_DENIED", "麦克风权限"],
+      ["VC_MODEL_UNAVAILABLE", "语音模型"],
+      ["VC_BUSY", "再试"],
+    ];
+    for (const [code, needle] of expectations) {
+      alertSpy.mockClear();
+      handleCommandError(ce(code, true));
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      const text = alertSpy.mock.calls[0][0] as string;
+      expect(text).toContain("💡");
+      expect(text).toContain(needle);
+    }
   });
 
   it("VC_HOTKEY_TAKEN hint 指引更换热键", () => {

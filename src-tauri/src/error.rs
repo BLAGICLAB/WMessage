@@ -80,6 +80,16 @@ pub enum CommandErrorCode {
     ConfirmRejected,
     #[serde(rename = "DOMAIN_RULE")]
     DomainRule,
+    #[serde(rename = "VC_DISABLED")]
+    VcDisabled,
+    #[serde(rename = "VC_UI_AUTOMATION_OFF")]
+    VcUiAutomationOff,
+    #[serde(rename = "VC_MIC_DENIED")]
+    VcMicDenied,
+    #[serde(rename = "VC_MODEL_UNAVAILABLE")]
+    VcModelUnavailable,
+    #[serde(rename = "VC_BUSY")]
+    VcBusy,
     #[serde(rename = "VC_HOTKEY_TAKEN")]
     VcHotkeyTaken,
     #[serde(rename = "INTERNAL")]
@@ -112,6 +122,11 @@ impl CommandErrorCode {
         Self::ConfirmTimeout,
         Self::ConfirmRejected,
         Self::DomainRule,
+        Self::VcDisabled,
+        Self::VcUiAutomationOff,
+        Self::VcMicDenied,
+        Self::VcModelUnavailable,
+        Self::VcBusy,
         Self::VcHotkeyTaken,
         Self::Internal,
     ];
@@ -142,6 +157,11 @@ impl CommandErrorCode {
             Self::ConfirmTimeout => "CONFIRM_TIMEOUT",
             Self::ConfirmRejected => "CONFIRM_REJECTED",
             Self::DomainRule => "DOMAIN_RULE",
+            Self::VcDisabled => "VC_DISABLED",
+            Self::VcUiAutomationOff => "VC_UI_AUTOMATION_OFF",
+            Self::VcMicDenied => "VC_MIC_DENIED",
+            Self::VcModelUnavailable => "VC_MODEL_UNAVAILABLE",
+            Self::VcBusy => "VC_BUSY",
             Self::VcHotkeyTaken => "VC_HOTKEY_TAKEN",
             Self::Internal => "INTERNAL",
         }
@@ -235,6 +255,16 @@ pub enum CommandError {
     DomainRule { domain: String, reason: String },
 
     // 语音操控
+    /// 语音操控未开启
+    VcDisabled,
+    /// 语音操控前置「允许机器人操作桌面界面」未开启
+    VcUiAutomationOff,
+    /// 麦克风权限未授予或采集设备不可用（detail 为完整用户提示）
+    VcMicDenied(String),
+    /// 语音模型未下载 / 不可用（detail 为完整用户提示）
+    VcModelUnavailable(String),
+    /// 语音模块正忙（收口中 / 模型下载进行中等）
+    VcBusy(String),
     /// 语音操控的按住说话热键注册失败（被系统或其他应用占用）
     VcHotkeyTaken { shortcut: String, detail: String },
 
@@ -271,6 +301,11 @@ impl CommandError {
             Self::ConfirmTimeout => CommandErrorCode::ConfirmTimeout,
             Self::ConfirmRejected => CommandErrorCode::ConfirmRejected,
             Self::DomainRule { .. } => CommandErrorCode::DomainRule,
+            Self::VcDisabled => CommandErrorCode::VcDisabled,
+            Self::VcUiAutomationOff => CommandErrorCode::VcUiAutomationOff,
+            Self::VcMicDenied(_) => CommandErrorCode::VcMicDenied,
+            Self::VcModelUnavailable(_) => CommandErrorCode::VcModelUnavailable,
+            Self::VcBusy(_) => CommandErrorCode::VcBusy,
             Self::VcHotkeyTaken { .. } => CommandErrorCode::VcHotkeyTaken,
             Self::Internal(_) => CommandErrorCode::Internal,
         }
@@ -305,6 +340,11 @@ impl CommandError {
             Self::ConfirmTimeout => true,
             Self::ConfirmRejected => true,
             Self::DomainRule { .. } => true,
+            Self::VcDisabled => true,
+            Self::VcUiAutomationOff => true,
+            Self::VcMicDenied(_) => true,
+            Self::VcModelUnavailable(_) => true,
+            Self::VcBusy(_) => true,
             Self::VcHotkeyTaken { .. } => true,
             Self::Internal(_) => false,
         }
@@ -398,6 +438,25 @@ impl CommandError {
             Self::ConfirmTimeout => "确认请求超时（默认 60s）".into(),
             Self::ConfirmRejected => "用户拒绝确认".into(),
             Self::DomainRule { domain, reason } => format!("[{domain}] {reason}"),
+            Self::VcDisabled => "语音操控未开启：请到 设置 › 语音操控 打开开关".into(),
+            Self::VcUiAutomationOff => {
+                "语音操控以「允许机器人操作桌面界面」为前置：请先在 设置 › 机器人 开启".into()
+            }
+            Self::VcMicDenied(detail) => {
+                if detail.trim().is_empty() {
+                    "麦克风不可用：请检查系统麦克风权限与输入设备".into()
+                } else {
+                    detail.clone()
+                }
+            }
+            Self::VcModelUnavailable(detail) => {
+                if detail.trim().is_empty() {
+                    "语音模型不可用：请到 设置 › 语音操控 下载语音模型".into()
+                } else {
+                    detail.clone()
+                }
+            }
+            Self::VcBusy(detail) => format!("语音操控正忙：{detail}"),
             Self::VcHotkeyTaken { shortcut, detail } => {
                 format!("热键 {shortcut} 无法注册（可能已被系统或其他应用占用）：{detail}。请更换一个热键后重试")
             }
@@ -638,6 +697,59 @@ mod tests {
             // Display 与 as_str 同源
             assert_eq!(code.to_string(), code.as_str());
         }
+    }
+
+    /// 语音错误码：构造便捷、可恢复、文案指向对应设置入口
+    #[test]
+    fn vc_error_codes_carry_actionable_messages() {
+        let cases = [
+            (
+                CommandError::VcDisabled,
+                CommandErrorCode::VcDisabled,
+                "语音操控未开启",
+            ),
+            (
+                CommandError::VcUiAutomationOff,
+                CommandErrorCode::VcUiAutomationOff,
+                "允许机器人操作桌面界面",
+            ),
+            (
+                CommandError::VcMicDenied("麦克风权限被拒绝".into()),
+                CommandErrorCode::VcMicDenied,
+                "麦克风权限被拒绝",
+            ),
+            (
+                CommandError::VcModelUnavailable("语音模型未下载".into()),
+                CommandErrorCode::VcModelUnavailable,
+                "语音模型未下载",
+            ),
+            (
+                CommandError::VcBusy("正在下载".into()),
+                CommandErrorCode::VcBusy,
+                "正在下载",
+            ),
+        ];
+        for (err, code, needle) in cases {
+            assert_eq!(err.code(), code);
+            assert!(
+                err.message().contains(needle),
+                "文案缺指引：{}",
+                err.message()
+            );
+            assert!(err.is_recoverable(), "语音前置类错误可重试");
+        }
+        assert!(
+            CommandError::VcMicDenied(String::new())
+                .message()
+                .contains("麦克风不可用"),
+            "空 detail 也要给出默认指引"
+        );
+        assert!(
+            CommandError::VcModelUnavailable(String::new())
+                .message()
+                .contains("下载语音模型"),
+            "空 detail 也要给出下载入口"
+        );
     }
 
     /// ALL 必须无重复且覆盖枚举每一个变体（漏登记会让前端 parity 脚本静默放过）

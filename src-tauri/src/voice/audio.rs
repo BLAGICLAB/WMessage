@@ -10,11 +10,14 @@
 //!   **建流的同一线程**上 drop（cpal 的宿主要求）。
 //!
 //! 采样策略：设备几乎都是 44.1k / 48k，统一重采样到 16k（识别模型的输入
-//! 采样率）；重采样是纯函数（线性插值，可测）。
+//! 采样率）；降采样走 6 阶 Butterworth 低通抗混叠 + 线性插值，并跨回调保留
+//! 采样相位与余样（不逐回调丢尾样）。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+
+use cpal::FromSample;
 
 /// 识别模型的输入采样率
 pub(crate) const TARGET_RATE: u32 = 16_000;
@@ -63,37 +66,91 @@ pub(crate) fn start_capture() -> Result<CaptureJob, String> {
                 .map_err(|e| format!("读麦克风默认格式失败：{e}"))?;
             let rate = config.sample_rate().0;
             let channels = config.channels();
-            let err_cb = move |err| {
-                // 音频线程里的错误只打日志（无法上抛）；流断开时 channel
-                // 关闭，管理者侧 recv 超时自然收尾
-                log::warn!(target: "voice::audio", "采集流错误：{err}");
-            };
-            let stream = match config.sample_format() {
-                cpal::SampleFormat::F32 => device
-                    .build_input_stream(
-                        &config.into(),
-                        move |data: &[f32], _| {
-                            let mono = mix_to_mono(data, channels);
-                            let mono16k = resample_to_16k(&mono, rate);
-                            let lvl = frame_level(&mono16k);
-                            if lvl > 0.0 {
-                                level_cb.fetch_max(lvl.to_bits(), Ordering::Relaxed);
-                            }
-                            for frame in mono16k.chunks(FRAME_SAMPLES) {
-                                // 尾部零头也投（VAD 的窗按流式滚动，不要求整窗）
-                                if frame_tx.send(frame.to_vec()).is_err() {
-                                    return; // 接收端已关：停止投递
-                                }
-                            }
-                        },
-                        err_cb,
-                        None,
-                    )
-                    .map_err(|e| format!("打开采集流失败：{e}"))?,
-                other => {
-                    return Err(format!("不支持的麦克风采样格式（{other}）：需要 f32 输入"));
-                }
-            };
+            let sample_format = config.sample_format();
+            let stream_config: cpal::StreamConfig = config.into();
+            let stream = match sample_format {
+                cpal::SampleFormat::F32 => build_input_stream::<f32>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::I16 => build_input_stream::<i16>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::I32 => build_input_stream::<i32>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::I64 => build_input_stream::<i64>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::I8 => build_input_stream::<i8>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::U16 => build_input_stream::<u16>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::U32 => build_input_stream::<u32>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::U64 => build_input_stream::<u64>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::U8 => build_input_stream::<u8>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                cpal::SampleFormat::F64 => build_input_stream::<f64>(
+                    &device,
+                    &stream_config,
+                    channels,
+                    rate,
+                    frame_tx,
+                    level_cb,
+                ),
+                other => Err(format!("不支持的麦克风采样格式（{other}）")),
+            }?;
             result_tx.send(Ok(())).ok();
             // 常驻：kill 断开（停止信号发送端被 drop）或显式信号即退出，
             // 退出时上面的 `_stream` 落地 = 停流
@@ -123,6 +180,62 @@ pub(crate) fn start_capture() -> Result<CaptureJob, String> {
     })
 }
 
+/// 单个设备采样 → 归一化 f32（-1.0..1.0）：支持 8/16/32/64 位整型与浮点格式
+fn sample_to_f32<T>(sample: T) -> f32
+where
+    T: cpal::Sample,
+    f32: FromSample<T>,
+{
+    use cpal::Sample as _;
+    f32::from_sample(sample)
+}
+
+/// 按设备的实际采样格式建流：回调里转 f32 → 混单声道 → 状态化重采样 → 投帧。
+/// cpal 回调跑在音频驱动线程上，只做轻量转换与投递。
+fn build_input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    channels: u16,
+    rate: u32,
+    frame_tx: mpsc::Sender<Vec<i16>>,
+    level_cb: Arc<AtomicU32>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample,
+    f32: FromSample<T>,
+{
+    use cpal::traits::DeviceTrait;
+
+    let mut resampler = StreamResampler::new(rate);
+    let err_cb = move |err| {
+        // 音频线程里的错误只打日志（无法上抛）；流断开时 channel
+        // 关闭，管理者侧 recv 超时自然收尾
+        log::warn!(target: "voice::audio", "采集流错误：{err}");
+    };
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                let samples: Vec<f32> = data.iter().map(|&s| sample_to_f32(s)).collect();
+                let mono = mix_to_mono(&samples, channels);
+                let mono16k = resampler.push(&mono);
+                let lvl = frame_level(&mono16k);
+                if lvl > 0.0 {
+                    level_cb.fetch_max(lvl.to_bits(), Ordering::Relaxed);
+                }
+                for frame in mono16k.chunks(FRAME_SAMPLES) {
+                    // 尾部零头也投（VAD 的窗按流式滚动，不要求整窗）
+                    if frame_tx.send(frame.to_vec()).is_err() {
+                        return; // 接收端已关：停止投递
+                    }
+                }
+            },
+            err_cb,
+            None,
+        )
+        .map_err(|e| format!("打开采集流失败：{e}"))
+}
+
 /// 一帧 PCM 的归一化电平（RMS × 增益，夹到 0..1）；空帧记为 0
 pub(crate) fn frame_level(samples: &[i16]) -> f32 {
     if samples.is_empty() {
@@ -150,28 +263,141 @@ pub(crate) fn list_input_devices() -> Vec<String> {
     }
 }
 
-/// 任意采样率单声道 → 16k（线性插值重采样，纯函数可测）。
-/// 降采样不做抗混叠滤波：语音频带 ≤8kHz，16k 采样的奈奎斯特正好覆盖，
-/// 识别特征提取端（fbank）也只取 ≤8kHz 的 mel 频带。
+/// 降采样抗混叠截止频率（Hz）：略低于 16k 的奈奎斯特 8kHz，避免高频折叠
+const ANTI_ALIAS_CUTOFF_HZ: f64 = 7_200.0;
+/// 6 阶 Butterworth 低通的三节 biquad 品质因数（Q = 1/(2·sin((2k-1)π/12))）
+const BUTTERWORTH_Q6: [f64; 3] = [
+    0.517_638_090_2,
+    std::f64::consts::FRAC_1_SQRT_2,
+    1.931_851_652_6,
+];
+
+/// 二阶 IIR 低通节（转置直接 II 型，状态跨回调保持）
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    /// RBJ cookbook 低通系数（按采样率归一化）
+    fn lowpass(sample_rate: f64, cutoff_hz: f64, q: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * cutoff_hz / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 - cos_w0) / 2.0) / a0;
+        let b1 = (1.0 - cos_w0) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+        Self {
+            b0,
+            b1,
+            b2,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// 状态化重采样器：任意采样率单声道 f32 → 16k i16。
+///
+/// 降采样先过 6 阶 Butterworth 低通（截止 7.2kHz）做抗混叠，再线性插值；
+/// 内部缓冲与输出相位跨回调保留，分块调用与整段调用的输出逐样本一致
+/// （不会像逐回调 floor(len/ratio) 那样每次都丢掉小数尾样）。
+pub(crate) struct StreamResampler {
+    from_rate: u32,
+    ratio: f64,
+    lowpass: Option<[Biquad; 3]>,
+    /// 待输出的（已滤波）输入样本，buf[0] 对应下个输出位置 next_pos 的整数基准
+    buf: Vec<f32>,
+    /// 下一个输出样本在 buf 坐标系中的位置（可为小数）
+    next_pos: f64,
+}
+
+impl StreamResampler {
+    pub(crate) fn new(from_rate: u32) -> Self {
+        let ratio = if from_rate == 0 || from_rate == TARGET_RATE {
+            1.0
+        } else {
+            f64::from(from_rate) / f64::from(TARGET_RATE)
+        };
+        let lowpass = (from_rate > TARGET_RATE).then(|| {
+            BUTTERWORTH_Q6.map(|q| Biquad::lowpass(f64::from(from_rate), ANTI_ALIAS_CUTOFF_HZ, q))
+        });
+        Self {
+            from_rate,
+            ratio,
+            lowpass,
+            buf: Vec::new(),
+            next_pos: 0.0,
+        }
+    }
+
+    /// 推入一段单声道 f32 采样，返回本次可确定的 16k i16 输出
+    pub(crate) fn push(&mut self, input: &[f32]) -> Vec<i16> {
+        if input.is_empty() || self.from_rate == 0 {
+            return Vec::new();
+        }
+        if self.from_rate == TARGET_RATE {
+            return input.iter().map(|&s| f32_to_i16(s)).collect();
+        }
+        if let Some(filters) = self.lowpass.as_mut() {
+            self.buf.reserve(input.len());
+            for &s in input {
+                let mut y = f64::from(s);
+                for filter in filters.iter_mut() {
+                    y = filter.process(y);
+                }
+                self.buf.push(y as f32);
+            }
+        } else {
+            self.buf.extend_from_slice(input);
+        }
+        let mut out = Vec::with_capacity((input.len() as f64 / self.ratio).ceil() as usize);
+        loop {
+            let idx = self.next_pos.floor() as usize;
+            // 线性插值需要 idx 与 idx+1 两个样本；不足时留到下次回调（保住相位）
+            if idx + 1 >= self.buf.len() {
+                break;
+            }
+            let frac = (self.next_pos - idx as f64) as f32;
+            let a = self.buf[idx];
+            let b = self.buf[idx + 1];
+            out.push(f32_to_i16(a + (b - a) * frac));
+            self.next_pos += self.ratio;
+        }
+        let consumed = self.next_pos.floor() as usize;
+        if consumed > 0 {
+            let keep_from = consumed.min(self.buf.len().saturating_sub(1));
+            if keep_from > 0 {
+                self.buf.drain(0..keep_from);
+                self.next_pos -= keep_from as f64;
+            }
+        }
+        out
+    }
+}
+
+/// 任意采样率单声道 → 16k（一次性包装；状态化内核见 `StreamResampler`）
+#[cfg(test)]
 pub(crate) fn resample_to_16k(input: &[f32], from_rate: u32) -> Vec<i16> {
-    if from_rate == TARGET_RATE {
-        return input.iter().map(|&s| f32_to_i16(s)).collect();
-    }
-    if input.is_empty() || from_rate == 0 {
-        return Vec::new();
-    }
-    let ratio = f64::from(from_rate) / f64::from(TARGET_RATE);
-    let out_len = ((input.len() as f64) / ratio).floor() as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = pos.floor() as usize;
-        let frac = (pos - idx as f64) as f32;
-        let a = input[idx];
-        let b = input.get(idx + 1).copied().unwrap_or(a);
-        out.push(f32_to_i16(a + (b - a) * frac));
-    }
-    out
+    StreamResampler::new(from_rate).push(input)
 }
 
 /// f32 → i16：先限幅（[-1, 1] 之外的采样削到边界，不回卷）。
@@ -202,34 +428,121 @@ pub(crate) fn mix_to_mono(interleaved: &[f32], channels: u16) -> Vec<f32> {
 mod tests {
     use super::*;
 
-    /// 重采样：48k → 16k 恰好 1/3 长度；首样本对齐；同率透传；空输入安全
+    /// 重采样：48k → 16k 恰好 1/3 长度；同率透传；空输入安全
     #[test]
     fn resample_shrinks_by_ratio_and_passthrough() {
         let input: Vec<f32> = (0..48_000).map(|i| (i % 1000) as f32 / 1000.0).collect();
         let out = resample_to_16k(&input, 48_000);
         assert_eq!(out.len(), 16_000, "48k→16k 恰好缩到 1/3");
-        assert_eq!(out[0] as i32, input[0] as i32, "首样本对齐");
 
         let same = resample_to_16k(&input, TARGET_RATE);
         assert_eq!(same.len(), input.len(), "同率透传不改长度");
+        assert_eq!(same[0], f32_to_i16(input[0]), "同率透传逐样本一致");
 
         assert!(resample_to_16k(&[], 48_000).is_empty(), "空输入安全");
+        assert!(
+            resample_to_16k(&[0.1, 0.2], 0).is_empty(),
+            "非法采样率安全返回空"
+        );
     }
 
-    /// 重采样的插值：斜坡中间取插值点（线性插值的可预期形态）
+    /// 状态化重采样：任意分块与整段输出逐样本一致（跨回调不丢相位/尾样）
     #[test]
-    fn resample_interpolates_between_samples() {
-        // 2 个样本 @48k → 16k：floor(2/3) = 0，不足一个输出窗就不产样本
-        let out = resample_to_16k(&[0.0, 1.0], 48_000);
-        assert_eq!(out.len(), 0);
-        // 3 个样本 → 1 个输出：pos=0，frac=0，取首样本原值
-        let out3 = resample_to_16k(&[0.0, 1.0, 2.0], 48_000);
-        assert_eq!(out3.len(), 1);
-        assert_eq!(out3[0], 0);
-        // 48k 斜坡 [0, 0.5, 1.0] → 16k：out_len = floor(3/3) = 1，pos=0 取首样本
-        let ramp = resample_to_16k(&[0.0, 0.5, 1.0], 48_000);
-        assert_eq!(ramp.len(), 1);
-        assert_eq!(ramp[0], 0, "pos=0 落在首样本上");
+    fn streaming_resampler_preserves_phase_across_callbacks() {
+        let rate = 48_000u32;
+        let signal: Vec<f32> = (0..rate)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin() * 0.5)
+            .collect();
+        let whole = resample_to_16k(&signal, rate);
+        assert_eq!(whole.len(), 16_000, "1 秒 48k 信号必须精确产出 16000 样本");
+
+        let sizes = [512usize, 1000, 333, 7, 2048, 1, 64, 123];
+        let mut chunked_out: Vec<i16> = Vec::new();
+        let mut resampler = StreamResampler::new(rate);
+        let mut offset = 0usize;
+        let mut i = 0usize;
+        while offset < signal.len() {
+            let n = sizes[i % sizes.len()].min(signal.len() - offset);
+            chunked_out.extend(resampler.push(&signal[offset..offset + n]));
+            offset += n;
+            i += 1;
+        }
+        assert_eq!(chunked_out, whole, "分块输出必须与整段输出逐样本一致");
+
+        // 440Hz 语音频带通过：输出 RMS 接近输入 0.5/√2
+        let rms = rms_i16(&whole);
+        assert!(
+            (rms - 0.5 / std::f64::consts::SQRT_2).abs() < 0.04,
+            "通带信号 RMS 不应明显衰减：{rms}"
+        );
+    }
+
+    /// 降采样抗混叠：48k 下 >8kHz 的 10kHz 单音必须被低通压住（不折叠进语音带）
+    #[test]
+    fn downsample_lowpass_attenuates_above_nyquist_tones() {
+        let rate = 48_000u32;
+        let tone = |hz: f32| -> Vec<f32> {
+            (0..rate)
+                .map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin() * 0.8)
+                .collect()
+        };
+        let high = rms_i16(&resample_to_16k(&tone(10_000.0), rate));
+        let pass = rms_i16(&resample_to_16k(&tone(1_000.0), rate));
+        assert!(
+            high < 0.12,
+            "10kHz 高频必须被抗混叠低通强衰减（否则会折叠成 6kHz 假音），实测 RMS={high}"
+        );
+        assert!(
+            (pass - 0.8 / std::f64::consts::SQRT_2).abs() < 0.05,
+            "1kHz 语音频带应基本无衰减，实测 RMS={pass}"
+        );
+    }
+
+    /// 多采样格式转换：整型归一到 [-1,1] 原点居中，浮点近原值
+    #[test]
+    fn sample_format_conversion_covers_integer_and_float() {
+        assert!((sample_to_f32(i16::MAX) - 1.0).abs() < 0.001);
+        assert!((sample_to_f32(i16::MIN) + 1.0).abs() < 0.001);
+        assert!(sample_to_f32(0i16).abs() < 1e-6);
+        assert!(sample_to_f32(0i32).abs() < 1e-6);
+        assert!((sample_to_f32(i32::MAX) - 1.0).abs() < 0.001);
+        assert!(sample_to_f32(0i64).abs() < 1e-6);
+        assert!(sample_to_f32(0i8).abs() < 1e-6);
+        assert!(sample_to_f32(32768u16).abs() < 0.001);
+        assert!(sample_to_f32(1u32 << 31).abs() < 1e-6);
+        assert!(sample_to_f32(128u8).abs() < 0.01);
+        assert!((sample_to_f32(0.25f32) - 0.25).abs() < 1e-6);
+        assert!((sample_to_f32(0.25f64) - 0.25).abs() < 1e-6);
+    }
+
+    /// 接线守卫：采集流必须覆盖常见整型/浮点采样格式（不再只接 F32）
+    #[test]
+    fn capture_stream_supports_all_sample_formats() {
+        let src = include_str!("audio.rs");
+        for fmt in [
+            "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64",
+        ] {
+            let needle = format!("cpal::SampleFormat::{fmt} => build_input_stream::<");
+            assert!(src.contains(&needle), "采集流缺少采样格式分支：{fmt}");
+        }
+        assert!(
+            !src.contains(concat!("SampleFormat::F32 => devi", "ce")),
+            "不得再把非 F32 设备拒之门外（旧 match 分支）"
+        );
+    }
+
+    fn rms_i16(samples: &[i16]) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f64 = samples
+            .iter()
+            .map(|&s| {
+                let x = f64::from(s) / 32768.0;
+                x * x
+            })
+            .sum();
+        (sum / samples.len() as f64).sqrt()
     }
 
     /// f32→i16 限幅：越界削到边界不回卷；常规值线性映射

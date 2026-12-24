@@ -267,6 +267,33 @@ describe("VcPill", () => {
     }
   });
 
+  it("vc-confirm 事件把处理中卡片切到待确认，工具完成后恢复", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "tc", text: "点击删除按钮" });
+    emit("vc-turn-accepted", {
+      turnId: "tc",
+      sessionId: "sc",
+      text: "点击删除按钮",
+    });
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击「删除」",
+      }),
+    );
+    const pending = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(pending.textContent).toContain("待确认：ui_click");
+    act(() =>
+      emit("bot-tool-done", { sessionId: "sc", id: "tool-1" }),
+    );
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+  });
+
   it("vc-stop-requested 事件把处理中卡片切到正在停止…", async () => {
     render(<VcPill onOpenSettings={() => {}} />);
     await screen.findByRole("button", { name: "语音操控：待命中" });

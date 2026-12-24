@@ -5,7 +5,9 @@
 
 ## 0. 批次总览
 
-> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；Windows 实机未验证。
+> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
+>
+> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、D-11 操控模型+视觉探针、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -71,9 +73,9 @@ Err 零副作用 + guard Drop 注销 + run 薄壳）、`bot_chat_entry` 转 `pub
 - `src-tauri/src/vc/context.rs`：前台窗口树文本装配（150 行 / 6000 字符裁剪）+ 窗口内存截图（macOS `screencapture -l`、Windows 进程内截图）+ 缩放（复用 `image`）。
 - `src-tauri/src/vc/runner.rs`：识别文本 → `VC_SESSIONS` 登记 → 组装内容部件 → 走 `bot_chat` 发送链；回合结束注销。
 - `src-tauri/src/bot/dispatch.rs`：范围闸一步（VC 会话内非桌面组工具硬拒，位置在休眠组兜闸之后）；`docs/TOOL-EXECUTION-FACT-SHEET` 闸序同步。
-- `src-tauri/src/bot/constants.rs`：`VC_MAX_MUTATING_ACTIONS=12` / `VC_TURN_TIMEOUT_SECS=180`（SOP 常量表同步）。
-- `src-tauri/src/bot/config/types.rs` + `commands.rs`：`voiceControl` 块（开关、遮蔽名单、操控模型）+ `preserve_non_ui_fields`；`vc_settings_get/set` 命令注册。
-- `src-tauri/src/error.rs`：`VcDisabled` 等错误码 + 前端 `errorHandler.ts` 同步（`audit_error_codes` 对拍）。
+- `src-tauri/src/bot/constants.rs`：`VC_MAX_MUTATING_ACTIONS=12`（已落地）/ `VC_TURN_TIMEOUT_SECS=180`（**当时未落地**：2026-12-25 审计核对全仓无此常量，修复轮已补 `VC_TURN_TIMEOUT_SECS` + 180s 回合超时看门狗并同步 SOP 常量表）。
+- ~~`src-tauri/src/bot/config/types.rs` + `commands.rs`：`voiceControl` 块（开关、遮蔽名单、操控模型）+ `preserve_non_ui_fields`；`vc_settings_get/set` 命令注册。~~ **2026-12-25 审计更正：未按此落地**——实际语音开关走 `vc-enabled.flag`（`vc_get_enabled` / `vc_set_enabled`），热键与自动收起走 `voice/hotkey.rs` 的 `vc-settings.json`（`vc_hotkey_*` / `vc_auto_collapse_*`），遮蔽名单走 `voice-blocklist.json`（修复轮补 `vc_blocklist_get/set`），留痕截图走 `vc_trace_shots_info/clear`；无 `BotConfig.voiceControl` 块与 `vc_settings_get/set` 命令，操控模型未实现。
+- `src-tauri/src/error.rs`：`VcDisabled` 等错误码 + 前端 `errorHandler.ts` 同步（`audit_error_codes` 对拍）——**2026-12-25 审计更正：当时只有 `VcHotkeyTaken`**；修复轮补 `VcDisabled` / `VcUiAutomationOff` / `VcMicDenied` / `VcModelUnavailable` / `VcBusy` 并同步 TS。
 - `bot_ui.rs`：VC 会话里动作后截图放进 `ToolResult.images`（模型看得见自己点完的效果）。
 - 测试：policy/预算/范围闸单测 + 桩转录集成（方案 §9.1）。
 
@@ -124,7 +126,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 7. 原生非激活/全屏覆盖、同热键停止、真实波形与自动收起（阶段 B，2026-12-24）
 
-> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。
+> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。另 2026-12-25 审计登记仍未实现并挂账：D-9 鼠标抢占、D-11 操控模型+视觉探针、R6 诊断卡、`vc-caption` / `vc-error`（`vc-confirm` 已在修复轮补上后端通知与浮窗待确认态）。
 
 **落地内容**：
 

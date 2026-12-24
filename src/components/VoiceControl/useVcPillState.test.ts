@@ -108,6 +108,50 @@ describe("vcPillReducer", () => {
     expect(s.reply).toBe("好的，已经打开计算器。");
   });
 
+  it("voiceTurnId 围栏：旧回合迟到 delta / 终稿行不渗入新回合，无信封仍兼容", () => {
+    let s = run([transcript("t1"), accepted("t1", "s1")]);
+    s = vcPillReducer(s, transcript("t2"));
+    s = vcPillReducer(s, accepted("t2", "s1"));
+
+    // 同会话上一轮 t1 的迟到增量与终稿行必须被丢弃
+    s = vcPillReducer(s, {
+      type: "bot_delta",
+      sessionId: "s1",
+      seq: 9,
+      voiceTurnId: "t1",
+      text: "旧轮迟到",
+    });
+    expect(s.reply).toBe("");
+    s = vcPillReducer(s, {
+      type: "bot_upserted",
+      sessionId: "s1",
+      voiceTurnId: "t1",
+      role: "assistant",
+      content: "旧轮终稿",
+    });
+    expect(s.reply).toBe("");
+    expect(s.final).toBe(false);
+
+    // 本轮 t2 事件正常生效
+    s = vcPillReducer(s, {
+      type: "bot_delta",
+      sessionId: "s1",
+      seq: 1,
+      voiceTurnId: "t2",
+      text: "新轮",
+    });
+    expect(s.reply).toBe("新轮");
+    s = vcPillReducer(s, {
+      type: "bot_upserted",
+      sessionId: "s1",
+      voiceTurnId: "t2",
+      role: "assistant",
+      content: "新轮终稿",
+    });
+    expect(s.reply).toBe("新轮终稿");
+    expect(s.final).toBe(true);
+  });
+
   it("工具事件映射动作字幕并按 id 清除；未知工具回落人话", () => {
     let s = run([transcript(), accepted()]);
     s = vcPillReducer(s, {
@@ -576,4 +620,64 @@ describe("vcPillReducer", () => {
     });
     expect(recording.ask).toBeNull();
   });
-});
+
+  it("vc-confirm 只在 working 生效：置待确认，停止/工具完成/终态清除，非法载荷忽略", () => {
+    const base = run([transcript(), accepted()]);
+    const sending = run([transcript()]);
+    expect(
+      vcPillReducer(sending, {
+        type: "confirm_required",
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击删除",
+      }).confirm,
+    ).toBeNull();
+
+    const pending = vcPillReducer(base, {
+      type: "confirm_required",
+      id: "c1",
+      tool: " ui_click ",
+      detail: " 点击删除 ",
+    });
+    expect(pending.confirm).toEqual({
+      id: "c1",
+      tool: "ui_click",
+      detail: "点击删除",
+    });
+
+    // 空 id / 空 tool 忽略；再次确认替换上一条
+    expect(
+      vcPillReducer(pending, {
+        type: "confirm_required",
+        id: "",
+        tool: "ui_type",
+        detail: "",
+      }).confirm?.id,
+    ).toBe("c1");
+    const second = vcPillReducer(pending, {
+      type: "confirm_required",
+      id: "c2",
+      tool: "ui_type",
+      detail: "",
+    });
+    expect(second.confirm?.tool).toBe("ui_type");
+
+    expect(
+      vcPillReducer(pending, { type: "stop_requested" }).confirm,
+    ).toBeNull();
+    expect(
+      vcPillReducer(pending, {
+        type: "bot_tool_done",
+        sessionId: "s1",
+        id: "tool-1",
+      }).confirm,
+    ).toBeNull();
+    expect(
+      vcPillReducer(pending, {
+        type: "bot_turn_status",
+        sessionId: "s1",
+        status: "completed",
+      }).confirm,
+    ).toBeNull();
+  });
+})
