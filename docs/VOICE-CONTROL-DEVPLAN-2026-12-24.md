@@ -5,7 +5,7 @@
 
 ## 0. 批次总览
 
-> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）。真机验证随真机批次。
+> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）。真机验证随真机批次。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -104,7 +104,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 6. 两键热键与浮窗改造（阶段 A，2026-12-24）
 
-> 状态：**已实施**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。阶段 B（macOS `NSPanel` 非激活/全屏覆盖、Windows noactivate、同热键停止、真实波形/`vc-partial`）未做。
+> 状态：**已实施**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。阶段 B（macOS `NSPanel` 非激活/全屏覆盖、Windows noactivate、同热键停止、真实波形、自动收起）见 §7；`vc-partial`、拖动/位置记忆未做。
 
 **落地内容**：
 
@@ -121,3 +121,36 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 录制改键校验：`Ctrl+Alt+K` 内联报「只支持两键组合：一个修饰键 + 一个主键」、`Ctrl+Shift+K` 报「不支持 Shift 组合…」、`Ctrl+K` 报「`⌃K` 是 macOS 文本编辑快捷键」，三次均保留旧键 `⌃V`；`Ctrl+J` 接受并落盘 `control+KeyJ` + 审计 `vc.hotkey_change | hotkey=⌃J`，卡片显示 `⌃J` 已注册。
 - 关闭开关：「已开启」点按后 `vc-enabled.flag` 删除、审计 `vc.enable_toggle | enabled=false`、浮窗销毁、`⌃J` 不再触发 PTT。
 - 未实机覆盖（如实声明）：多显示器/混合 DPI 定位（本机仅单屏；锚定与换屏数学走单测）；真实语音转录→浮窗流式回复全链（需麦克风权限 + UI 自动化总开关 + 模型/LLM 会话，本轮以组件/reducer 测试覆盖七态、握手与事件投影，真机只验证到前置失败错误卡）；Windows 平台所有项（无法在本机执行）。
+
+## 7. 原生非激活/全屏覆盖、同热键停止、真实波形与自动收起（阶段 B，2026-12-24）
+
+> 状态：**已实施（核心 + 波形 + 自动收起）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。
+
+**落地内容**：
+
+- **原生非激活 / 全屏覆盖**：新增 `src-tauri/src/voice/pill_native.rs`（258 行）。
+  - macOS：把 Tauri 创建的浮窗类替换为 `NSPanel` 子类 `WMessageVcPillPanel`（仅当新类实例大小与旧类逐字节一致才 `set_class`，否则返回错误走回退），覆写 `canBecomeKeyWindow` / `canBecomeMainWindow` 返回 `NO`、`_isNonactivatingPanel` 返回 `YES`；在保留原 styleMask 基础上叠加 `NonactivatingPanel`，`hidesOnDeactivate = false`，collectionBehavior 加 `CanJoinAllSpaces | Stationary | FullScreenAuxiliary | IgnoresCycle`，`setFloatingPanel(true)` / `setBecomesKeyOnlyIfNeeded(false)`；随后设 `level = NSStatusWindowLevel`（实机修正：`setFloatingPanel(true)` 会把层级重置回 floating=3，层级必须放在面板设置之后）；再在方法存在时经 SPI `_setPreventsActivation:YES` 同步 WindowServer 非激活标记（实机修正：AppKit 只在 NSPanel 初始化时打该标记，类替换后只改 styleMask 不会补打，点击透明边距仍会激活应用）。
+  - Windows：窗口扩展样式叠加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，`SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)` 置顶；其它平台空操作。
+  - `voice/pill.rs`：浮窗构建加 `.focusable(false)` / `.accept_first_mouse(true)` / `.visible(false)`，构建成功后先 `pill_native::apply` 再 `window.show()`（非激活标记要在首次进场前就位）；任何一步失败只 `log::warn` 并保留普通置顶浮窗，不阻断功能。
+- **同热键停止**：`voice/mod.rs` 增加在途语音回合登记 `TurnTracker`（`track` / `bind` / `end` / `terminal_status` / `decide_press`）与 `vc_turn_bind` / `vc_turn_end` 命令。识别成功先在 `release_sync` 登记 turn 再发 `vc-transcript-ready`（先登记再发事件，避免热键抢跑）；按下 PTT 时 `decide_press`：已绑定会话 → 发 `vc-stop-requested` 给 `vc-pill` 并调 `bot_stop(Some(session_id))` 后返回 idle、不开新录音；识别已出但主窗口未回执 accepted → 忽略按下，10 秒超时释放（防热键永久失效）；无在途回合 → 正常走前置检查开录音。终态清理双保险：模型循环 `bot-turn-status` 终态与 panic 兜底调 `note_bot_turn_status`；前端 `vc-turn-rejected` / `vc-turn-failed` 回执调 `vc_turn_end`；关闭语音操控开关 `clear_tracked_turn`。`bot_slash::bot_stop` 与 `exec_steps::clear_for` 泛型化到 `R: tauri::Runtime`，`bot_stop` 经 `bot.rs` 门面 re-export 供 `voice` 族引用（`audit_bot_namespace` 要求）。前端 `VcPillWindow` 的 `vcBridge` 回执补 `vc_turn_bind` / `vc_turn_end`，`useVcPillState` 订阅 `vc-stop-requested` 把处理中卡片切到「正在停止…」。
+- **真实音量波形**：`voice/audio.rs` 新增 `frame_level`（每帧 RMS × 4 夹到 0..1），cpal 回调把峰值写入 `Arc<AtomicU32>`（`fetch_max`，独立原子槽，不消费 PCM 帧通道）；`voice/mod.rs` 起独立线程每 50ms（约 20Hz）`swap(0)` 取峰值并广播 `vc-level { level }`，`release` / `cancel` 停掉该线程并补发 0。前端 `VcPill` 的 `RecordingBar` 在红点与计时之间显示 9 柱波形，每 80ms 采样最新电平滚动柱高（最低 15%），`vc-level` 非法载荷忽略；`.vc-pill-wave-bar` 高度过渡走 `--dur-chip` / `--ease-out` token，`prefers-reduced-motion` 下 `transition: none`。
+- **完成后自动收起开关**：`voice/hotkey.rs` 的 `vc-settings.json` 升到版本 2，新增 `autoCollapse` 字段（默认 `false`，旧配置缺字段/损坏按关闭解析，且不影响热键字段读写）；新增 `auto_collapse_enabled`、`set_auto_collapse_with`、命令 `vc_auto_collapse_get` / `vc_auto_collapse_set`；改开关走 `op_lock`、保留当前热键、同值幂等不写审计，翻转落盘后审计 `vc.auto_collapse_change | enabled=... | user=...`，功能开启时向 `vc-pill` 广播 `vc-auto-collapse { enabled }`。设置页「语音操控」新增「完成后自动收起」卡片（`aria-label` / `aria-pressed` / 错误 `role="alert"`）；`useVcPillState` 挂载读设置并订阅广播，开启时 `phase === "done"` 停留 3 秒自动 `dismiss` 回待命（新状态/新回合取消旧定时器），错误卡片不自动收起。
+- **文档与审计**：`docs/rust-bot-architecture.md` 登记 `voice/pill_native.rs` 与各改动文件行数（401 文件）；`docs/acceptance/event-names.md` 增 `vc.auto_collapse_change`、`vc-level`、`vc-stop-requested`、`vc-auto-collapse`（共 301 条）；设计文档与改造方案文档补阶段 B 落地状态。
+
+**验收**：
+
+- `cargo fmt --all -- --check` ✅；`cargo clippy --offline --all-targets -- -D warnings` ✅。
+- `bash scripts/test-fast.sh` ✅。
+- `bash scripts/test-all.sh` ✅：cargo nextest 3044 passed / 14 skipped；vitest 150 文件 1542 passed；tests-audit 12 个 pytest（71 passed）+ 4 个独立守卫脚本全过。
+- Windows 交叉编译检查：`cargo check --offline --target x86_64-pc-windows-gnu` ✅（仅编译验证，Windows 实机行为无法在本机验证）。
+
+**实机 macOS 验证记录（2026-12-24，debug 构建 + Vite dev，隔离 `HOME=/tmp/wm-verify-home`，未改 live 数据）**：
+
+- 环境：隔离 HOME 只读复制真实语音模型（VAD / SenseVoice / 词表）；因隔离 HOME 空白无默认钥匙串，新建隔离 `login.keychain-db`（未触碰真实钥匙串，事后 `security default-keychain` 复核）；临时隔离 keyring service 名验证「允许机器人操作桌面界面」开关（测后已还原补丁并清理隔离条目）；热键设为 `⌃J` 以便用合成按键驱动。
+- 原生面板：`CGWindowListCopyWindowInfo` 显示语音浮窗 `layer=25`（修复前为 3，层级被 `setFloatingPanel` 重置）；辅助功能子角色为 `AXSystemDialog`（主窗口为 `AXStandardWindow`）；`bot.log` 无「应用浮窗原生增强失败」告警。
+- 全屏覆盖：Safari 全屏（1920×1080）时浮窗仍 `layer=25`，截图确认浮窗绘制在全屏 Safari 之上。
+- 热键不抢焦点：Safari 全屏前台时用合成 Ctrl+J 长按触发全局热键，`lsappinfo front` 前后均为 Safari；`bot.log` 出现 PTT 警告确认热键已被处理。
+- 非激活点击（对照实验）：修复前点击浮窗透明边距 (1850,932) 后前台从 Safari 变 wmessage；补上 SPI 同步后同点连续采样 t0.4 / t1.2 / t2.2s 前台均保持 Safari；点击按钮中心 (1874,955) 正常送达并触发 `vc_pill_open_settings` 把主窗口带到前台。
+- 自动收起设置：设置页可见「完成后自动收起」卡片（默认「已关闭」）；点开启后 `vc-settings.json` 写入 `"autoCollapse": true`，`bot.log` 出现 `vc.auto_collapse_change | enabled=true | user=renshi`；重启应用后开关仍显示「已开启」（持久化）。
+- 前置全链：`⌃J` 热键注册成功，按下后通过 vc 开关、UI 自动化开关、模型就绪、麦克风权限四道前置，走到 `audio::start_capture()`。
+- **未实机覆盖（硬件限制，如实声明）**：本机 Mac mini 无任何音频输入设备（`AVCaptureDevice` 发现 0 个麦克风，`system_profiler SPAudioDataType` 仅列输出设备；cpal 报 `打开麦克风失败：读麦克风默认格式失败…coreaudio-rs`），因此「录音态波形随音量变化、录音中取消按钮点击、真实 ASR → 转录 → 同热键停止、`done` 3 秒自动收起」未能在本机实机走通；这些路径以 Rust 单测（电平归一/峰值槽不消费 PCM/回合状态机/接线守卫/自动收起配置）与前端 reducer/组件测试（`vc-level` 波形、`vc-stop-requested` 切停止、3 秒自动收起与默认关闭、设置页读取与失败提示）覆盖。多显示器/混合 DPI 仍仅单测（本机单屏）；Windows 全部实机行为未验证。

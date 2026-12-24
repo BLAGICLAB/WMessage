@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 400 个文件、约 17.7 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 401 个文件、约 17.7 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (223) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (227) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -172,7 +172,7 @@ src-tauri/src/
 │   │                                    tool_call 增量累积 / token usage 归一
 │   ├── bot_model_loop/core.rs (1319)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）
-│   ├── bot_model_loop/shell.rs (662)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps）
+│   ├── bot_model_loop/shell.rs (665)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
 │   ├── bot_model_loop/guard.rs (727)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
@@ -199,7 +199,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (196)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (198)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
@@ -545,7 +545,7 @@ src-tauri/src/
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
 ├── vc/                 语音操控（会话登记 + 确认策略内核；音频内核按 VOICE-INPUT 方案另批落地）
-│   ├── vc/config.rs (195) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
+│   ├── vc/config.rs (197) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
 │   │                 开启先注册 PTT 再落 flag / 关闭先删 flag 再注销的热键事务 +
 │   │                 vc.enable_toggle 审计 + 桌面浮窗 pill::sync 同步——胶囊即时显隐）
 │   ├── vc/mod.rs (191) 语音会话进程级登记（VC_SESSIONS：register / unregister /
@@ -559,20 +559,28 @@ src-tauri/src/
 │   └── vc/runner.rs (197) 一轮语音指令：prepare 内核（前置检查→装配→登记，Err 零副作用，
 │                     guard Drop 注销）+ run 薄壳（Wry，走 bot_chat_entry，busy 判定）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (384) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (684) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
-│   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）
-│   ├── voice/hotkey.rs (1113) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
-│   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化、
-│   │                 事务式注册/切换/回滚、vc_hotkey_get / vc_hotkey_set 命令与 vc.hotkey_change 审计
+│   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
+│   │                 在途语音回合登记（同热键按下停止）+ 20Hz 电平广播 vc-level + vc_turn_bind/end
+│   ├── voice/hotkey.rs (1264) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
+│   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
+│   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、
+│   │                 vc_hotkey_get / vc_hotkey_set / vc_auto_collapse_get / vc_auto_collapse_set +
+│   │                 vc.hotkey_change / vc.auto_collapse_change 审计
 │   ├── voice/permission.rs (249) 麦克风 TCC 授权：AVCaptureDevice 查询/请求 + 系统设置跳转
 │   │                 （vc_mic_permission / vc_request_mic_permission / vc_open_mic_settings）
-│   ├── voice/pill.rs (476) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
+│   ├── voice/pill.rs (497) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
 │   │                 MAX 420×420；按锚定显示器工作区右下角定位（按下热键取鼠标所在屏，
 │   │                 换屏强制重定位）；vc_pill_resize 收拢 + vc_pill_open_settings /
-│   │                 vc_pill_open_main（带 sessionId 切回对应会话）
+│   │                 vc_pill_open_main（带 sessionId 切回对应会话）；先隐藏完成原生改造再显示
+│   ├── voice/pill_native.rs (258) 浮窗原生增强：macOS 改 NSPanel 子类（NonactivatingPanel +
+│   │                 全屏附属 + 不抢键盘焦点 + SPI _setPreventsActivation 同步 WindowServer
+│   │                 非激活标记）、Windows WS_EX_NOACTIVATE/TOOLWINDOW + TOPMOST；
+│   │                 失败仅告警回退普通置顶浮窗
 │   ├── voice/models.rs (404) 三模型实测 URL+sha256 + 按需下载 + 进度事件（就绪校验按文件戳缓存）
-│   ├── voice/audio.rs (252) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样
+│   ├── voice/audio.rs (316) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样 +
+│   │                 独立原子槽实时电平峰值（不消费 PCM 帧）
 │   ├── voice/vad.rs (218) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 静音裁剪）
 │   └── voice/asr.rs (710) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
 ├── bot_desktop.rs (813) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
@@ -1075,6 +1083,7 @@ flowchart TD
 - `voice/models.rs`
 - `voice/permission.rs`
 - `voice/pill.rs`
+- `voice/pill_native.rs`
 - `voice/vad.rs`
 - `bot_web/destination.rs`
 - `bot_web/fetch.rs`

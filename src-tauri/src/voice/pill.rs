@@ -206,10 +206,28 @@ fn show_window<R: tauri::Runtime>(app: &AppHandle<R>) {
         .minimizable(false)
         .skip_taskbar(true)
         .focused(false)
+        .focusable(false)
+        .accept_first_mouse(true)
         .visible_on_all_workspaces(true)
+        .visible(false)
         .build();
-    if let Err(e) = built {
-        log::warn!(target: "voice::pill", "创建语音胶囊浮窗失败：{e}");
+    match built {
+        Ok(window) => {
+            // 原生非激活/全屏覆盖改造失败时只记警告，保留普通置顶浮窗（不阻断功能）
+            if let Err(e) = crate::voice::pill_native::apply(&window) {
+                log::warn!(
+                    target: "voice::pill",
+                    "应用浮窗原生增强失败，回退普通浮窗：{e}"
+                );
+            }
+            // 先隐藏完成改造再显示：NSPanel 的非激活标记必须在首次进场前就位
+            if let Err(e) = window.show() {
+                log::warn!(target: "voice::pill", "显示语音胶囊浮窗失败：{e}");
+            }
+        }
+        Err(e) => {
+            log::warn!(target: "voice::pill", "创建语音胶囊浮窗失败：{e}");
+        }
     }
 }
 
@@ -364,6 +382,9 @@ mod tests {
             ".skip_taskbar(true)",
             ".resizable(false)",
             ".focused(false)",
+            ".focusable(false)",
+            ".accept_first_mouse(true)",
+            ".visible(false)",
             "window=vc-pill",
         ] {
             assert!(src.contains(needle), "胶囊浮窗必须包含 {needle}");

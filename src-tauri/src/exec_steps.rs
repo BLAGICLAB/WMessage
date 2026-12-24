@@ -64,7 +64,11 @@ fn take_pending_for<R: tauri::Runtime>(
 }
 
 /// 结束/清空**本会话**的挂起（正常结束、用户喊停、被同会话新执行覆盖）；恢复任务卡用户头像
-pub async fn clear_for(app: &AppHandle, session_id: Option<&str>, reason: &str) {
+pub async fn clear_for<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session_id: Option<&str>,
+    reason: &str,
+) {
     if let Some(p) = take_pending_for(app, session_id) {
         crate::bot::audit_log(
             app,

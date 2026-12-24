@@ -1440,9 +1440,15 @@ html.vc-pill-window body {
     opacity: 0.35;
   }
 }
+.vc-pill-wave-bar {
+  transition: height var(--dur-chip) var(--ease-out);
+}
 @media (prefers-reduced-motion: reduce) {
   .vc-pill-anim,
   .vc-pill-rec-dot {
     animation: none;
+  }
+  .vc-pill-wave-bar {
+    transition: none;
   }
 }

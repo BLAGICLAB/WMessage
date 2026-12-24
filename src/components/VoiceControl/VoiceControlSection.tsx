@@ -97,6 +97,9 @@ export function VoiceControlSection({
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [hotkeyError, setHotkeyError] = useState("");
   const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [autoCollapse, setAutoCollapse] = useState<boolean | null>(null);
+  const [autoCollapseBusy, setAutoCollapseBusy] = useState(false);
+  const [autoCollapseError, setAutoCollapseError] = useState("");
 
   const refreshHotkey = async () => {
     try {
@@ -104,6 +107,31 @@ export function VoiceControlSection({
       if (isHotkeyInfo(info)) setHotkey(info);
     } catch (e) {
       handleCommandError(e, "vc_hotkey_get", { silent: true });
+    }
+  };
+
+  const refreshAutoCollapse = async () => {
+    try {
+      const enabled = await invoke<unknown>("vc_auto_collapse_get");
+      if (typeof enabled === "boolean") setAutoCollapse(enabled);
+    } catch (e) {
+      handleCommandError(e, "vc_auto_collapse_get", { silent: true });
+    }
+  };
+
+  const toggleAutoCollapse = async () => {
+    if (autoCollapse === null) return;
+    setAutoCollapseBusy(true);
+    setAutoCollapseError("");
+    try {
+      const next = await invoke<unknown>("vc_auto_collapse_set", {
+        enabled: !autoCollapse,
+      });
+      if (typeof next === "boolean") setAutoCollapse(next);
+    } catch (e) {
+      setAutoCollapseError(formatCommandError(e));
+    } finally {
+      setAutoCollapseBusy(false);
     }
   };
 
@@ -161,6 +189,7 @@ export function VoiceControlSection({
   useEffect(() => {
     void refresh();
     void refreshMic();
+    void refreshAutoCollapse();
     // 去系统设置勾选后切回本窗口即刷新授权态，不用重进设置页
     const onFocus = () => {
       void refreshMic();
@@ -417,6 +446,43 @@ export function VoiceControlSection({
         {hotkeyError && (
           <p className="text-xs leading-5 text-[var(--t5)]" role="alert">
             {hotkeyError}
+          </p>
+        )}
+      </div>
+
+      <div className="nm-card space-y-3 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[var(--t2)]">
+              完成后自动收起
+            </p>
+            <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
+              语音回复完成后，浮窗在 3 秒后自动收起回待命圆钮；默认关闭。
+              错误提示卡片不会自动收起。
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="完成后自动收起"
+            aria-pressed={autoCollapse === true}
+            className={`btn-sm-action shrink-0 ${
+              autoCollapse ? "nm-inset" : "nm-outset"
+            }`}
+            onClick={() => void toggleAutoCollapse()}
+            disabled={autoCollapse === null || autoCollapseBusy}
+          >
+            {autoCollapse === null
+              ? "…"
+              : autoCollapseBusy
+                ? "…"
+                : autoCollapse
+                  ? "已开启"
+                  : "已关闭"}
+          </button>
+        </div>
+        {autoCollapseError && (
+          <p className="text-xs leading-5 text-[var(--t5)]" role="alert">
+            {autoCollapseError}
           </p>
         )}
       </div>

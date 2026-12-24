@@ -429,6 +429,8 @@ export function vcPillReducer(
 }
 
 const HANDSHAKE_TIMEOUT_MS = 8000;
+/** 完成后自动收起延迟（毫秒） */
+const VC_AUTO_COLLAPSE_MS = 3000;
 
 type HotkeyHint = { display: string; registered: boolean; error: string | null };
 
@@ -450,11 +452,26 @@ function normalizeHotkey(v: unknown): HotkeyHint | null {
   };
 }
 
-/** 浮窗状态：事件 reducer + 后端事件订阅 + 8 秒握手超时 + 当前热键展示 */
+/** 浮窗状态：事件 reducer + 后端事件订阅 + 8 秒握手超时 + 当前热键展示 + 实时电平与自动收起 */
 export function useVcPillState() {
   const [state, dispatch] = useReducer(vcPillReducer, INITIAL_VC_PILL_STATE);
   const [hotkey, setHotkey] = useState<HotkeyHint | null>(null);
+  const [level, setLevel] = useState(0);
+  const [autoCollapse, setAutoCollapse] = useState(false);
   const idle = state.phase === "idle";
+
+  // 挂载读取自动收起设置（错误按默认关处理，不让浮窗意外消失）
+  useEffect(() => {
+    let cancelled = false;
+    invoke<unknown>("vc_auto_collapse_get")
+      .then((v) => {
+        if (!cancelled && typeof v === "boolean") setAutoCollapse(v);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 挂载对齐内核状态（事件是主通道，命令是兜底）
   useEffect(() => {
@@ -489,8 +506,23 @@ export function useVcPillState() {
 
   useTauriListen<VcPhasePayload>("vc-state", (payload) => {
     if (payload && typeof payload.phase === "string") {
+      // 阶段切换时清掉上一轮电平，新录音从 0 起步
+      setLevel(0);
       dispatch({ type: "vc_phase", payload });
     }
+  });
+  useTauriListen<{ level?: unknown }>("vc-level", (payload) => {
+    const raw = payload?.level;
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return;
+    setLevel(Math.max(0, Math.min(1, raw)));
+  });
+  useTauriListen<{ enabled?: unknown }>("vc-auto-collapse", (payload) => {
+    if (payload && typeof payload.enabled === "boolean") {
+      setAutoCollapse(payload.enabled);
+    }
+  });
+  useTauriListen<unknown>("vc-stop-requested", () => {
+    dispatch({ type: "stop_requested" });
   });
   useTauriListen<{ turnId?: unknown; text?: unknown }>(
     "vc-transcript-ready",
@@ -667,5 +699,14 @@ export function useVcPillState() {
     return () => window.clearTimeout(timer);
   }, [state.handshakePending, state.turnId, state.phase]);
 
-  return { state, dispatch, hotkey };
+  // 完成后自动收起：done 卡片停留 3 秒回待命；新状态 / 新回合自动取消旧定时器
+  useEffect(() => {
+    if (!autoCollapse || state.phase !== "done") return;
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "dismiss" });
+    }, VC_AUTO_COLLAPSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoCollapse, state.phase, state.turnId]);
+
+  return { state, dispatch, hotkey, level, autoCollapse };
 }

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
 
 /** 主窗口 → 语音浮窗的桥事件（只发给 vc-pill 窗口）。
@@ -28,13 +29,20 @@ export type VcTurnFailedPayload = {
 };
 
 export function emitVcTurnAccepted(p: VcTurnAcceptedPayload): void {
+  // 先绑定后端在途回合的会话：按下同热键才能命中停止而不是开新录音
+  void invoke("vc_turn_bind", {
+    turnId: p.turnId,
+    sessionId: p.sessionId,
+  }).catch(() => {});
   void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-accepted", p).catch(() => {});
 }
 
 export function emitVcTurnRejected(p: VcTurnRejectedPayload): void {
+  void invoke("vc_turn_end", { turnId: p.turnId }).catch(() => {});
   void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-rejected", p).catch(() => {});
 }
 
 export function emitVcTurnFailed(p: VcTurnFailedPayload): void {
+  void invoke("vc_turn_end", { turnId: p.turnId }).catch(() => {});
   void emitTo(VC_PILL_WINDOW_LABEL, "vc-turn-failed", p).catch(() => {});
 }

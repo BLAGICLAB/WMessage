@@ -95,6 +95,10 @@ describe("ChatPanel 语音转录发送", () => {
       sessionId: "s1",
       text: "帮我打开计算器",
     });
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_turn_bind", {
+      turnId: "t1",
+      sessionId: "s1",
+    });
     await waitFor(() => {
       expect(streamState.isInflight("s1")).toBe(false);
     });
@@ -128,6 +132,9 @@ describe("ChatPanel 语音转录发送", () => {
       "bot_chat",
       expect.anything(),
     );
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_turn_end", {
+      turnId: "t0",
+    });
   });
 
   it("本会话在途时再次触发：回执 busy 拒绝", async () => {
@@ -209,6 +216,9 @@ describe("ChatPanel 语音转录发送", () => {
         turnId: "t4",
         message: "网络断开",
       });
+    });
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_turn_end", {
+      turnId: "t4",
     });
   });
 

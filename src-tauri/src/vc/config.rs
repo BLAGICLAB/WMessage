@@ -68,6 +68,8 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
         }
         // flag 已删：注销按住说话热键（失败只记日志，保证关闭后不残留）
         crate::voice::hotkey::unregister_current(app);
+        // 关闭时清掉在途语音回合登记，避免重新开启后热键被旧状态占住
+        crate::voice::clear_tracked_turn();
     }
     let after = vc_enabled_with(app);
     if before != after {

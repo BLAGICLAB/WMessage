@@ -172,6 +172,8 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 
 **阶段 A 落地状态机（2026-12-24）**：后端 `VcPhase` 为 idle / recording / finalizing / error / cancelled；浮窗投影为七态 idle / recording / finalizing / sending / working / done / error（`useVcPillState` reducer）。关键守卫：识别后紧随的 `vc-state idle` 不清刚到的识别文字卡片；`cancelled` 在 sending/working 时忽略；`turnId` 过滤迟到旧事件；`sessionId` + `seq` 过滤并去重流式增量；终态后只收一次 assistant 终稿；8 秒未收到 accepted/rejected 转「发送状态未确认，请到主窗口查看」；`done` 卡片保持到用户「收起」、再次按住热键或跳转主窗口。
 
+**阶段 B 落地状态机（2026-12-24）**：`voice/mod.rs` 增加在途语音回合登记（识别完成即 track，主窗口 `vc_turn_bind` 绑定会话，模型循环 `bot-turn-status` 终态与 panic 兜底上报、前端 `vc_turn_end`、关闭开关清理）；同热键按下在途回合时发 `vc-stop-requested` 并调 `bot_stop(sessionId)` 转停止，不开新录音（已发转录但 10 秒内未绑定会话的窗口期忽略按下，超时释放）。`useVcPillState` 订阅 `vc-stop-requested` 把 working 卡片切到「正在停止…」；可选的「完成后自动收起」开启后（默认关）`done` 卡片 3 秒自动 `dismiss` 回待命，错误卡片不自动收起。
+
 ### 4.4 屏幕上下文
 
 - **取哪个窗口**：前台应用的主窗口（沿用 `list_windows` 的枚举，排除本进程窗口）。
@@ -216,6 +218,7 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 - **停止键**：胶囊右上角，会话进行中常驻。
 - **停止热键**：全局注册，默认与启动热键同一个键（按住 = 说话，会话进行中单击一下 = 停止；同热键停止留阶段 B，阶段 A 用浮窗「停止」按钮调 `bot_stop { sessionId }`）。键位可改；注册时检查与现有 W / N / T 三键不冲突（W/N/T 修饰键与主键表单一来源，热键校验直接复用）。
 - **阶段 A 热键落地（2026-12-24）**：按住说话改为两键可配置——默认 macOS `⌃V`（`control+KeyV`）、Windows `Ctrl+Q`（`control+KeyQ`）、其它平台 `Ctrl+Alt+V`；旧三键兼容预设 macOS `⌃⌘V`（`control+super+KeyV`）、Windows/其它 `Ctrl+Alt+V`（`control+alt+KeyV`）。自定义只接受「1 个修饰键（Control/Alt/Super）+ 1 个允许主键」，Shift 组合一律拒绝（旧三键兼容预设仅平台精确同值放行）；拒绝系统保留键、Ctrl+Space、macOS Control 文本编辑键、Alt 字母/菜单键与 W/N/T 冲突；应用级冲突（macOS 终端 `⌃V`/`⌃Q`、`⌥`+字母/空格；Windows Ctrl+Q 个别应用退出）给警告不硬拦。配置存 `vc-settings.json`（坏配置回落默认并记日志）；仅功能开启时注册；改键事务「注册新键 → 写配置 → 注销旧键」，任一步失败回滚并通过 `VcHotkeyTaken` / `InvalidArgument` 上抛，审计 `vc.hotkey_change`（只记格式化键位，不记文本）。设置页有键位卡片（预设、录制改键、恢复默认、注册状态与冲突提示）。
+- **阶段 B 同热键停止（2026-12-24）**：按下 PTT 热键先判定在途语音回合（`TurnTracker`）：已绑定会话 → 发 `vc-stop-requested` 给浮窗并调用 `bot_stop(Some(session_id))`，返回 idle、不开新录音；尚未绑定（识别已出、主窗口还没回执 accepted）→ 忽略按下，10 秒超时释放避免热键永久失效；无在途回合 → 正常按原前置检查开录音。终态清理双保险：模型循环 `bot-turn-status` 终态出口与 panic 兜底调 `note_bot_turn_status`；前端 `vc-turn-rejected` / `vc-turn-failed` 调 `vc_turn_end`；关闭语音操控开关清空在途登记。
 - **鼠标抢占**：会话处于思考 / 执行态时每 250 毫秒读一次光标位置（macOS 与 Windows 都不需要额外权限）。位置相对上一次观测或最近一次自己注入的目标偏移超过 24 像素 → 判定用户在动鼠标 → 置停止位 → 转 paused。
 - **不监听键盘**：要感知用户在打字需要「输入监控」权限，那是比本功能大得多的隐私面，不申请。因此键盘抢占检测不到，靠停止键与停止热键兜底。
 - **做不到「一秒内连按两次 Esc」**：同上，全局监听 Esc 需要输入监控权限。
@@ -227,6 +230,7 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 - 需要确认时把主窗口带到前台并发系统通知。
 - **阶段 A 浮窗卡片（2026-12-24）**：待命圆钮 → 录音条（计时 + 取消调 `vc_cancel`）→ 识别中 → 识别文字卡片（你说：最多 3 行，`title` 看全文；发送中…）→ 执行/回复卡片（你说 + 动作字幕 + 固定 112px 回复区内部滚动 + 「停止」`bot_stop { sessionId }` + 「在主窗口查看」`vc_pill_open_main { sessionId }`）→ 完成/已停止/失败卡片（保留正文；超 800 字提示在主窗口完整显示；「收起」回待命）。识别被拒/失败/握手超时显示错误卡片（busy 可停止；可打开主窗口/收起）。
 - **动作字幕**：由 `bot-tool` / `bot-tool-name` / `bot-tool-running` / `bot-tool-done` 映射人话（「正在点击控件」「正在查询网络」等，未知工具回落「正在执行操作」）；不投影 `bot-think-delta` 思考链，不展示工具参数敏感内容。
+- **阶段 B 真实波形与自动收起（2026-12-24）**：录音态浮窗在红点与计时之间显示 9 柱实时波形——`voice/audio.rs` 在 cpal 回调里算每帧 RMS × 4 并夹到 0..1，写入独立 `AtomicU32` 峰值槽（`fetch_max`，不消费 PCM 帧通道）；`voice/mod.rs` 独立线程约 20Hz 取峰值清零并向后端广播 `vc-level { level }`，`release` / `cancel` 停止该线程并补发 0；前端 `RecordingBar` 每 80ms 采样最新电平滚动柱高（最低 15%），`prefers-reduced-motion` 下关闭高度过渡。设置页新增「完成后自动收起」开关（默认关；`vc-settings.json` 的 `autoCollapse` 字段，审计 `vc.auto_collapse_change`，开启状态变更时广播 `vc-auto-collapse`）；开启后 `done` 卡片停留 3 秒自动回待命，错误卡片不自动收起。
 
 ### 4.9 延迟与成本预算
 
@@ -256,7 +260,9 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 
 D-13 按用户要求调整为：状态胶囊就是独立的桌面置顶浮窗（`vc-pill` 窗口：透明、无边框、`alwaysOnTop`、`skip_taskbar`、不抢焦点、不占任务栏；随语音操控开关创建/销毁），主窗口被盖住或隐藏到托盘时仍可见。全屏应用之上的可见性、`set_ignore_cursor_events(true)` 点击穿透等更强行为仍需 macOS 原生补丁（现成窗口实现未设全屏空间行为），留作后续；浮窗尺寸随胶囊状态由前端量出后经 `vc_pill_resize` 收拢到内容大小，避免透明区域挡桌面点击。
 
-**阶段 A 落地（2026-12-24）**：尺寸上限放宽到 `420×420`（下限 36×28 不变），回复区固定高度、卡片内部滚动，前端只在阶段切换（根尺寸变化）时经 `vc_pill_resize` 上报，流式 token 不抖窗口。按下热键开始录音（`vc_press`）时按 `app.cursor_position()` → `app.monitor_from_point` 锁定鼠标所在显示器为锚定屏（拿不到回落 primary）；整个录音/回复期间相对该屏工作区右下角定位，鼠标移走不跳屏；换屏时强制把浮窗移到新屏右下角并重置 `LAST_SIZE` 去重标记，同尺寸换屏也会重定位。仍待阶段 B：macOS `NSPanel` 非激活/全屏可见、Windows `WS_EX_NOACTIVATE`、点击停止不抢前台。
+**阶段 A 落地（2026-12-24）**：尺寸上限放宽到 `420×420`（下限 36×28 不变），回复区固定高度、卡片内部滚动，前端只在阶段切换（根尺寸变化）时经 `vc_pill_resize` 上报，流式 token 不抖窗口。按下热键开始录音（`vc_press`）时按 `app.cursor_position()` → `app.monitor_from_point` 锁定鼠标所在显示器为锚定屏（拿不到回落 primary）；整个录音/回复期间相对该屏工作区右下角定位，鼠标移走不跳屏；换屏时强制把浮窗移到新屏右下角并重置 `LAST_SIZE` 去重标记，同尺寸换屏也会重定位。
+
+**阶段 B 原生增强（2026-12-24）**：`voice/pill_native.rs` 在浮窗创建（先 `.visible(false)`）后做平台改造再 `show()`——macOS 动态创建 `NSPanel` 子类（仅当实例大小与旧窗口类一致才 `set_class`），覆写 `canBecomeKeyWindow` / `canBecomeMainWindow` 返回 `NO` 与 `_isNonactivatingPanel` 返回 `YES`，在保留原 styleMask 基础上叠加 `NonactivatingPanel`，`hidesOnDeactivate = false`，collectionBehavior 加 `CanJoinAllSpaces | Stationary | FullScreenAuxiliary | IgnoresCycle`，设 `setFloatingPanel(true)` / `setBecomesKeyOnlyIfNeeded(false)`，随后才设 `level = NSStatusWindowLevel`（`setFloatingPanel` 会把层级重置回 floating）；AppKit 只在 NSPanel 初始化时给 WindowServer 打非激活标记，类替换后还需在方法存在时经 SPI `_setPreventsActivation:YES` 显式同步（实机修正：否则点击透明边距会激活应用）；Windows 在窗口扩展样式上叠加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，并以 `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE…)` 置顶；浮窗构建同时声明 `.focusable(false)` 与 `.accept_first_mouse(true)`。任何一步失败只记 warn 并保留普通置顶浮窗，不阻断功能。仍未做：拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。
 
 ---
 
@@ -319,11 +325,11 @@ vc_clear_shots(sessionId) -> n                      // 删除该会话的留痕�
 
 ### 6.2 事件（前端，kebab-case，经 `app.emit` + `useTauriListen`）
 
-已落地（阶段 A）：`vc-state`（状态迁移 + 原因）、`vc-transcript-ready { turnId, text }`、主窗口→浮窗桥事件 `vc-turn-accepted { turnId, sessionId, text }` / `vc-turn-rejected { turnId, reason, message, sessionId? }` / `vc-turn-failed { turnId, message }`、`vc-open-settings`（浮窗→主窗口深链设置）；回复与动作字幕复用既有 `bot-chat-delta` / `bot-tool*` / `bot-turn-status` / `bot-chat-report` / `bot-msg-upserted`（按 `sessionId` + `seq` 投影）。规划中未实现：`vc-partial`（临时识别文字）、`vc-caption`（独立动作字幕通道，当前由 `bot-tool*` 投影）、`vc-confirm`、`vc-error`（前置/ASR 错误当前走 `vc-state error`）。
+已落地（阶段 A）：`vc-state`（状态迁移 + 原因）、`vc-transcript-ready { turnId, text }`、主窗口→浮窗桥事件 `vc-turn-accepted { turnId, sessionId, text }` / `vc-turn-rejected { turnId, reason, message, sessionId? }` / `vc-turn-failed { turnId, message }`、`vc-open-settings`（浮窗→主窗口深链设置）；回复与动作字幕复用既有 `bot-chat-delta` / `bot-tool*` / `bot-turn-status` / `bot-chat-report` / `bot-msg-upserted`（按 `sessionId` + `seq` 投影）。已落地（阶段 B）：`vc-level { level }`（录音实时电平 0..1，约 20Hz）、`vc-stop-requested`（同热键停止，后端→浮窗）、`vc-auto-collapse { enabled }`（自动收起开关变化，后端→浮窗）。规划中未实现：`vc-partial`（临时识别文字）、`vc-caption`（独立动作字幕通道，当前由 `bot-tool*` 投影）、`vc-confirm`、`vc-error`（前置/ASR 错误当前走 `vc-state error`）。
 
 ### 6.3 审计事件（dotted，经 `audit_log`，落地时进 `docs/acceptance/event-names.md` 白名单）
 
-`vc.enable_toggle`、`vc.hotkey_change`（只记格式化键位字符串）、`vc.session_start`、`vc.session_stop`、`vc.turn`（原话字数、耗时、动作数）、`vc.confirm_required`（类别、应用名）、`vc.scope_denied`（工具名）、`vc.capture_skipped`（原因）、`vc.pause_override`、`vc.stop_hotkey`、`vc.budget_exhausted`、`vc.probe_model`。只记元数据，不记识别文本。
+`vc.enable_toggle`、`vc.hotkey_change`（只记格式化键位字符串）、`vc.auto_collapse_change`（自动收起开关变化，仅翻转时记 `enabled` + `user`）、`vc.session_start`、`vc.session_stop`、`vc.turn`（原话字数、耗时、动作数）、`vc.confirm_required`（类别、应用名）、`vc.scope_denied`（工具名）、`vc.capture_skipped`（原因）、`vc.pause_override`、`vc.stop_hotkey`、`vc.budget_exhausted`、`vc.probe_model`。只记元数据，不记识别文本。
 
 ### 6.4 错误码（进 `CommandErrorCode` 枚举，文案集中单源）
 
@@ -335,9 +341,9 @@ vc_clear_shots(sessionId) -> n                      // 删除该会话的留痕�
 
 ### 7.1 信息架构
 
-- **状态胶囊**：桌面右下角的独立置顶透明浮窗（不在主窗口页面内显示；主窗口隐藏也可见，点按唤回主窗口并深链「设置 › 语音操控」）。阶段 A 已落地七态：待命圆钮、录音条（计时 + 取消）、识别中、识别文字/发送中卡片、执行/回复卡片（动作字幕 + 固定高度流式正文 + 停止 + 在主窗口查看）、完成/已停止/失败卡片（收起）、错误卡片（点设置或主窗口/停止/收起）；锚定在按热键时鼠标所在显示器的右下角。设计中的聆听音量脉冲、临时文字（`vc-partial`）、待确认、已暂停留后续批次。
+- **状态胶囊**：桌面右下角的独立置顶透明浮窗（不在主窗口页面内显示；主窗口隐藏也可见，点按唤回主窗口并深链「设置 › 语音操控」）。阶段 A 已落地七态：待命圆钮、录音条（计时 + 取消）、识别中、识别文字/发送中卡片、执行/回复卡片（动作字幕 + 固定高度流式正文 + 停止 + 在主窗口查看）、完成/已停止/失败卡片（收起）、错误卡片（点设置或主窗口/停止/收起）；锚定在按热键时鼠标所在显示器的右下角。阶段 B 补齐：录音条实时波形（`vc-level`）、同热键停止（`vc-stop-requested`）、完成后可选 3 秒自动收起（默认关）。设计中的临时文字（`vc-partial`）、待确认、已暂停、拖动/位置记忆留后续批次。
 - **聊天**：每条语音指令是一条带 🎙 的用户消息；动作卡片、确认卡沿用现有组件。
-- **设置 › 语音操控**：开关、按住说话热键卡片（当前键位、预设、录制改键、恢复默认、注册状态与冲突警告）、语音内核模型下载、前置状态与口径说明；遮蔽名单、操控模型、清除留痕截图、诊断留后续批次。
+- **设置 › 语音操控**：开关、按住说话热键卡片（当前键位、预设、录制改键、恢复默认、注册状态与冲突警告）、「完成后自动收起」开关（默认关）、语音内核模型下载、前置状态与口径说明；遮蔽名单、操控模型、清除留痕截图、诊断留后续批次。
 - **托盘**：会话进行中托盘图标切到执行中态；点击即回主窗口。
 
 ### 7.2 关键流程

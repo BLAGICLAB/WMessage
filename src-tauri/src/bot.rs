@@ -49,6 +49,8 @@ pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_DEPTH_LIMIT};
 pub use crate::bot_slash::{StopGuard, StopToken};
 // 危险操作确认的回执类型——只有跑 bot 流程的模块需要拿到它。
 pub(crate) use crate::bot_slash::ConfirmReply;
+// 语音回合同热键停止走门面，族外不直接摸 bot_slash。
+pub(crate) use crate::bot_slash::bot_stop;
 // bot_fs 模块私有，但集成测试要模拟「工具写盘并带回凭证」——凭证的**存在**
 // 是幻觉守卫「这个路径是工具产物吗」那道判据的依据，测试得能造一个。
 pub use crate::bot_fs::{resolve_with_perm, FileChangeReceipt};

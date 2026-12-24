@@ -12,7 +12,9 @@
 //! 采样策略：设备几乎都是 44.1k / 48k，统一重采样到 16k（识别模型的输入
 //! 采样率）；重采样是纯函数（线性插值，可测）。
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 
 /// 识别模型的输入采样率
 pub(crate) const TARGET_RATE: u32 = 16_000;
@@ -20,11 +22,16 @@ pub(crate) const TARGET_RATE: u32 = 16_000;
 /// 一次投递的帧长（样本数）：~512 样本 @16k = 32ms，VAD 的标准窗
 pub(crate) const FRAME_SAMPLES: usize = 512;
 
-/// 一路采集任务：帧接收端 + 停止信号（流本体留在常驻线程，见模块注释）。
-/// 两端都是 Send，可存进管理者的跨线程登记表。
+/// 电平增益：正常说话 RMS 通常只占满幅 5%–20%，乘 4 让音量落在 0.2–0.8
+const LEVEL_GAIN: f32 = 4.0;
+
+/// 一路采集任务：帧接收端 + 停止信号 + 实时电平（流本体留在常驻线程，见模块注释）。
+/// 电平用独立原子槽传递，读取方不消费帧通道，PCM 一帧不丢。
 pub(crate) struct CaptureJob {
     pub(crate) rx: mpsc::Receiver<Vec<i16>>,
     pub(crate) kill: Option<mpsc::Sender<()>>,
+    /// 最近窗口内的峰值电平（f32 位模式，非负浮点按位比较即数值比较）
+    pub(crate) level: Arc<AtomicU32>,
 }
 
 impl CaptureJob {
@@ -41,6 +48,8 @@ pub(crate) fn start_capture() -> Result<CaptureJob, String> {
     let (frame_tx, rx) = mpsc::channel::<Vec<i16>>();
     let (kill_tx, kill_rx) = mpsc::channel::<()>();
     let (result_tx, result_rx) = mpsc::channel::<Result<(), String>>();
+    let level = Arc::new(AtomicU32::new(0));
+    let level_cb = Arc::clone(&level);
 
     // 建流 + 常驻线程：设备枚举、格式协商、流构建、帧投递全在这里；
     // 流的生命周期 = 本线程的生命周期（drop 在建流线程上，满足 cpal 约束）
@@ -66,6 +75,10 @@ pub(crate) fn start_capture() -> Result<CaptureJob, String> {
                         move |data: &[f32], _| {
                             let mono = mix_to_mono(data, channels);
                             let mono16k = resample_to_16k(&mono, rate);
+                            let lvl = frame_level(&mono16k);
+                            if lvl > 0.0 {
+                                level_cb.fetch_max(lvl.to_bits(), Ordering::Relaxed);
+                            }
                             for frame in mono16k.chunks(FRAME_SAMPLES) {
                                 // 尾部零头也投（VAD 的窗按流式滚动，不要求整窗）
                                 if frame_tx.send(frame.to_vec()).is_err() {
@@ -106,7 +119,24 @@ pub(crate) fn start_capture() -> Result<CaptureJob, String> {
     Ok(CaptureJob {
         rx,
         kill: Some(kill_tx),
+        level,
     })
+}
+
+/// 一帧 PCM 的归一化电平（RMS × 增益，夹到 0..1）；空帧记为 0
+pub(crate) fn frame_level(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            let x = f64::from(s) / 32768.0;
+            x * x
+        })
+        .sum();
+    let rms = (sum_sq / samples.len() as f64).sqrt();
+    ((rms as f32) * LEVEL_GAIN).clamp(0.0, 1.0)
 }
 
 /// 枚举输入设备名（设置分区「麦克风」下拉用；拿不到设备返回空表）
@@ -219,6 +249,40 @@ mod tests {
         let stereo = mix_to_mono(&[0.1, 0.3, 0.5, 0.7], 2);
         assert!((stereo[0] - 0.2).abs() < 1e-6);
         assert!((stereo[1] - 0.6).abs() < 1e-6);
+    }
+
+    /// 电平：静音为 0；满幅方波经增益夹到 1；半幅信号落在中间；空帧安全
+    #[test]
+    fn frame_level_normalizes_rms_with_gain_and_clamp() {
+        assert_eq!(frame_level(&[]), 0.0);
+        assert_eq!(frame_level(&[0; 512]), 0.0);
+        let full = vec![i16::MAX; 512];
+        assert_eq!(frame_level(&full), 1.0, "满幅乘增益后夹到 1");
+        let half: Vec<i16> = vec![16384; 512];
+        let lvl = frame_level(&half);
+        assert!(
+            (lvl - 1.0).abs() < 0.01,
+            "半幅 RMS=0.5 × 4 也应夹到 1，实际 {lvl}"
+        );
+        // 约 10% 满幅 → 0.4 左右，正常语音处于可分辨区间
+        let speech: Vec<i16> = vec![3277; 512];
+        let lvl = frame_level(&speech);
+        assert!((lvl - 0.4).abs() < 0.02, "10% 满幅应约 0.4，实际 {lvl}");
+        // 极小的底噪保持非负且有限
+        let quiet: Vec<i16> = vec![10; 512];
+        let lvl = frame_level(&quiet);
+        assert!(lvl > 0.0 && lvl < 0.01, "底噪应接近 0，实际 {lvl}");
+    }
+
+    /// 电平槽只增不减：同一轮询窗内取峰值，swap(0) 清零后下一窗重新累积
+    #[test]
+    fn level_slot_keeps_peak_until_swapped() {
+        let slot = AtomicU32::new(0);
+        slot.fetch_max(0.2_f32.to_bits(), Ordering::Relaxed);
+        slot.fetch_max(0.7_f32.to_bits(), Ordering::Relaxed);
+        slot.fetch_max(0.3_f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(f32::from_bits(slot.swap(0, Ordering::Relaxed)), 0.7);
+        assert_eq!(f32::from_bits(slot.swap(0, Ordering::Relaxed)), 0.0);
     }
 
     /// 设备枚举：开发机至少有一个输入设备（无麦环境会红——那是环境问题，

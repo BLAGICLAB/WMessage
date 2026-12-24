@@ -65,6 +65,7 @@ pub async fn catch_model_loop_panic<T>(
                         "startedAt": crate::bot::stream_log::run_started_at(sid),
                     }),
                 );
+                crate::voice::note_bot_turn_status(Some(sid), "failed");
             }
             Err(crate::bot::subagent_runner::panic_to_command_error(&msg))
         }
@@ -414,16 +415,18 @@ pub async fn run_model_loop(
             }
         },
         turn_status: Some(&|status, detail| {
+            let status_str = status.as_str();
             emit(
                 "bot-turn-status",
                 serde_json::json!({
-                    "status": status.as_str(),
+                    "status": status_str,
                     "detail": detail,
                     // 本轮起点：前端回合秒表按真实起点算——回灌接回时用
                     // 「本地此刻」当起点，秒表会从零开始（回复其实已跑了一会儿）
                     "startedAt": session_id.and_then(crate::bot::stream_log::run_started_at),
                 }),
             );
+            crate::voice::note_bot_turn_status(session_id, status_str);
         }),
         guard_claim_keywords: &guard_claim_keywords,
         // 本会话调用过的工具名（点名判据的排除集）：查库失败返 None

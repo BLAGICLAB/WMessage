@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcut, Modifiers, Shortcut};
 
 use crate::error::{CommandError, CommandResult};
 
 /// 配置文件对拍版本号（结构变化时递增并在读取处迁移/回落默认）
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 const SETTINGS_FILE: &str = "vc-settings.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,6 +408,36 @@ fn presets_for(platform: Platform) -> Vec<VcHotkeyPreset> {
 struct SettingsFile {
     version: u32,
     hotkey: String,
+    /// 完成后自动收起浮窗（默认关；旧版配置缺该字段时按 false 解析）
+    #[serde(rename = "autoCollapse", default)]
+    auto_collapse: bool,
+}
+
+/// 只读自动收起开关的宽松视图：热键字段缺失/非法不影响该开关的读取
+#[derive(serde::Deserialize)]
+struct AutoCollapseDoc {
+    #[serde(rename = "autoCollapse", default)]
+    auto_collapse: bool,
+}
+
+/// 完成后自动收起（默认关）：配置文件缺失或损坏都按关闭处理
+pub(crate) fn auto_collapse_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    let path = settings_path(app);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            log::warn!(target: "voice::hotkey", "读取自动收起配置失败，按关闭处理：{e}");
+            return false;
+        }
+    };
+    match serde_json::from_str::<AutoCollapseDoc>(&raw) {
+        Ok(doc) => doc.auto_collapse,
+        Err(e) => {
+            log::warn!(target: "voice::hotkey", "自动收起配置解析失败，按关闭处理：{e}");
+            false
+        }
+    }
 }
 
 fn settings_path<R: tauri::Runtime>(app: &AppHandle<R>) -> PathBuf {
@@ -458,7 +488,11 @@ fn configured_shortcut<R: tauri::Runtime>(app: &AppHandle<R>, platform: Platform
     read_stored_shortcut(app, platform).unwrap_or_else(|| default_for(platform))
 }
 
-fn write_settings<R: tauri::Runtime>(app: &AppHandle<R>, sc: Shortcut) -> CommandResult<()> {
+fn write_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    sc: Shortcut,
+    auto_collapse: bool,
+) -> CommandResult<()> {
     let path = settings_path(app);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -467,6 +501,7 @@ fn write_settings<R: tauri::Runtime>(app: &AppHandle<R>, sc: Shortcut) -> Comman
     let body = serde_json::to_string_pretty(&SettingsFile {
         version: SETTINGS_VERSION,
         hotkey: sc.into_string(),
+        auto_collapse,
     })
     .map_err(|e| CommandError::IoError(format!("序列化热键配置失败：{e}")))?;
     crate::db::atomic_write(&path, &body)
@@ -660,6 +695,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
 ) -> CommandResult<VcHotkeyInfo> {
     let sc = parse_user_input(platform, raw)?;
     let current = configured_shortcut(app, platform);
+    let auto_collapse = auto_collapse_enabled(app);
     if sc == current {
         if crate::vc::config::vc_enabled_with(app) {
             ensure_registered_inner(app, platform)?;
@@ -677,7 +713,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
             Err(detail) => return Err(hotkey_taken_error(platform, sc, detail)),
         }
     }
-    if let Err(e) = write_settings(app, sc) {
+    if let Err(e) = write_settings(app, sc, auto_collapse) {
         if registered_now {
             if let Err(ue) = unregister_with(app, sc) {
                 log::warn!(target: "voice::hotkey", "回滚注销新热键失败：{ue}");
@@ -694,7 +730,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
                             log::warn!(target: "voice::hotkey", "回滚注销新热键失败：{ue}");
                         }
                     }
-                    if let Err(we) = write_settings(app, old) {
+                    if let Err(we) = write_settings(app, old, auto_collapse) {
                         log::warn!(
                             target: "voice::hotkey",
                             "回滚热键配置失败：{}",
@@ -757,6 +793,56 @@ pub async fn vc_hotkey_set<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || set_hotkey_with(&app, &shortcut))
         .await
         .map_err(|e| CommandError::IoError(format!("修改热键任务失败：{e}")))?
+}
+
+/// 设置「完成后自动收起」：落盘后留审计，功能开启时广播给浮窗；同值幂等不写审计
+pub(crate) fn set_auto_collapse_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<bool> {
+    let _guard = op_lock();
+    let before = auto_collapse_enabled(app);
+    if before == enabled {
+        return Ok(enabled);
+    }
+    let sc = configured_shortcut(app, Platform::current());
+    write_settings(app, sc, enabled)?;
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.auto_collapse_change",
+        &[
+            ("enabled", enabled.to_string()),
+            ("user", crate::ui::os_user()),
+        ],
+    );
+    if crate::vc::config::vc_enabled_with(app) {
+        if let Err(e) = app.emit_to(
+            "vc-pill",
+            "vc-auto-collapse",
+            serde_json::json!({ "enabled": enabled }),
+        ) {
+            log::warn!(target: "voice::hotkey", "广播自动收起设置失败：{e}");
+        }
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn vc_auto_collapse_get<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || Ok(auto_collapse_enabled(&app)))
+        .await
+        .map_err(|e| CommandError::IoError(format!("读取自动收起设置任务失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn vc_auto_collapse_set<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || set_auto_collapse_with(&app, enabled))
+        .await
+        .map_err(|e| CommandError::IoError(format!("修改自动收起设置任务失败：{e}")))?
 }
 
 #[cfg(test)]
@@ -1075,6 +1161,71 @@ mod tests {
         let src = include_str!("../startup/commands.rs");
         assert!(src.contains("crate::voice::hotkey::vc_hotkey_get"));
         assert!(src.contains("crate::voice::hotkey::vc_hotkey_set"));
+        assert!(src.contains("crate::voice::hotkey::vc_auto_collapse_get"));
+        assert!(src.contains("crate::voice::hotkey::vc_auto_collapse_set"));
+    }
+
+    /// 自动收起开关：默认关、旧配置兼容、落盘保留热键、同值幂等、改键不丢、翻转留审计
+    #[test]
+    fn auto_collapse_defaults_off_persists_and_keeps_hotkey() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let path = settings_path(&handle);
+        std::fs::create_dir_all(path.parent().expect("配置目录")).expect("创建配置目录");
+        let _ = std::fs::remove_file(&path);
+        let flag = crate::paths::flags_dir(&handle).join("vc-enabled.flag");
+        let _ = std::fs::remove_file(&flag);
+
+        assert!(!auto_collapse_enabled(&handle), "默认关闭");
+        // 旧版配置（无 autoCollapse 字段）按关闭解析；损坏配置也按关闭
+        std::fs::write(&path, r#"{"version":1,"hotkey":"control+KeyQ"}"#).expect("写旧配置");
+        assert!(!auto_collapse_enabled(&handle), "旧配置缺字段按关闭");
+        std::fs::write(&path, "{oops").expect("写坏配置");
+        assert!(!auto_collapse_enabled(&handle), "损坏配置按关闭");
+        // 恢复一份合法旧配置，验证开启自动收起不会改写原热键
+        std::fs::write(&path, r#"{"version":1,"hotkey":"control+KeyQ"}"#).expect("写旧配置");
+
+        let log_path = crate::db::data_dir(&handle).join("bot.log");
+        let audit_count = || {
+            std::fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .matches("vc.auto_collapse_change")
+                .count()
+        };
+        let before = audit_count();
+
+        // 从旧配置开启：保留原热键并落盘 autoCollapse=true
+        assert!(set_auto_collapse_with(&handle, true).expect("开启自动收起"));
+        assert!(auto_collapse_enabled(&handle));
+        let saved = std::fs::read_to_string(&path).expect("配置必须落盘");
+        let parsed: serde_json::Value = serde_json::from_str(&saved).expect("合法 JSON");
+        assert_eq!(parsed["autoCollapse"], true);
+        assert_eq!(parsed["hotkey"], "control+KeyQ", "不得丢失热键配置");
+        assert_eq!(audit_count(), before + 1, "翻转必须留一条审计");
+
+        // 同值幂等：不重复写审计
+        assert!(set_auto_collapse_with(&handle, true).expect("同值幂等"));
+        assert_eq!(audit_count(), before + 1, "同值重复写不算变更");
+
+        // 改热键保留自动收起开关
+        let alt = if Platform::current() == Platform::Macos {
+            "control+KeyJ"
+        } else {
+            "control+KeyD"
+        };
+        set_hotkey_with(&handle, alt).expect("改键应成功");
+        assert!(auto_collapse_enabled(&handle), "改热键不得重置自动收起");
+        let saved = std::fs::read_to_string(&path).expect("配置必须落盘");
+        assert!(saved.contains("\"autoCollapse\": true"));
+
+        // 关闭再留一条审计
+        assert!(!set_auto_collapse_with(&handle, false).expect("关闭自动收起"));
+        assert!(!auto_collapse_enabled(&handle));
+        assert_eq!(audit_count(), before + 2, "关闭必须留一条审计");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&flag);
     }
 
     /// 开关路径顺序：开启先注册热键再写 flag；关闭删 flag 后注销热键

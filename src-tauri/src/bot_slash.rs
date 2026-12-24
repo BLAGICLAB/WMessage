@@ -166,7 +166,10 @@ pub fn active_execution_count<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> u
 /// 返回置位的执行实例数：前端据此知道「停了几条」。原先 `map(|_| ())` 把计数
 /// 丢了，前端只能靠「有没有在途」猜，停没停成功都拿不到。
 #[tauri::command]
-pub fn bot_stop(app: AppHandle, session_id: Option<String>) -> Result<usize, String> {
+pub fn bot_stop<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    session_id: Option<String>,
+) -> Result<usize, String> {
     // /stop 本身留痕——区分「用户停过」与「自己跑完」
     crate::bot::audit_log(
         &app,
@@ -690,7 +693,8 @@ mod command_result_tests {
         );
         assert!(
             src.contains(concat!(
-                "pub fn bot_stop(app: AppHandle, session_id: Option<String>) -> Result<usize, ",
+                "pub fn bot_stop<R: tauri::Runtime>(",
+                "\n    app: AppHandle<R>,\n    session_id: Option<String>,\n) -> Result<usize, ",
                 "String>"
             )),
             "bot_stop 的返回类型必须是置位数量"

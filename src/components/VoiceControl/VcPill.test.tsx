@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VcPill } from "./VcPill";
@@ -215,6 +215,155 @@ describe("VcPill", () => {
     expect(
       await screen.findByRole("button", { name: "语音操控：待命中" }),
     ).toBeInTheDocument();
+  });
+
+  it("录音态波形按 vc-level 实时电平更新，非法载荷忽略", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    vi.useFakeTimers();
+    try {
+      act(() => emitState({ phase: "recording" }));
+      const bars = () =>
+        Array.from(
+          document.querySelectorAll<HTMLElement>(".vc-pill-wave-bar"),
+        );
+      expect(bars()).toHaveLength(9);
+      act(() => emit("vc-level", { level: 0.8 }));
+      act(() => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(bars()[bars().length - 1].style.height).toBe("80%");
+
+      act(() => emit("vc-level", { level: 0.2 }));
+      act(() => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(bars()[bars().length - 1].style.height).toBe("20%");
+
+      act(() => emit("vc-level", { level: "bad" }));
+      act(() => {
+        vi.advanceTimersByTime(80);
+      });
+      expect(bars()[bars().length - 1].style.height).toBe("20%");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("vc-stop-requested 事件把处理中卡片切到正在停止…", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t3", text: "打开设置" });
+    emit("vc-turn-accepted", {
+      turnId: "t3",
+      sessionId: "s3",
+      text: "打开设置",
+    });
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() => emit("vc-stop-requested", null));
+    expect(await screen.findByText("正在停止…")).toBeInTheDocument();
+  });
+
+  it("开启自动收起：完成卡片 3 秒后回待命", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_state") return { phase: "idle" };
+      if (cmd === "vc_auto_collapse_get") return true;
+      return null;
+    });
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("vc_auto_collapse_get");
+    });
+    // 等自动收起设置读取回填后再切假时钟
+    await act(async () => {
+      await Promise.resolve();
+    });
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        emit("vc-transcript-ready", { turnId: "t9", text: "帮我查天气" });
+        emit("vc-turn-accepted", {
+          turnId: "t9",
+          sessionId: "s9",
+          text: "帮我查天气",
+        });
+        emit("bot-turn-status", {
+          sessionId: "s9",
+          status: "completed",
+          detail: "",
+        });
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：完成" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(2999);
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：完成" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        screen.getByRole("button", { name: "语音操控：待命中" }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("自动收起默认关闭：完成卡片保持，vc-auto-collapse 广播可即时打开", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("vc_auto_collapse_get");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        emit("vc-transcript-ready", { turnId: "t8", text: "整理桌面" });
+        emit("vc-turn-accepted", {
+          turnId: "t8",
+          sessionId: "s8",
+          text: "整理桌面",
+        });
+        emit("bot-turn-status", {
+          sessionId: "s8",
+          status: "completed",
+          detail: "",
+        });
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：完成" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：完成" }),
+      ).toBeInTheDocument();
+
+      act(() => emit("vc-auto-collapse", { enabled: true }));
+      act(() => {
+        vi.advanceTimersByTime(2999);
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：完成" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        screen.getByRole("button", { name: "语音操控：待命中" }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("录音条取消按钮触发 onCancel", async () => {

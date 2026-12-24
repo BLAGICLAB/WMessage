@@ -13,11 +13,38 @@ export type VcPillProps = {
 };
 
 const SHELL = "nm-card flex items-center rounded-full text-[var(--t2)]";
+/** 录音波形柱数量与采样间隔（后端约 20Hz 广播电平） */
+const WAVE_BARS = 9;
+const WAVE_INTERVAL_MS = 80;
 
-function RecordingBar({ onCancel }: { onCancel: () => void }) {
+function RecordingBar({
+  level,
+  onCancel,
+}: {
+  level: number;
+  onCancel: () => void;
+}) {
   const [sec, setSec] = useState(0);
+  const [bars, setBars] = useState<{ id: number; v: number }[]>(() =>
+    Array.from({ length: WAVE_BARS }, (_, i) => ({ id: i, v: 0 })),
+  );
+  const levelRef = useRef(level);
+  const barSeq = useRef(WAVE_BARS);
+  useEffect(() => {
+    levelRef.current = level;
+  }, [level]);
   useEffect(() => {
     const id = window.setInterval(() => setSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  // 固定节奏采样最新电平，静音时也会自然衰减成低柱
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const v = Math.max(0, Math.min(1, levelRef.current));
+      const barId = barSeq.current;
+      barSeq.current += 1;
+      setBars((prev) => [...prev.slice(1), { id: barId, v }]);
+    }, WAVE_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, []);
   const mm = Math.floor(sec / 60);
@@ -33,6 +60,15 @@ function RecordingBar({ onCancel }: { onCancel: () => void }) {
         aria-hidden
         className="vc-pill-rec-dot h-2 w-2 rounded-full bg-red-500"
       />
+      <span aria-hidden className="vc-pill-wave flex h-4 items-end gap-[2px]">
+        {bars.map((bar) => (
+          <span
+            key={bar.id}
+            className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+            style={{ height: `${Math.max(15, Math.round(bar.v * 100))}%` }}
+          />
+        ))}
+      </span>
       <span className="tabular-nums">
         录音中 {mm}:{ss}
       </span>
@@ -87,7 +123,7 @@ export function VcPill({
   onCancel,
   onStop,
 }: VcPillProps) {
-  const { state, dispatch, hotkey } = useVcPillState();
+  const { state, dispatch, hotkey, level } = useVcPillState();
 
   const openSettings = () => {
     dispatch({ type: "dismiss" });
@@ -172,7 +208,7 @@ export function VcPill({
   }
 
   if (state.phase === "recording") {
-    return <RecordingBar onCancel={() => onCancel?.()} />;
+    return <RecordingBar level={level} onCancel={() => onCancel?.()} />;
   }
 
   if (state.phase === "finalizing") {
