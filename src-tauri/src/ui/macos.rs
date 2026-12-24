@@ -718,7 +718,7 @@ pub fn capture_window_png(window_id: &str, title: &str) -> Result<Vec<u8>, Strin
     if !accessibility_trusted() {
         return Err(crate::bot::permission_gap_notice("「辅助功能」"));
     }
-    if !crate::bot_desktop::screen_capture_permitted() {
+    if !crate::bot::screen_capture_permitted() {
         return Err(crate::bot::permission_gap_notice("「屏幕录制」"));
     }
     let Some((pid_str, _)) = window_id.split_once(':') else {

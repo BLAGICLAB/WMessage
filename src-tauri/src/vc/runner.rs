@@ -101,7 +101,7 @@ pub async fn run_vc_turn(
     let plan = prepare_vc_turn(app, session_id, transcript)
         .await
         .map_err(CommandError::Internal)?;
-    let out = crate::bot_chat::bot_chat_entry(
+    let out = crate::bot::bot_chat_entry(
         app,
         Some(session_id.to_string()),
         plan.content,

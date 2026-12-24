@@ -1389,3 +1389,15 @@
     font-weight: 400;
   }
 }
+
+/* 语音操控桌面浮窗（?window=vc-pill）：窗口本体透明，只显示胶囊卡片。
+   未分层声明优先级高于 @layer base，覆盖 html/body 的页面底色。 */
+html.vc-pill-window,
+html.vc-pill-window body,
+html.vc-pill-window #root {
+  background: transparent !important;
+}
+html.vc-pill-window body {
+  overflow: hidden;
+  user-select: none;
+}

@@ -56,6 +56,7 @@ const SECTIONS: { key: SectionKey; label: string; icon: LucideIcon }[] = [
   { key: "general", label: "基础设置", icon: Settings2 },
   { key: "data", label: "数据管理", icon: DatabaseBackup },
   { key: "bot", label: "机器人", icon: Bot },
+  { key: "voiceControl", label: "语音操控", icon: Mic },
   { key: "model", label: "模型设置", icon: Cpu },
   { key: "memory", label: "记忆", icon: Brain },
   { key: "skills", label: "技能", icon: Sparkles },
@@ -66,7 +67,6 @@ const SECTIONS: { key: SectionKey; label: string; icon: LucideIcon }[] = [
   { key: "tokens", label: "词元统计", icon: BarChart3 },
   { key: "opsHistory", label: "操作历史", icon: History },
   { key: "logs", label: "日志", icon: ScrollText },
-  { key: "voiceControl", label: "语音操控", icon: Mic },
 ];
 
 /** 设置壳（重设计）：左侧分类导航 + 右侧分类内容（大标题 + 卡片流）。
@@ -211,6 +211,7 @@ export function SettingsPage({
     configSaved,
     confirm,
     deepseekKeyInput,
+    initialSection,
     loadConfig,
     loadParamViews,
     paramNumber,

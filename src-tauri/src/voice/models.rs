@@ -11,6 +11,11 @@
 //! raw.githubusercontent 不可达）；每份文件下载完先验大小再验 sha256，
 //! 对不上删除重报——不落半份坏模型。
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
 use sha2::Digest;
 use tauri::AppHandle;
 
@@ -77,7 +82,19 @@ fn spec_path<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> std::pa
     models_dir(app).join(spec.file)
 }
 
-/// 单份模型是否就绪（存在且大小对得上；sha 已知时一并验）
+/// 已通过 sha256 校验的文件戳（大小 + 修改时间）
+type FileStamp = (u64, Option<SystemTime>);
+
+/// 校验通过缓存（路径 → 文件戳）：239MB 识别模型每次热键按下都全量读盘哈希
+/// 会拖慢 press（松开先到导致会话错位）；文件大小与 mtime 不变即命中缓存，
+/// 文件被改/换后戳变化重新全量校验。
+static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, FileStamp>>> = OnceLock::new();
+
+fn verified_cache() -> &'static Mutex<HashMap<PathBuf, FileStamp>> {
+    VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 单份模型是否就绪（存在且大小对得上；sha 已知时一并验，验过且文件未变走缓存）
 fn spec_ready<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> bool {
     let path = spec_path(app, spec);
     let Ok(meta) = std::fs::metadata(&path) else {
@@ -87,6 +104,14 @@ fn spec_ready<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> bool {
         return false;
     }
     if let Some(sha) = spec.sha256 {
+        let stamp: FileStamp = (meta.len(), meta.modified().ok());
+        let cached = verified_cache()
+            .lock()
+            .map(|cache| cache.get(&path) == Some(&stamp))
+            .unwrap_or(false);
+        if cached {
+            return true;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             return false;
         };
@@ -95,6 +120,9 @@ fn spec_ready<R: tauri::Runtime>(app: &AppHandle<R>, spec: &ModelSpec) -> bool {
         let digest = format!("{:x}", hasher.finalize());
         if digest != sha {
             return false;
+        }
+        if let Ok(mut cache) = verified_cache().lock() {
+            cache.insert(path, stamp);
         }
     }
     true
@@ -342,7 +370,11 @@ mod tests {
         std::fs::write(&path, &tampered).expect("写篡改文件");
         assert!(!spec_ready(&handle, &SILERO), "篡改 = 未就绪");
 
-        let _ = std::fs::remove_file(&path);
+        // 改回正确内容后重新判就绪；删掉文件后缓存不得继续放行
+        std::fs::write(&path, fixture).expect("写回夹具");
+        assert!(spec_ready(&handle, &SILERO), "内容恢复后应就绪");
+        std::fs::remove_file(&path).expect("删夹具");
+        assert!(!spec_ready(&handle, &SILERO), "删除后缓存不能继续判就绪");
     }
 
     /// VAD 模型夹具必须就是清单里的那一份（改了模型忘了换夹具，这里会红）

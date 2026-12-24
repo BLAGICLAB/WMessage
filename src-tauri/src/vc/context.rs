@@ -45,8 +45,8 @@ pub(crate) async fn assemble() -> Result<ScreenContext, String> {
     let nodes = tauri::async_runtime::spawn_blocking(move || {
         crate::ui::inspect_tree(
             &wid,
-            crate::bot_ui::MAX_DEPTH_LIMIT,
-            crate::bot_ui::DEFAULT_MAX_NODES,
+            crate::bot::MAX_DEPTH_LIMIT,
+            crate::bot::DEFAULT_MAX_NODES,
         )
     })
     .await
@@ -228,8 +228,8 @@ pub(crate) async fn snapshot_tree(window_id: &str) -> Option<Vec<UiNode>> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::ui::inspect_tree(
             &wid,
-            crate::bot_ui::MAX_DEPTH_LIMIT,
-            crate::bot_ui::DEFAULT_MAX_NODES,
+            crate::bot::MAX_DEPTH_LIMIT,
+            crate::bot::DEFAULT_MAX_NODES,
         )
         .ok()
     })

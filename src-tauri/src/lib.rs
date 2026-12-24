@@ -377,20 +377,11 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     // 语音操控 PTT（按住说话）：按下开始录音，松开收口转写——
-                    // 与 W/N/T 的「只响应按下」不同，两侧都要接。
+                    // 与 W/N/T 的「只响应按下」不同，两侧都要接；事件按到达顺序
+                    // 入串行队列（按下/松开分别 spawn 会让松开超车）。
                     if shortcut.key == Code::KeyV {
-                        let app = app.clone();
                         let pressed = event.state() == ShortcutState::Pressed;
-                        tauri::async_runtime::spawn(async move {
-                            let r = if pressed {
-                                crate::voice::vc_press(app.clone()).await
-                            } else {
-                                crate::voice::vc_release(app.clone()).await
-                            };
-                            if let Err(e) = r {
-                                log::warn!(target: "voice", "PTT 热键处理失败：{e}");
-                            }
-                        });
+                        crate::voice::ptt_hotkey(app, pressed);
                         return;
                     }
                     if event.state() != ShortcutState::Pressed {

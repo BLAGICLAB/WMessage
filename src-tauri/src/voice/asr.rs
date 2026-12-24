@@ -38,6 +38,13 @@ const LFR_WINDOW_SHIFT: usize = 6;
 const LFR_DIM: usize = MEL_BINS * LFR_WINDOW_SIZE;
 /// blank token ID
 const BLANK_ID: usize = 0;
+/// SenseVoice 输出开头固定 4 个头部 token（语言 / 情感 / 事件 / ITN 标记），
+/// 解码时跳过（与 sherpa-onnx `ConvertSenseVoiceResult` 的 start = 4 对齐）
+const PREFIX_TOKENS: usize = 4;
+/// 语言自动检测（模型元数据 `lang_auto`，缺失时兜底）
+const LANGUAGE_AUTO: i32 = 0;
+/// 逆文本规整（模型元数据 `with_itn`，缺失时兜底）：带标点与数字规整
+const WITH_ITN: i32 = 14;
 
 // ── Mel 滤波器组 ───────────────────────────────────────────────────────────
 
@@ -238,16 +245,15 @@ fn apply_cmvn(features: &mut [f32], dim: usize, neg_mean: &[f32], inv_stddev: &[
 
 // ── CTC 贪婪解码 ───────────────────────────────────────────────────────────
 
-/// CTC 贪婪解码：argmax → 去连续重复 → 去 blank → token 映射拼接
-pub(crate) fn ctc_greedy_decode(
+/// CTC 贪婪解码：argmax → 去连续重复 → 去 blank，返回 token id 序列
+pub(crate) fn ctc_greedy_ids(
     logits: &[f32],
     num_frames: usize,
     vocab_size: usize,
     blank_id: usize,
-    tokens: &[String],
-) -> String {
+) -> Vec<usize> {
     let mut prev = blank_id;
-    let mut out = String::new();
+    let mut ids = Vec::new();
     for t in 0..num_frames {
         let frame = &logits[t * vocab_size..(t + 1) * vocab_size];
         let best = frame
@@ -257,13 +263,36 @@ pub(crate) fn ctc_greedy_decode(
             .map(|(i, _)| i)
             .unwrap_or(blank_id);
         if best != prev && best != blank_id {
-            if let Some(tok) = tokens.get(best) {
-                out.push_str(tok);
-            }
+            ids.push(best);
         }
         prev = best;
     }
-    out
+    ids
+}
+
+/// SenseVoice 输出解码：跳过开头 4 个头部 token（语言 / 情感 / 事件 / ITN），
+/// 过滤特殊 token（`<|...|>` / `<s>` / `</s>` / `<unk>`），把 SentencePiece
+/// 空格标记 `▁` 还原为空格。
+pub(crate) fn decode_sense_voice(
+    logits: &[f32],
+    num_frames: usize,
+    vocab_size: usize,
+    tokens: &[String],
+) -> String {
+    let mut out = String::new();
+    for id in ctc_greedy_ids(logits, num_frames, vocab_size, BLANK_ID)
+        .into_iter()
+        .skip(PREFIX_TOKENS)
+    {
+        let Some(tok) = tokens.get(id) else {
+            continue;
+        };
+        if tok.starts_with("<|") || matches!(tok.as_str(), "<s>" | "</s>" | "<unk>") {
+            continue;
+        }
+        out.push_str(&tok.replace('▁', " "));
+    }
+    out.trim().to_string()
 }
 
 /// 加载词表文件（tokens.txt：`token id` 每行，ID 按行号 0 起计）
@@ -290,8 +319,23 @@ fn parse_float_csv(s: &str) -> Vec<f32> {
         .collect()
 }
 
-/// 从 ort 会话的元数据提取 CMVN 参数与 LFR 参数
-fn read_metadata(session: &ort::session::Session) -> Result<(CmvnParams, usize, usize), String> {
+/// 从 ONNX 元数据解析出的模型参数（LFR / CMVN / 推理控制 token）
+struct ModelMeta {
+    cmvn: CmvnParams,
+    window_size: usize,
+    window_shift: usize,
+    language: i32,
+    text_norm: i32,
+}
+
+fn meta_i32(md: &ort::session::ModelMetadata<'_>, key: &str, fallback: i32) -> i32 {
+    md.custom(key)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(fallback)
+}
+
+/// 从 ort 会话的元数据提取 CMVN 参数、LFR 参数与推理控制 token
+fn read_metadata(session: &ort::session::Session) -> Result<ModelMeta, String> {
     let md = session
         .metadata()
         .map_err(|e| format!("读模型元数据失败：{e}"))?;
@@ -312,14 +356,16 @@ fn read_metadata(session: &ort::session::Session) -> Result<(CmvnParams, usize, 
     if neg_mean.is_empty() || inv_stddev.is_empty() {
         return Err("元数据 CMVN 向量为空".into());
     }
-    Ok((
-        CmvnParams {
+    Ok(ModelMeta {
+        cmvn: CmvnParams {
             neg_mean,
             inv_stddev,
         },
         window_size,
         window_shift,
-    ))
+        language: meta_i32(&md, "lang_auto", LANGUAGE_AUTO),
+        text_norm: meta_i32(&md, "with_itn", WITH_ITN),
+    })
 }
 
 // ── 主入口 ─────────────────────────────────────────────────────────────────
@@ -333,6 +379,8 @@ struct AsrEngine {
     cmvn: CmvnParams,
     window_size: usize,
     window_shift: usize,
+    language: i32,
+    text_norm: i32,
     tokens: Vec<String>,
 }
 
@@ -356,13 +404,15 @@ fn engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<&'static AsrEngine, S
                     .map_err(|e| format!("加载识别模型失败：{e}"))
             })
             .map_err(|_| "识别模型加载 panic（ORT 环境异常）".to_string())??;
-            let (cmvn, window_size, window_shift) = read_metadata(&session)?;
+            let meta = read_metadata(&session)?;
             let tokens = load_tokens(&tokens_path)?;
             Ok(AsrEngine {
                 session: Mutex::new(session),
-                cmvn,
-                window_size,
-                window_shift,
+                cmvn: meta.cmvn,
+                window_size: meta.window_size,
+                window_shift: meta.window_shift,
+                language: meta.language,
+                text_norm: meta.text_norm,
                 tokens,
             })
         })
@@ -406,13 +456,24 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
         &eng.cmvn.inv_stddev,
     );
 
-    // ── ONNX 推理 ──
+    // ── ONNX 推理：SenseVoice 需要 x / x_length / language / text_norm 四个输入 ──
     use ort::value::Tensor;
-    let x = Tensor::from_array((([1usize, num_frames, LFR_DIM]), input))
+    let x = Tensor::from_array(([1usize, num_frames, LFR_DIM], input))
         .map_err(|e| format!("构造模型输入失败：{e}"))?;
+    let x_length = Tensor::from_array(([1usize], vec![num_frames as i32]))
+        .map_err(|e| format!("构造长度输入失败：{e}"))?;
+    let language = Tensor::from_array(([1usize], vec![eng.language]))
+        .map_err(|e| format!("构造语言输入失败：{e}"))?;
+    let text_norm = Tensor::from_array(([1usize], vec![eng.text_norm]))
+        .map_err(|e| format!("构造规整输入失败：{e}"))?;
     let mut session = eng.session.lock().expect("ASR 会话锁");
     let outputs = session
-        .run(ort::inputs![x])
+        .run(ort::inputs![
+            "x" => x,
+            "x_length" => x_length,
+            "language" => language,
+            "text_norm" => text_norm
+        ])
         .map_err(|e| format!("模型推理失败：{e}"))?;
     let mut iter = outputs.iter();
     let (_, out_value) = iter.next().ok_or("模型输出缺失")?;
@@ -420,12 +481,12 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
         return Err("模型输出类型不符（期望 f32）".into());
     };
 
-    // ── CTC 解码 ──
-    Ok(ctc_greedy_decode(
+    // ── CTC 解码：输出比输入多 4 帧（模型自带头部），以实际 logits 帧数为准 ──
+    let output_frames = logits.len() / vocab_size;
+    Ok(decode_sense_voice(
         logits,
-        num_frames,
+        output_frames,
         vocab_size,
-        BLANK_ID,
         &eng.tokens,
     ))
 }
@@ -546,17 +607,11 @@ mod tests {
 
     // ── CTC 解码 ──
 
-    /// CTC：连续重复去重 + blank 去除 + token 映射
+    /// CTC：连续重复去重 + blank 去除
     #[test]
     fn ctc_dedup_and_blank_removal() {
         // 3 帧 × 4 类（id=0 是 blank，id=1 = 「你」，id=2 = 「好」）
         let vocab_size = 4;
-        let tokens = vec![
-            "".to_string(),
-            "你".to_string(),
-            "好".to_string(),
-            "?".to_string(),
-        ];
         let mut logits = vec![0.0; 3 * vocab_size];
         // 帧 0：argmax = 1（你）
         logits[1] = 1.0;
@@ -564,23 +619,55 @@ mod tests {
         logits[vocab_size + 1] = 1.0;
         // 帧 2：argmax = 2（好）
         logits[2 * vocab_size + 2] = 1.0;
-        let text = ctc_greedy_decode(&logits, 3, vocab_size, 0, &tokens);
-        assert_eq!(text, "你好", "去重后应为「你好」，收到「{text}」");
+        let ids = ctc_greedy_ids(&logits, 3, vocab_size, 0);
+        assert_eq!(ids, vec![1, 2], "去重后应为「你」「好」");
     }
 
     /// CTC：blank 隔开的重复不算重复（你 blank 你 = 你你）
     #[test]
     fn ctc_blank_separates_repeats() {
         let vocab_size = 3;
-        let tokens = vec!["".to_string(), "你".to_string(), "好".to_string()];
         let mut logits = vec![0.0; 4 * vocab_size];
         // 帧 0：你 / 帧 1：blank / 帧 2：你 / 帧 3：好
         logits[1] = 1.0;
         logits[vocab_size] = 1.0;
         logits[2 * vocab_size + 1] = 1.0;
         logits[3 * vocab_size + 2] = 1.0;
-        let text = ctc_greedy_decode(&logits, 4, vocab_size, 0, &tokens);
-        assert_eq!(text, "你你好", "blank 隔开重复应保留，收到「{text}」");
+        let ids = ctc_greedy_ids(&logits, 4, vocab_size, 0);
+        assert_eq!(ids, vec![1, 1, 2], "blank 隔开重复应保留");
+    }
+
+    /// SenseVoice 解码：跳过 4 个头部 token（语言/情感/事件/ITN），过滤特殊 token，
+    /// SentencePiece 的 `▁` 还原为空格
+    #[test]
+    fn decode_skips_prefix_and_special_tokens() {
+        let tokens: Vec<String> = [
+            "<unk>",
+            "<s>",
+            "</s>",
+            "<|zh|>",
+            "<|NEUTRAL|>",
+            "<|Speech|>",
+            "<|withitn|>",
+            "开",
+            "▁hello",
+            "▁world",
+            "<|SPECIAL_TOKEN_1|>",
+            "。",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let vocab_size = tokens.len();
+        // 帧 0..3 = 头部 4 token；帧 4 blank；帧 5 「开」；帧 6..7 ▁hello；帧 8..9 ▁world；
+        // 帧 10 特殊 token（应被过滤）；帧 11 句号
+        let frame_ids = [3usize, 4, 5, 6, 0, 7, 8, 8, 9, 9, 10, 11];
+        let mut logits = vec![0.0_f32; frame_ids.len() * vocab_size];
+        for (t, &id) in frame_ids.iter().enumerate() {
+            logits[t * vocab_size + id] = 1.0;
+        }
+        let text = decode_sense_voice(&logits, frame_ids.len(), vocab_size, &tokens);
+        assert_eq!(text, "开 hello world。", "收到「{text}」");
     }
 
     // ── 词表 ──
@@ -599,23 +686,25 @@ mod tests {
 
     // ── 接线守卫 ──
 
-    /// transcribe 必须调 engine（否则模型不加载也能「成功」）
+    /// transcribe 必须按 SenseVoice 契约喂全四个输入并走解码函数
+    /// （只传 x 的真模型推理必报 Missing Input: text_norm）
     #[test]
-    fn transcribe_uses_engine() {
+    fn transcribe_uses_engine_and_full_inputs() {
         let src = include_str!("asr.rs");
         let body = src
             .split("pub(crate) fn transcribe")
             .nth(1)
             .and_then(|s| s.split("\n// ──").next())
             .expect("transcribe 必须存在");
-        assert!(body.contains("engine(app)"), "transcribe 必须加载识别引擎");
-        assert!(
-            body.contains("frame_to_fbank"),
-            "transcribe 必须计算 fbank 特征"
-        );
-        assert!(
-            body.contains("ctc_greedy_decode"),
-            "transcribe 必须做 CTC 解码"
-        );
+        for needle in [
+            "engine(app)",
+            "frame_to_fbank",
+            "decode_sense_voice",
+            "\"x_length\"",
+            "\"language\"",
+            "\"text_norm\"",
+        ] {
+            assert!(body.contains(needle), "transcribe 必须包含 {needle}");
+        }
     }
 }

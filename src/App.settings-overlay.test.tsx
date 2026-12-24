@@ -181,4 +181,38 @@ describe("设置页叠层：流式收尾与返回", () => {
     expect(screen.getAllByText(/执行命令/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/正在思考/)).not.toBeInTheDocument();
   });
+
+  it("vc-open-settings 事件：打开设置页并直接落到语音操控分区", async () => {
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: (e: { payload: unknown }) => void) => {
+        handlers[event] = cb;
+        return () => {};
+      },
+    );
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_get_enabled") return false;
+      if (cmd === "vc_get_enabled") return true;
+      if (cmd === "vc_model_status")
+        return {
+          silero: true,
+          sensevoice: true,
+          sensevoiceTokens: true,
+          ready: true,
+        };
+      if (cmd === "vc_mic_permission") return "granted";
+      return defaultInvoke(cmd);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("db_load");
+      expect(handlers["vc-open-settings"]).toBeDefined();
+    });
+    // 桌面胶囊点按：后端先 bring_main_to_front 再发事件
+    await act(async () => {
+      handlers["vc-open-settings"]({ payload: null });
+    });
+    await screen.findByRole("complementary", { name: "设置分类" });
+    expect(await screen.findByText("开启语音操控")).toBeInTheDocument();
+  });
 });

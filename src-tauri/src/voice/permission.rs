@@ -159,7 +159,7 @@ fn open_system_settings() -> CommandResult<()> {
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         .status();
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
+    let status = crate::bot::procs::silent_cmd("cmd")
         .args(["/C", "start", "", "ms-settings:privacy-microphone"])
         .status();
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

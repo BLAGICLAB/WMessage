@@ -103,6 +103,9 @@ pub(super) fn init_services(app: &tauri::App) {
 
 /// 同步初始化（三）：全局快捷键注册、主窗口关闭隐藏、系统托盘。
 pub(super) fn init_ui(app: &tauri::App) {
+    // 语音操控已开启时把桌面胶囊浮窗建起来（关闭时无操作；开关变更由
+    // vc_set_enabled 触发的 pill::sync 负责）
+    crate::voice::pill::sync(app.handle());
     // 全局快捷键修饰键：macOS 用 Cmd+Ctrl（避开 Cmd+Shift+N 与 Finder 新建文件夹冲突），
     // Windows/Linux 用 Ctrl+Alt（避开 Ctrl+Shift+N 与浏览器隐身窗口冲突）
     let hotkey_mods = if cfg!(target_os = "macos") {

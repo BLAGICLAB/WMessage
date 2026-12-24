@@ -10,11 +10,11 @@
 //! 采集 / VAD / 事件链路全部真实可用，识别未就绪时胶囊转错误态并给出
 //! 「去设置下载」的行动指引，不静默、不假装成功。
 //!
-//! 单活：同一时刻至多一个录音会话（`Active` 占位）；`vc_press` 重复按下报
-//! already_active。60 秒上限自动收口（voice-input 方案同口径）。
+//! 单活：同一时刻至多一个录音会话（`Active` 占位）；`vc_press` 重复按下
+//! 幂等保持录音中。60 秒上限自动收口（voice-input 方案同口径）。
 
 use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use tauri::{AppHandle, Emitter};
@@ -24,6 +24,7 @@ mod asr;
 mod audio;
 pub(crate) mod models;
 pub(crate) mod permission;
+pub(crate) mod pill;
 mod vad;
 
 /// 单段录音上限（秒）：到点自动收口（voice-input 方案同口径）
@@ -53,6 +54,37 @@ static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
 fn emit_state<R: tauri::Runtime>(app: &AppHandle<R>, phase: &VcPhase) {
     let _ = app.emit("vc-state", phase);
+}
+
+/// PTT 热键事件队列：按下/松开按到达顺序串行处理。
+///
+/// 每次热键事件各自 `spawn` 时，按下侧的前置检查/建流可能慢于松开侧到达，
+/// 松开先执行会报「没有进行中的语音会话」，紧接着按下又成功建流留下悬空
+/// 录音会话（下一次按下报「已有语音会话进行中」）。单队列单线程保证顺序。
+static PTT_TX: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+
+/// 全局热键入口：按到达顺序把「按下/松开」投进串行队列。
+pub(crate) fn ptt_hotkey(app: &tauri::AppHandle, pressed: bool) {
+    let tx = PTT_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let worker_app = app.clone();
+        std::thread::spawn(move || {
+            for pressed in rx {
+                let r = if pressed {
+                    press_sync(&worker_app)
+                } else {
+                    release_sync(&worker_app)
+                };
+                if let Err(e) = r {
+                    log::warn!(target: "voice", "PTT 热键处理失败：{e}");
+                }
+            }
+        });
+        tx
+    });
+    if let Err(e) = tx.send(pressed) {
+        log::warn!(target: "voice", "PTT 事件入队失败：{e}");
+    }
 }
 
 /// 按下热键（开始录音）。前置检查按序快速失败：
@@ -112,11 +144,10 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     {
         let guard = ACTIVE.lock().expect("语音会话锁");
         if guard.is_some() {
-            return Err(precondition_fail(
-                app,
-                "precondition",
-                "已有语音会话进行中（先松手或停止）",
-            ));
+            // 重复按下（热键连发/重复）：幂等保持录音中，不覆盖状态也不重开流
+            let phase = VcPhase::Recording;
+            emit_state(app, &phase);
+            return Ok(phase);
         }
     }
     let job = audio::start_capture()
@@ -152,9 +183,8 @@ fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase>
         guard.take()
     };
     let Some(mut active) = active else {
-        return Err(CommandError::Internal(
-            "没有进行中的语音会话（先按住热键说话）".into(),
-        ));
+        // 无进行中会话（如按下前置失败后的松开）：静默忽略，不覆盖已有的错误态
+        return Ok(VcPhase::Idle);
     };
     let phase = VcPhase::Finalizing;
     emit_state(app, &phase);
@@ -192,6 +222,13 @@ fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase>
         return Ok(finish(app, phase));
     }
     match asr::transcribe(app, &trimmed) {
+        Ok(transcript) if transcript.trim().is_empty() => {
+            let phase = VcPhase::Error {
+                code: "no_speech".into(),
+                message: "没有识别到语音".into(),
+            };
+            Ok(finish(app, phase))
+        }
         Ok(transcript) => {
             let _ = app.emit("vc-transcript-ready", transcript);
             let phase = VcPhase::Idle;

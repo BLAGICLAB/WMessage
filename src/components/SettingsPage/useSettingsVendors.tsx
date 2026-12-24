@@ -26,6 +26,8 @@ export type SettingsVendorsParams = {
   configSaved: boolean;
   confirm: (messageOrOptions: string | ConfirmOptions) => Promise<boolean>;
   deepseekKeyInput: string;
+  /** 首屏激活的分类（深链入口）；惰性挂载集合须把它算进「已挂载」 */
+  initialSection?: SectionKey;
   loadConfig: () => Promise<void>;
   loadParamViews: () => Promise<void>;
   paramNumber: (key: string, raw: string) => number | null;
@@ -48,6 +50,7 @@ export function useSettingsVendors(params: SettingsVendorsParams) {
     configSaved,
     confirm,
     deepseekKeyInput,
+    initialSection,
     loadConfig,
     loadParamViews,
     paramNumber,
@@ -64,7 +67,7 @@ export function useSettingsVendors(params: SettingsVendorsParams) {
 
   const [mountedSections, setMountedSections] = useState<
     ReadonlySet<SectionKey>
-  >(new Set(["general"]));
+  >(() => new Set<SectionKey>([initialSection ?? "general"]));
   const openSection = (key: SectionKey) => {
     setActiveSection(key);
     setMountedSections((prev) =>

@@ -145,6 +145,20 @@ const agentParamsMock = async (cmd: string): Promise<unknown> => {
 };
 
 describe("SettingsPage", () => {
+  it("侧栏顺序：语音操控紧跟在机器人下方", () => {
+    render(<SettingsPage {...defaultProps} />);
+    const aside = screen
+      .getByRole("button", { name: "基础设置" })
+      .closest("aside");
+    expect(aside).not.toBeNull();
+    const labels = within(aside!)
+      .getAllByRole("button")
+      .map((b) => b.textContent?.trim());
+    const botIdx = labels.indexOf("机器人");
+    expect(botIdx).toBeGreaterThanOrEqual(0);
+    expect(labels[botIdx + 1]).toBe("语音操控");
+  });
+
   it("初始渲染：所有主要 section 都出现", async () => {
     render(<SettingsPage {...defaultProps} />);
     //  十分类：逐分类导航断言各面板标题（惰性挂载，未激活不渲染）

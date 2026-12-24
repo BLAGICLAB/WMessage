@@ -2,6 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
+import { VcPillWindow } from "./components/VoiceControl/VcPillWindow";
+import { applySetting, getSetting, subscribeSystem } from "./theme";
 import { installGlobalErrorReport } from "./lib/globalErrorReport";
 import "./ui/main.css";
 
@@ -30,8 +32,23 @@ if (!rootEl) {
   throw new Error("Root element #root not found in document");
 }
 
-ReactDOM.createRoot(rootEl).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+// 语音操控桌面浮窗（独立透明窗口）：同一份前端包按入口参数分流渲染胶囊，
+// 背景透明、只显示胶囊本体；开启/关闭由后端 voice/pill.rs 管窗口生命周期
+const isPillWindow =
+  new URLSearchParams(window.location.search).get("window") === "vc-pill";
+if (isPillWindow) {
+  document.documentElement.classList.add("vc-pill-window");
+  applySetting(getSetting());
+  subscribeSystem(() => {});
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>
+      <VcPillWindow />
+    </React.StrictMode>,
+  );
+} else {
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+}

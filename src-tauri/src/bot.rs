@@ -35,11 +35,15 @@ pub use crate::bot_chat::{BotChatResult, ChatMsg, TaskExecOrigin, TaskRef};
 pub(crate) use crate::bot_chat::{
     build_task_block, gen_dir_rule, set_bot_assigned, summarize_messages, ExecGuard,
 };
+// 语音操控一轮指令走聊天发送链：经门面转出，族外不直接摸 bot_chat。
+pub(crate) use crate::bot_chat::bot_chat_entry;
+// 屏幕上下文装配复用桌面工具同一套树深度 / 节点上限口径。
 pub use crate::bot_model_loop::{
     accumulate_tool_call_delta, catch_model_loop_panic, drain_sse_lines, noop_replan,
     parse_sse_chunk, run_model_loop, run_model_loop_core, shared_llm_client, LlmHttp, LoopTrace,
     ModelLoopDeps, ToolCallDelta, TurnStatus,
 };
+pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_DEPTH_LIMIT};
 // bot_slash 是私有模块，集成测试（tests/llm_integration.rs）驱动
 // run_model_loop_core 需要构造停止守卫，此处转出口径唯一公开。
 pub use crate::bot_slash::{StopGuard, StopToken};
@@ -57,7 +61,7 @@ pub(crate) use crate::bot_fs::{
 /// 只有 macOS 有这套授权体系（Windows 侧 UIA / SendInput 不需要授权），
 /// windows 目标上保留这条 re-export 就是未用导入。
 #[cfg(target_os = "macos")]
-pub(crate) use crate::bot_desktop::permission_gap_notice;
+pub(crate) use crate::bot_desktop::{permission_gap_notice, screen_capture_permitted};
 pub(crate) use crate::bot_manage_file::trash_context;
 // 技能提示段与运行态：逐步执行要拼技能上下文，退出清理要判技能是不是还在跑。
 pub use crate::bot_skills::{build_skill_block, SkillRun, SkillState};

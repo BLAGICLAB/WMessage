@@ -1,17 +1,17 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 398 个文件、约 17.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 399 个文件、约 17.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
 ```
 src-tauri/src/
 ├── main.rs (6行)        入口，调 wmessage_lib::run()
-├── lib.rs (822)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
+├── lib.rs (813)          模块总表、Tauri 插件注册、退出清理（setup 拆至 startup/）
 ├── startup/mod.rs (46)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
-├── startup/services.rs (215) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
+├── startup/services.rs (218) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (218) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (220) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (315)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        15 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -199,7 +199,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (192)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (196)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
@@ -545,8 +545,8 @@ src-tauri/src/
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
 │                     COM 生命周期同线程成对（CoInitializeEx / CoUninitialize）
 ├── vc/                 语音操控（会话登记 + 确认策略内核；音频内核按 VOICE-INPUT 方案另批落地）
-│   ├── vc/config.rs (185) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
-│   │                 vc.enable_toggle 审计 + vc-config-changed 前端广播——胶囊即时显隐）
+│   ├── vc/config.rs (184) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
+│   │                 vc.enable_toggle 审计 + 桌面浮窗 pill::sync 同步——胶囊即时显隐）
 │   ├── vc/mod.rs (191) 语音会话进程级登记（VC_SESSIONS：register / unregister /
 │   │                 is_vc_session）+ 改动类动作预算（reset / consume，
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
@@ -558,14 +558,17 @@ src-tauri/src/
 │   └── vc/runner.rs (197) 一轮语音指令：prepare 内核（前置检查→装配→登记，Err 零副作用，
 │                     guard Drop 注销）+ run 薄壳（Wry，走 bot_chat_entry，busy 判定）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (319) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
-│   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready 事件
+│   ├── voice/mod.rs (356) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready 事件；
+│   │                 PTT 热键事件串行队列（按下/松开按序处理，重复按下幂等）
 │   ├── voice/permission.rs (249) 麦克风 TCC 授权：AVCaptureDevice 查询/请求 + 系统设置跳转
 │   │                 （vc_mic_permission / vc_request_mic_permission / vc_open_mic_settings）
-│   ├── voice/models.rs (372) 三模型实测 URL+sha256 + 按需下载 + 进度事件
+│   ├── voice/pill.rs (225) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
+│   │                 vc_pill_resize 按内容收拢窗口 + vc_pill_open_settings 唤回主窗口深链设置
+│   ├── voice/models.rs (404) 三模型实测 URL+sha256 + 按需下载 + 进度事件（就绪校验按文件戳缓存）
 │   ├── voice/audio.rs (252) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样
-│   ├── voice/vad.rs (166) Silero VAD 流式包装（512 窗 + 静音裁剪）
-│   └── voice/asr.rs (621) Kaldi 兼容 fbank + LFR + CMVN + ONNX 推理 + CTC 解码（切片 2）
+│   ├── voice/vad.rs (218) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 静音裁剪）
+│   └── voice/asr.rs (710) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
 ├── bot_desktop.rs (813) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
@@ -1064,6 +1067,7 @@ flowchart TD
 - `voice/mod.rs`
 - `voice/models.rs`
 - `voice/permission.rs`
+- `voice/pill.rs`
 - `voice/vad.rs`
 - `bot_web/destination.rs`
 - `bot_web/fetch.rs`

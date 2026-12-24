@@ -141,7 +141,7 @@ export function VoiceControlSection({
             <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
               按住热键（默认 ⌘/Ctrl+Alt+V）对前台应用说话，机器人读取该窗口的
               界面内容并替你点击、输入。发送、支付、删除类动作每次都会弹窗确认；
-              右下角出现待命胶囊，关闭本开关胶囊即退出。默认关闭。
+              桌面右下角会出现语音胶囊浮窗，关闭本开关胶囊即退出。默认关闭。
             </p>
           </div>
           <button

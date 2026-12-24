@@ -6,9 +6,9 @@
 //! （胶囊显隐 + 未来的热键入口），不构成执行闸，所以不需要令牌化；真正的
 //! 执行前置（ui_enabled）与动作闸都在工具层，不受本开关影响。
 //!
-//! 开关变更留审计并向前端广播 `vc-config-changed`（胶囊即时退出 / 出现）。
+//! 开关变更留审计并同步桌面浮窗（胶囊即时退出 / 出现）。
 
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::error::{CommandError, CommandResult};
 
@@ -32,8 +32,8 @@ pub async fn vc_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     }
 }
 
-/// 开 / 关语音操控。写 flag 复用 ui 的 0600 写入器；变更留审计并广播前端
-/// （胶囊即时退出 / 出现，不等下一次查询）。
+/// 开 / 关语音操控。写 flag 复用 ui 的 0600 写入器；变更留审计并同步桌面
+/// 浮窗（胶囊即时退出 / 出现，不等下一次查询）。
 pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
     app: &AppHandle<R>,
     enabled: bool,
@@ -69,9 +69,8 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
                 ("user", crate::ui::os_user()),
             ],
         );
-        if let Err(e) = app.emit("vc-config-changed", after) {
-            log::warn!(target: "vc::flag", "广播语音操控开关变更失败：{e}");
-        }
+        // 桌面浮窗胶囊随开关即时出现 / 退出
+        crate::voice::pill::sync(app);
     }
     Ok(after)
 }
@@ -167,9 +166,9 @@ mod tests {
         );
     }
 
-    /// 接线守卫：设置命令必须广播 vc-config-changed（胶囊靠它即时退出）
+    /// 接线守卫：开关变更必须同步桌面浮窗（胶囊即时退出 / 出现）并留审计
     #[test]
-    fn vc_set_must_broadcast_config_changed() {
+    fn vc_set_must_sync_pill_and_audit() {
         let src = include_str!("config.rs");
         let body = src
             .split("pub(crate) fn vc_set_enabled_with")
@@ -177,8 +176,8 @@ mod tests {
             .and_then(|s| s.split("\n}\n").next())
             .expect("vc_set_enabled_with 必须存在");
         assert!(
-            body.contains("vc-config-changed"),
-            "开关变更必须广播 vc-config-changed（胶囊即时退出 / 出现）"
+            body.contains("pill::sync"),
+            "开关变更必须同步语音胶囊浮窗（即时退出 / 出现）"
         );
         assert!(body.contains("vc.enable_toggle"), "开关变更必须留审计");
     }

@@ -306,9 +306,12 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     // running/queued——派发方会话里既看不到刚跑完的，也看不到刚派出的
     refreshSubagentsRef.current();
   });
-  // 语音操控：内核识别完成 → 转录文本作为一条指令直接发送（当前会话）
+  // 语音操控：内核识别完成 → 转录文本作为一条指令直接发送（当前会话）。
+  // useTauriListen 只在挂载订阅一次，handler 捕获首次渲染的闭包（那时
+  // sessionId 为空）；经 ref 调最新 sendText，选过会话 / 收过消息后仍生效
+  const sendTextRef = useRef<(text: string) => void>(() => {});
   useTauriListen<string>("vc-transcript-ready", (transcript) => {
-    void sendText(transcript);
+    void sendTextRef.current(transcript);
   });
   useTauriListen<{ sessionId: string; text: string }>("bot-chat-report", (payload) => {
     if (payload.sessionId !== sessionIdRef.current) return;
@@ -755,6 +758,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setSessions,
     stopCurrent,
   });
+  sendTextRef.current = sendText;
 
   // 回合级回滚（D-1 三态恢复）：锚点 = 该回复向上最近的用户行；弹层三态由
   // 用户选，文件侧逐条漂移闸核对、消息侧走真源 drop（bot-msg-dropped 投影）

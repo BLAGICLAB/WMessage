@@ -35,7 +35,6 @@ import { AppPipWindow } from "./components/AppsPage/AppPipWindow";
 import { TrashPage } from "./components/TrashPage";
 import { WorkspacePage } from "./components/WorkspacePage";
 import { SettingsPage } from "./components/SettingsPage";
-import { VcPill } from "./components/VoiceControl/VcPill";
 import type { SectionKey } from "./components/SettingsPage/types";
 import { SchedulePage } from "./components/SchedulePage/SchedulePage";
 import { ActivityPage } from "./components/ActivityPage";
@@ -226,6 +225,16 @@ function App() {
   const openChat = useCallback(() => setView("chat"), []);
   useEffect(() => {
     const un = listen("chat-focus-session", () => setView("chat"));
+    return () => {
+      unlistenSafe(un);
+    };
+  }, []);
+  // 桌面语音胶囊点按：主窗口被唤回后打开「设置 › 语音操控」深链
+  useEffect(() => {
+    const un = listen("vc-open-settings", () => {
+      setSettingsSection("voiceControl");
+      setView("settings");
+    });
     return () => {
       unlistenSafe(un);
     };
@@ -507,14 +516,6 @@ function App() {
                 appId,
                 nonce: (prev?.nonce ?? 0) + 1,
               }));
-            }}
-          />
-          {/* 语音操控待命胶囊：功能开启时常驻右下角，点按深链设置页；
-              画中画可见时让位（同角互斥），关闭开关即退出 */}
-          <VcPill
-            onOpenSettings={() => {
-              setSettingsSection("voiceControl");
-              setView("settings");
             }}
           />
           {/* 全局任务编辑浮窗：任何页面上层滑出（新建/编辑统一入口） */}
