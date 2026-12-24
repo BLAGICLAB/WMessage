@@ -61,6 +61,10 @@ Err 零副作用 + guard Drop 注销 + run 薄壳）、`bot_chat_entry` 转 `pub
 **切片 2（待做）**：窗口截图（macOS CGWindowID 定位 / Windows PrintWindow +
 `Win32_Graphics_Gdi` 特性）、截图内存直通进消息（`media.rs` 加 PNG 字节编码 +
 发送链注入点）、桩转录集成测试（方案 §9.1）。
+**看屏方式已裁决**：录屏 vs 截图的对比见
+[VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md](./VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md)
+（S-1 推荐采纳「变化触发 + 动作后 settle 终帧」两个思想进窗口截图；S-2 推荐不做录屏，
+维持 D-1 A + 截图路线，realtime 视频流维持另立评估）。切片 2 实施前等这两项拍板。
 
 - `src-tauri/src/vc/context.rs`：前台窗口树文本装配（150 行 / 6000 字符裁剪）+ 窗口内存截图（macOS `screencapture -l`、Windows 进程内截图）+ 缩放（复用 `image`）。
 - `src-tauri/src/vc/runner.rs`：识别文本 → `VC_SESSIONS` 登记 → 组装内容部件 → 走 `bot_chat` 发送链；回合结束注销。
