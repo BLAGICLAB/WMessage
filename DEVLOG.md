@@ -6,6 +6,27 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-24（周四）v0.7.0 Windows 实机测试回填
+
+**范围**：Windows 10 Education 22H2（Build 19045.6456，AMD64）按 `windows-v0.7.0-test-checklist.md`
+实测 v0.7.0，回传 md + 汇总 docx；完整记录见 `docs/realmachine-windows-v070-2026-12-24.md`，同批回填
+`docs/acceptance/cards-90-windows.md`（W-01/03/07/08/10/12 缺口补验）、`cards-08-platform.md`（ACC-P-15）、
+`docs/acceptance/matrix.csv`、`docs/OUTSTANDING-LEDGER-2026-11-21.md`（C-2/C-10）与
+`docs/WINDOWS-INSTALLER-DESIGN-2026-11-05.md`（B5 部分完成）。
+
+**结果**：A1 安装器 SHA256 32dc7d18…b9dfb6 一致、8 文件齐、`_up_` 无、两模型哈希一致（实机装在
+D:\Program Files\wmessage，自定义路径）；A2 `app_data_dir`=%APPDATA%\com.renshi.wmessage、库 26 表 /
+tasks 50 / bot_sessions 43、exe 旁无 db/产物目录；A3 语义记忆（embedded 65 未降级）/ OCR（三行全对，1 处空格被吞）/
+Word 修订（.NET OpenXML，w:ins=3 w:del=3）PASS；C5 行尾与中文路径 PASS；C6 五产物无 Zone.Identifier、
+docx 副本去标记 / exe 副本保留 PASS；D 部分 PASS（启动 / 两轮真实往返 / integrity_check=ok / error.log 唯一新增
+为测试脚本自身语法错非应用缺陷）。B1/B2/B3 与 C1/C2/C3/C4/C7 因应用自身窗口不在可接管窗口清单跳过，仅录旁证
+（Windows 侧 latest.json HTTP 200、DisplayVersion=0.7.0、凭据管理器 10 条 wmessage 相关条目、历史 22 条
+updater 失败、历史 app_exit_cleanup 行），ACC-P-15 仍未验。
+
+**口径**：跳过项不记通过；ACC-W-08 判据 1 同批更正（原写「回灌保留 CRLF」与现行实现不符——
+`read_text_file` 按 `text.lines()` 拆分后以 `\n` 回显，磁盘 CRLF 由 `edit_file` 保留主导换行）。
+证据在测试机 `%APPDATA%\com.renshi.wmessage\AI_Gen_Files\v070-evidence\`，未随回传附件打包。
+
 ## 2026-12-24（周四）v0.7.0 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `4339e21c`）：

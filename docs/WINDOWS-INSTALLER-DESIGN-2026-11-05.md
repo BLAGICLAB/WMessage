@@ -1,6 +1,6 @@
 # Windows 安装版落地方案（2026-11-05）
 
-> **状态**：代码侧已落地（2026-11-05，B1–B4 + B6），B5 实机验证待做。本文给「配置改法 + 打包流程 + 校验清单」三件，
+> **状态**：代码侧已落地（2026-11-05，B1–B4 + B6），B5 部分实机验证（2026-12-24 v0.7.0：§六 B 的安装 / 资源 / 三能力 / 数据目录项 PASS，卸载删数据与 §六 C 升级语义未闭环，见 `docs/realmachine-windows-v070-2026-12-24.md`）。本文给「配置改法 + 打包流程 + 校验清单」三件，
 > 落地按 §七 的六批切分推进；每批一个逻辑变更一个 commit。
 >
 > **一句话**：Windows 分发形态从「绿色 zip（解压即用）」改成「NSIS 安装版
@@ -278,7 +278,7 @@ bash scripts/make-update-manifest.sh <版本> "<更新说明>"
 | B2 | `paths.rs`：便携分支退役 + 单测（无迁移逻辑，D-4） | `cargo test --lib` 绿；现有便携分支用例随分支删除，改写为「恒 app_data / cargo target 隔离」口径 | **中**：动的是所有平台的数据目录判定 |
 | B3 | `scripts/stage-windows-bundle.sh` | 脚本跑通、缺件 fail-closed | 低 |
 | B4 | NSIS 段配置（languages / embedBootstrapper / bundleVcRuntime / targets） | 门禁 A 全绿 | 低 |
-| B5 | Windows 实机验证（§六 B/C） | 实机记录回填 | 中：需 Windows 环境 |
+| B5 | Windows 实机验证（§六 B/C） | 部分完成（2026-12-24 v0.7.0 实机：§六 B 主链 PASS；卸载删数据与 §六 C 升级语义未闭环） | 中：需 Windows 环境 |
 | B6 | 文档同步（见 §八） | `audit_acceptance_matrix.py` 绿 | 低 |
 
 B2 与 B1 有依赖顺序（先 B1 定资源布局，再 B2 定数据目录，两者互不阻塞但要分开提交）。
@@ -332,4 +332,4 @@ B2 与 B1 有依赖顺序（先 B1 定资源布局，再 B2 定数据目录，�
    随本次改动删除。
 
 落地记录：B1 `facdcf11` / B2 `cd0d84e3` / B3 `bfea56de` / B4 `accbcd70` / B6 `1c2f05b3`；
-B5（Windows 实机 §六 B/C）待做。
+B5（Windows 实机 §六 B/C）2026-12-24 v0.7.0 实机部分完成（见 `docs/realmachine-windows-v070-2026-12-24.md`）：§六 B 安装目录 / `_up_` / 三能力 / 数据目录 PASS（实际装 `D:\Program Files\wmessage` 自定义路径；「打开产物文件夹」按钮未点按，按文件系统核对目录存在），卸载删数据与 §六 C 升级语义（my-note 保留、旧→新资源对比、运行中安装提示）未闭环。

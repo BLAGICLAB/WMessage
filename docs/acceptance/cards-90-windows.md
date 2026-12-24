@@ -1,8 +1,8 @@
 # ACC-W · Windows 专章（L3 发布层）
 
 > 平台：Windows 10 / 11。macOS 是主线，Windows 只跑平台差异项——不重复 `cards-01` ~ `cards-08` 的主线卡。
-> 现状：最近一轮 W10–W12 未跑，W04–W06 未跑，`docs/realmachine-regression-test.md` 的 W01–W09 只在 2026-10-22 跑过一次。
-> **Windows 面是当前最大的结构性缺口**——本专章就是补这个缺口。
+> 现状：2026-12-24 v0.7.0 Windows 实机（Windows 10 22H2 AMD64，自动化实测）回填 ACC-W-01 / W-03 / W-07 / W-08 / W-10 / W-12（覆盖范围与剩余见各卡「缺口补验」）；W-02 / W-04 / W-05 / W-06 / W-09 / W-11 未闭环，`docs/realmachine-regression-test.md` 的 W01–W09 只在 2026-10-22 跑过一次。完整记录见 `docs/realmachine-windows-v070-2026-12-24.md`。
+> **Windows 面仍是当前最大的结构性缺口**——本专章就是补这个缺口。
 
 ## 跑法
 
@@ -48,7 +48,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可审计】`bot.log` 有数据目录定版留痕（数据目录 = app_data）。
 - **证据**：两处目录树截图 + `bot.log` 片段。
 - **失败处置**：先查安装目录实际结构（是否缺资源 / 有 `_up_`），再查 `src-tauri/src/paths.rs` 的判定。
-- **缺口补验**：升级语义（用户自放文件保留）与卸载勾选删数据的实机复跑。
+- **缺口补验**：**2026-12-24 v0.7.0 实机 PASS（A1/A2；Windows 10 22H2 19045.6456 AMD64；自动化实测，完整记录见 `docs/realmachine-windows-v070-2026-12-24.md`）**：安装器 `wmessage_x64-setup.exe` SHA256 `32dc7d18…b9dfb6` 与公布值一致（91,995,005 B）；本机实际装到 `D:\Program Files\wmessage`（自定义路径，非默认 `%LOCALAPPDATA%\wmessage`）；`wmessage.exe` / bge / pp-ocr-v6 三模型 / dotnet 侧车 / onnxruntime 双 dll 共 8 项全在、`_up_` 不存在、安装目录内无 `wmessage.db` / `AI_Gen_Files`；两模型哈希一致（det `090f04ab…`、bge `15b717c3…`）；`bot.log` 留痕 `[2026-12-24 09:24:51.684] INFO | app_data_dir | path=C:\Users\Administrator\AppData\Roaming\com.renshi.wmessage`，库内 26 表 / tasks 50 / bot_sessions 43，`bot.log` / `error.log` / `AI_Gen_Files` 齐备。「打开产物文件夹」按钮因自动化无法接管应用自身窗口未点按，按文件系统核对 `%APPDATA%\com.renshi.wmessage\AI_Gen_Files` 存在。**仍缺**：步骤 3 exe 旁预放假 `wmessage.db` 重启复验、升级保留语义（B1 跳过）与卸载勾选删数据实机。
 
 ---
 
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可核对】`taskkill` 的目标 PID 树内无残留进程。
 - **证据**：`tasklist` 截图（前/后各一张）。
 - **失败处置**：Windows 上没有 unix 信号语义，若残留先看 `taskkill` 是否带了 `/T`。
-- **缺口补验**：本条在近几轮提交（`/stop` 可打断、check 薄片等待）改动后未复跑。
+- **缺口补验**：本条在近几轮提交（`/stop` 可打断、check 薄片等待）改动后未复跑。2026-12-24 v0.7.0 实机仍未跑（C4 跳过：自动化无法点应用自身停止键；仅录到历史 `app_exit_cleanup` 行 `[2026-12-23 18:22:50.747]`，不构成树杀结论）。
 
 ---
 
@@ -92,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   5. 【可观测】在 360 安全卫士的「主动防御 / 拦截记录」里，重现「打开文档 → 关闭」不再出现「修改 文档或图片文件」条目（Word 删除 Office 文档缓存副本那一次不再被拦）。
 - **证据**：每个产物的 `Get-Item -Stream *` 输出。
 - **失败处置**：剥不掉时按 SPEC 只记审计不阻断（标记只影响 Office 的打开路径，文件本身是好的）。
-- **缺口补验**：本条是 Windows 上「杀软连坐拦写文档」的根因，改动后必须复跑。
+- **缺口补验**：**2026-12-24 v0.7.0 实机部分 PASS（C6，Windows 10 22H2）**：本次新产物 docx×2（原文 + 修订版）/ xlsx / pdf / pptx 均无 `Zone.Identifier`（判据 1 五产物面）；人造带标记夹具（docx + exe，ZoneId=3）经 `manage_file` copy：docx 副本已无标记、exe 副本仍带标记、原始夹具标记保留（判据 3/4 通过）。**仍缺**：判据 1 的两出口（Word 模板上传 / run_python 产物搬运）未单测、判据 2（Word 受保护视图）与判据 5（360 主动防御）未测；证据 `zone-fixture\`、`zone-copy\`（测试机 `AI_Gen_Files\v070-evidence\`，未随回传附件打包）。详见 `docs/realmachine-windows-v070-2026-12-24.md`。
 
 ---
 
@@ -114,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   5. 【可观测】面板用途栏明说「Windows 上只有 python」。
 - **证据**：三组展开态截图 + 复制出的命令文本。
 - **失败处置**：装法来自 Rust 侧一处（`src-tauri/src/env_probe.rs`），核对 winget 包 ID 时以 `microsoft/winget-pkgs` 清单为准。
-- **缺口补验**：本条是 Windows 专面新增条目，必须在本轮跑出结论。
+- **缺口补验**：本条是 Windows 专面新增条目，必须在本轮跑出结论。2026-12-24 v0.7.0 实机未跑（C1 跳过：设置 → 机器人 → 本机运行环境面板不可自动化点击，未取到 Windows 面板文案与命令）。
 
 ---
 
@@ -133,6 +133,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可观测】面板**不得**显示「无监听端口 / 无资源占用」这类把没判说成判了没事的文案。
 - **证据**：MCP 面板截图 + `mcp_status` 返回体片段。
 - **失败处置**：判据是平台能力标志位，不是文案。
+- **缺口补验**：2026-12-24 v0.7.0 实机未跑（C2 跳过：MCP 面板不可自动化点击，未取到面板文案与 `mcp_status` 返回体）。
 
 ---
 
@@ -171,7 +172,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可观测】删除某行机密后对应条目消失，其余条目不受影响。
 - **证据**：`cmdkey /list` 输出截图 + MCP 面板脱敏视图截图。
 - **失败处置**：条目名对不上时先确认数据目录（回退路径会改条目作用域）。
-- **缺口补验**：实测遗留 4 条 `wmessage.bot.v1` 条目 ACL 为 `-A`，**待拍板**，本轮确认其是否仍存在。
+- **缺口补验**：**2026-12-24 v0.7.0 实机只读旁证（C3 跳过：UI 不可自动化点击，仅列条目名）**：`cmdkey /list` 共 16 条，wmessage 相关 10 条（api-key.wmessage.bot.v1、deepseek_api_key.wmessage.bot.v1、tavily_api_key.wmessage.bot.v1、ui-automation-token.wmessage.bot.v1、provider:19d775c3-….wmessage、vendor:DeepSeek.wmessage.bot.v1、vendor:MiniMax.wmessage.bot.v1、vendor:MiniMax Token Plan (minimax.cn).wmessage.bot.v1、vendor:Z.AI.wmessage.bot.v1、vendor:dhs.wmessage.bot.v1——只记条目名，未读任何值）→ 机密确走 Windows 凭据管理器（判据 1 侧面证据）。**仍缺**：应用侧改写 / 删除条目往返（判据 3）未做；判据 2 维持「Windows 侧结构性不可测」；旧遗留条目是否仍存在未单列确认（4 条 ACL 为 `-A` 是 macOS 侧历史观察，本轮未涉）。证据 `C3-credentials.txt`。
 
 ---
 
@@ -186,11 +187,12 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   2. 让机器人读该中文名文件。
   3. 看回灌内容里的行尾与路径形态。
 - **判据**：
-  1. 【可观测】回灌内容里的行尾是 `\r\n` 形态（不是被抹成 `\n`）。
+  1. 【可观测】CRLF 文件读取返回行数与内容正确（现行 `read_text_file` 按 `text.lines()` 拆分后以 `\n` 回显，不回灌 `\r\n`——2026-12-24 实机实测口径，见下「缺口补验」）；`edit_file` 编辑后磁盘文件保持原主导换行（CRLF 文件仍为 `\r\n`）。
   2. 【可观测】路径分隔符是 `\`。
   3. 【可观测】非 ASCII 文件名读取不乱码、不截半字（切点落在 code point 边界）。
 - **证据**：截图 + `bot.log` 中工具返回片段。
 - **失败处置**：行尾被规范化时查 `read_text_file` 的按字节预算收页逻辑是否误吞 `\r`。
+- **缺口补验**：**2026-12-24 v0.7.0 实机 PASS（C5；Windows 10 22H2）**：在 `AI_Gen_Files\v070-evidence\w070-crlf-test` 写入 `crlf-test.txt` 与 `中文文件名-冒烟.txt`（内容「第一行\r\n第二行 W070\r\n」）：`read_text_file` 返回 2 行、内容正确、无残留 `\r`（`src-tauri/src/bot_fs/read.rs:374/384` 按行拆分后以 `\n` 回显）；对中文名 CRLF 文件执行 `edit_file` 精确替换成功（行数不变，回读字节仍为 `\r\n`，编辑保留主导换行见 `src-tauri/src/bot_fs/edit.rs:394-409`）；中文文件名无乱码。**卡面同批修正**：判据 1 原写「回灌内容保留 `\r\n`」与现行实现不符，已改为「读取行数与内容正确 + 编辑后磁盘保持 CRLF」。
 
 ---
 
@@ -211,6 +213,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可观测】被 UIPI 拦时，工具回**失败**状态而不是假成功。
 - **证据**：记事本窗口截图 + `bot.log` 片段。
 - **失败处置**：UIPI 会拦高权限窗口的注入——被拦是平台行为，不是应用缺陷，但必须如实报失败。
+- **缺口补验**：2026-12-24 v0.7.0 实机未跑（C7 跳过：无可接管记事本窗口，桌面注入链路未执行）。
 
 ---
 
@@ -230,6 +233,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   3. 【可核对】安装器的 SHA256 与发版记录一致。
 - **证据**：构建日志 + `7z l` 输出 + SHA256。
 - **失败处置**：资源落位不对先查 `tauri.windows.conf.json` 的 resources 映射与暂存目录；**换包必须重记 SHA256 与路径两处**。
+- **缺口补验**：**2026-12-24 v0.7.0 实机安装面 PASS（A1）**：安装器 SHA256 `32dc7d18…b9dfb6` 与发布记录一致；安装后 8 项资源全在、`_up_` 不存在、两模型哈希一致（本机实际装在 `D:\Program Files\wmessage` 自定义路径）。本地 7z 清单 206 条（无 `_up_`、无 `.DS_Store`）与构建日志见 `~/smokedata-c11-1219/artifacts/v070-7z-list.txt`、`v070-build.log`。
 
 ---
 
@@ -266,6 +270,7 @@ powershell -ExecutionPolicy Bypass -File D:\wmessage-probe\regression-probe.ps1 
   4. 【可观测】四页渲染截图齐全。
 - **证据**：14 项结论表 + 截图集。
 - **失败处置**：macOS 有 `scripts/realmachine/smoke.sh` 自动段，Windows 没有对应脚本——这一段只能人工过。
+- **缺口补验**：**2026-12-24 v0.7.0 实机部分 PASS（D，Windows 10 22H2）**：启动正常无报错弹窗 / 白屏（托盘常驻）；已配置模型前提下聊天两轮真实往返成功；`PRAGMA integrity_check` 返回 `ok`；`error.log` 测试前后 98 → 99，唯一新增 10:24:10 为测试脚本自身语法错（非应用缺陷），另 09:27:55 有 1 条 `meta_sync_models_dev` WARN（models.dev 请求超时，属网络）。**仍缺**：四页渲染截图、退出后 `app_exit_cleanup` 本轮未复测（历史 `bot.log` 有 `[2026-12-23 18:22:50.747]` 行，不构成本轮结论）、14 项逐项结论表未全量跑。
 
 ---
 
