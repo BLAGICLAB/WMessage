@@ -3,13 +3,17 @@
 //! 生命周期跟 `vc-enabled.flag` 绑定：开启时创建，关闭时销毁；主窗口隐藏到
 //! 托盘或其他应用盖住主窗口时，胶囊仍贴在桌面最上层。外观由前端
 //! `VcPill` 渲染（`index.html?window=vc-pill` 入口），尺寸变化由前端量出后
-//! 经 `vc_pill_resize` 回传，这里负责改窗口大小并按右下角锚定重新定位。
-//! 点按胶囊由前端调 `vc_pill_open_settings`：唤回主窗口并深链到设置页。
+//! 经 `vc_pill_resize` 回传，这里负责改窗口大小并按锚定屏右下角重新定位。
+//! 锚定屏在按下热键开始录音时按鼠标所在显示器确定，录音/回复期间不再随
+//! 鼠标移动跳屏。点按胶囊由前端调 `vc_pill_open_settings`：唤回主窗口并
+//! 深链到设置页。
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalRect, WebviewUrl,
+    WebviewWindowBuilder,
 };
 
 use crate::error::{CommandError, CommandResult};
@@ -24,9 +28,9 @@ const DEFAULT_W: f64 = 52.0;
 const DEFAULT_H: f64 = 52.0;
 /// 窗口尺寸允许范围（前端上报值的夹取边界）
 const MIN_W: f64 = 36.0;
-const MAX_W: f64 = 360.0;
+const MAX_W: f64 = 420.0;
 const MIN_H: f64 = 28.0;
-const MAX_H: f64 = 120.0;
+const MAX_H: f64 = 420.0;
 /// 距屏幕工作区右下边缘的留白（逻辑像素）
 const EDGE_MARGIN: f64 = 20.0;
 
@@ -34,8 +38,46 @@ const EDGE_MARGIN: f64 = 20.0;
 /// 触发多次相同尺寸，重复 set_size/set_position 会造成抖动
 static LAST_SIZE: AtomicU64 = AtomicU64::new(0);
 
+/// 当前锚定显示器：录音开始时锁定的光标所在屏（物理像素工作区 + 缩放）。
+/// 整个录音/回复期间窗口都相对它定位，鼠标移走不跳屏。
+static ANCHOR: Mutex<Option<MonitorAnchor>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug)]
+struct MonitorAnchor {
+    work_area: PhysicalRect<i32, u32>,
+    scale_factor: f64,
+}
+
+impl MonitorAnchor {
+    fn from_monitor(monitor: &tauri::Monitor) -> Self {
+        Self {
+            work_area: *monitor.work_area(),
+            scale_factor: monitor.scale_factor(),
+        }
+    }
+
+    /// 同一块屏幕（位置、分辨率、缩放都一致）：换分辨率/换缩放也算换屏
+    fn same_screen(&self, other: &Self) -> bool {
+        self.work_area.position.x == other.work_area.position.x
+            && self.work_area.position.y == other.work_area.position.y
+            && self.work_area.size.width == other.work_area.size.width
+            && self.work_area.size.height == other.work_area.size.height
+            && (self.scale_factor - other.scale_factor).abs() < f64::EPSILON
+    }
+}
+
 fn pack_size(w: f64, h: f64) -> u64 {
     ((w as u64) << 32) | (h as u64)
+}
+
+fn unpack_size(packed: u64) -> Option<(f64, f64)> {
+    if packed == 0 {
+        return None;
+    }
+    Some((
+        (packed >> 32) as u32 as f64,
+        (packed & 0xffff_ffff) as u32 as f64,
+    ))
 }
 
 fn clamp_size(width: f64, height: f64) -> (f64, f64) {
@@ -43,6 +85,77 @@ fn clamp_size(width: f64, height: f64) -> (f64, f64) {
         width.clamp(MIN_W, MAX_W).round(),
         height.clamp(MIN_H, MAX_H).round(),
     )
+}
+
+/// 按工作区物理坐标与缩放算右下角锚定的逻辑坐标（向上/左生长）。
+/// 物理坐标 ÷ scale_factor = 逻辑坐标；负原点的副屏照常落在其工作区左侧。
+fn anchor_bottom_right(
+    work_area: PhysicalRect<i32, u32>,
+    scale_factor: f64,
+    width: f64,
+    height: f64,
+    margin: f64,
+) -> (f64, f64) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let left = work_area.position.x as f64 / scale;
+    let top = work_area.position.y as f64 / scale;
+    let right = left + work_area.size.width as f64 / scale;
+    let bottom = top + work_area.size.height as f64 / scale;
+    (
+        (right - width - margin).max(left),
+        (bottom - height - margin).max(top),
+    )
+}
+
+/// 换屏时是否需要强制重定位：同尺寸换屏也必须给出新坐标
+fn move_target_on_anchor_change(
+    previous: Option<&MonitorAnchor>,
+    next: &MonitorAnchor,
+    width: f64,
+    height: f64,
+) -> Option<(f64, f64)> {
+    if previous.is_some_and(|p| p.same_screen(next)) {
+        return None;
+    }
+    Some(anchor_bottom_right(
+        next.work_area,
+        next.scale_factor,
+        width,
+        height,
+        EDGE_MARGIN,
+    ))
+}
+
+/// 给定锚定屏的工作区与缩放算右下角位置；无显示器信息时回落左上角留白
+fn position_for_anchor(anchor: Option<MonitorAnchor>, width: f64, height: f64) -> (f64, f64) {
+    anchor.map_or((EDGE_MARGIN, EDGE_MARGIN), |a| {
+        anchor_bottom_right(a.work_area, a.scale_factor, width, height, EDGE_MARGIN)
+    })
+}
+
+fn primary_anchor<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<MonitorAnchor> {
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| MonitorAnchor::from_monitor(&m))
+}
+
+fn cursor_anchor<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<MonitorAnchor> {
+    if let Ok(pos) = app.cursor_position() {
+        if let Ok(Some(monitor)) = app.monitor_from_point(pos.x, pos.y) {
+            return Some(MonitorAnchor::from_monitor(&monitor));
+        }
+    }
+    primary_anchor(app)
+}
+
+fn current_anchor<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<MonitorAnchor> {
+    let stored = *ANCHOR.lock().expect("锚定屏锁");
+    stored.or_else(|| primary_anchor(app))
 }
 
 /// 按开关同步浮窗存在性：开则确保已创建，关则销毁。可跨线程调用，
@@ -70,8 +183,15 @@ fn show_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if app.get_webview_window(PILL_LABEL).is_some() {
         return;
     }
-    let (x, y) = bottom_right_position(app, DEFAULT_W, DEFAULT_H);
-    // 每次重建都从初始尺寸开始（上次记录的尺寸属于旧窗口）
+    // 首次创建优先落在锚定屏（若有）否则主显示器；每次重建都从初始尺寸开始
+    let anchor = {
+        let mut guard = ANCHOR.lock().expect("锚定屏锁");
+        if guard.is_none() {
+            *guard = primary_anchor(app);
+        }
+        *guard
+    };
+    let (x, y) = position_for_anchor(anchor, DEFAULT_W, DEFAULT_H);
     LAST_SIZE.store(pack_size(DEFAULT_W, DEFAULT_H), Ordering::Relaxed);
     let built = WebviewWindowBuilder::new(app, PILL_LABEL, WebviewUrl::App(PILL_ENTRY.into()))
         .title("语音操控")
@@ -100,25 +220,43 @@ fn close_window<R: tauri::Runtime>(app: &AppHandle<R>) {
         }
     }
     LAST_SIZE.store(0, Ordering::Relaxed);
+    *ANCHOR.lock().expect("锚定屏锁") = None;
 }
 
-/// 主显示器工作区右下角定位（逻辑像素，按屏幕缩放换算）
+/// 按下热键开始录音时调用：把锚定屏切到鼠标所在显示器；换屏则立刻把浮窗
+/// 移过去并重置尺寸去重状态，保证同尺寸换屏也会重定位。拿不到显示器时
+/// （无显示器的测试运行时）保持原锚定，不 panic。
+pub(crate) fn anchor_to_cursor<R: tauri::Runtime>(app: &AppHandle<R>) {
+    // 没有胶囊窗口（功能未开 / 尚未创建 / 测试运行时）不查显示器
+    let Some(window) = app.get_webview_window(PILL_LABEL) else {
+        return;
+    };
+    let Some(next) = cursor_anchor(app) else {
+        return;
+    };
+    let previous = *ANCHOR.lock().expect("锚定屏锁");
+    let (w, h) = unpack_size(LAST_SIZE.load(Ordering::Relaxed)).unwrap_or((DEFAULT_W, DEFAULT_H));
+    {
+        let mut guard = ANCHOR.lock().expect("锚定屏锁");
+        *guard = Some(next);
+    }
+    let Some((x, y)) = move_target_on_anchor_change(previous.as_ref(), &next, w, h) else {
+        return;
+    };
+    if let Err(e) = window.set_position(LogicalPosition::new(x, y)) {
+        log::warn!(target: "voice::pill", "移动语音胶囊浮窗到当前屏幕失败：{e}");
+    }
+    // 同尺寸的下一次 resize 也必须重走 set_size/set_position：重置去重标记
+    LAST_SIZE.store(0, Ordering::Relaxed);
+}
+
+/// 锚定工作区右下角定位（逻辑像素，按屏幕缩放换算）
 fn bottom_right_position<R: tauri::Runtime>(
     app: &AppHandle<R>,
     width: f64,
     height: f64,
 ) -> (f64, f64) {
-    let Ok(Some(monitor)) = app.primary_monitor() else {
-        return (EDGE_MARGIN, EDGE_MARGIN);
-    };
-    let scale = monitor.scale_factor();
-    let area = monitor.work_area();
-    let right = area.position.x as f64 / scale + area.size.width as f64 / scale;
-    let bottom = area.position.y as f64 / scale + area.size.height as f64 / scale;
-    (
-        (right - width - EDGE_MARGIN).max(0.0),
-        (bottom - height - EDGE_MARGIN).max(0.0),
-    )
+    position_for_anchor(current_anchor(app), width, height)
 }
 
 /// 浮窗内容尺寸变化时由前端上报（逻辑像素）：调整窗口大小并保持右下角锚定。
@@ -162,9 +300,45 @@ pub async fn vc_pill_open_settings<R: tauri::Runtime>(app: AppHandle<R>) -> Comm
     Ok(())
 }
 
+/// 点按浮窗「在主窗口查看」：把主窗口带到前台；带 sessionId 时同时让聊天
+/// 面板切到该会话（回答属于哪条会话就回到哪条会话）。
+#[tauri::command]
+pub async fn vc_pill_open_main<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    session_id: Option<String>,
+) -> CommandResult<()> {
+    if let Some(main) = app.get_webview_window("main") {
+        crate::bring_main_to_front(&main);
+    }
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        app.emit_to(
+            "main",
+            "chat-focus-session",
+            serde_json::json!({ "sessionId": sid }),
+        )
+        .map_err(|e| CommandError::Internal(format!("通知主窗口切换会话失败：{e}")))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::{PhysicalPosition, PhysicalSize};
+
+    fn area(x: i32, y: i32, w: u32, h: u32) -> PhysicalRect<i32, u32> {
+        PhysicalRect {
+            position: PhysicalPosition::new(x, y),
+            size: PhysicalSize::new(w, h),
+        }
+    }
+
+    fn anchor(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorAnchor {
+        MonitorAnchor {
+            work_area: area(x, y, w, h),
+            scale_factor: scale,
+        }
+    }
 
     /// 接线守卫：浮窗命令必须注册进 invoke_handler
     #[test]
@@ -173,6 +347,7 @@ mod tests {
         for name in [
             "crate::voice::pill::vc_pill_resize",
             "crate::voice::pill::vc_pill_open_settings",
+            "crate::voice::pill::vc_pill_open_main",
         ] {
             assert!(src.contains(name), "{name} 必须注册进 invoke_handler");
         }
@@ -221,5 +396,81 @@ mod tests {
         assert_eq!(clamp_size(52.4, 36.6), (52.0, 37.0));
         assert_eq!(pack_size(52.0, 52.0), pack_size(52.0, 52.0));
         assert_ne!(pack_size(52.0, 52.0), pack_size(53.0, 52.0));
+        assert_eq!(unpack_size(pack_size(360.0, 260.0)), Some((360.0, 260.0)));
+        assert_eq!(unpack_size(0), None);
+    }
+
+    /// 尺寸上限放宽到 420×420（卡片形态），下限不变
+    #[test]
+    fn max_size_matches_card_design() {
+        assert_eq!((MAX_W, MAX_H), (420.0, 420.0));
+        assert_eq!((MIN_W, MIN_H), (36.0, 28.0));
+    }
+
+    /// 右下角锚定计算：物理 ÷ scale = 逻辑；负原点副屏不漂回主屏；小工作区贴左上角
+    #[test]
+    fn anchor_bottom_right_handles_scale_and_negative_origin() {
+        let primary = area(0, 0, 3840, 2160);
+        assert_eq!(
+            anchor_bottom_right(primary, 2.0, 360.0, 260.0, EDGE_MARGIN),
+            (1540.0, 800.0)
+        );
+        assert_eq!(
+            anchor_bottom_right(primary, 0.0, 360.0, 260.0, EDGE_MARGIN),
+            (3460.0, 1880.0),
+            "非法缩放因子回落 1.0"
+        );
+        let left = area(-1920, 0, 1920, 1080);
+        assert_eq!(
+            anchor_bottom_right(left, 1.0, 360.0, 260.0, EDGE_MARGIN),
+            (-380.0, 800.0)
+        );
+        let tiny = area(100, 50, 200, 100);
+        assert_eq!(
+            anchor_bottom_right(tiny, 1.0, 360.0, 260.0, EDGE_MARGIN),
+            (100.0, 50.0)
+        );
+    }
+
+    /// 同尺寸换屏仍须重定位；同屏同尺寸不重复定位
+    #[test]
+    fn same_size_screen_change_still_repositions() {
+        let a = anchor(0, 0, 1920, 1080, 1.0);
+        let b = anchor(1920, 0, 1920, 1080, 1.0);
+        assert_eq!(
+            move_target_on_anchor_change(Some(&a), &a, 360.0, 260.0),
+            None
+        );
+        assert_eq!(
+            move_target_on_anchor_change(Some(&a), &b, 360.0, 260.0),
+            Some((3460.0, 800.0)),
+            "换到同分辨率副屏：尺寸不变也要移到新屏右下角"
+        );
+        assert_eq!(
+            move_target_on_anchor_change(None, &a, 360.0, 260.0),
+            Some((1540.0, 800.0)),
+            "首次锚定定位到当前屏右下角"
+        );
+        let scaled = anchor(0, 0, 3840, 2160, 2.0);
+        assert_eq!(
+            move_target_on_anchor_change(Some(&a), &scaled, 360.0, 260.0),
+            Some((1540.0, 800.0)),
+            "缩放不同视为换屏"
+        );
+    }
+
+    /// 无显示器信息：定位回落 (20, 20)；无主窗口/无胶囊窗口的运行时守卫提前
+    /// 返回，不调用显示器 API（mock 运行时未实现该接口）
+    #[test]
+    fn anchor_falls_back_without_monitors() {
+        assert_eq!(
+            position_for_anchor(None, 52.0, 52.0),
+            (EDGE_MARGIN, EDGE_MARGIN)
+        );
+        let app = tauri::test::mock_app();
+        *ANCHOR.lock().expect("锚定屏锁") = None;
+        sync(app.handle());
+        anchor_to_cursor(app.handle());
+        assert!(ANCHOR.lock().expect("锚定屏锁").is_none());
     }
 }

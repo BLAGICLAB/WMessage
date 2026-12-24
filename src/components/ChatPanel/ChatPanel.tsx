@@ -309,10 +309,19 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   // 语音操控：内核识别完成 → 转录文本作为一条指令直接发送（当前会话）。
   // useTauriListen 只在挂载订阅一次，handler 捕获首次渲染的闭包（那时
   // sessionId 为空）；经 ref 调最新 sendText，选过会话 / 收过消息后仍生效
-  const sendTextRef = useRef<(text: string) => void>(() => {});
-  useTauriListen<string>("vc-transcript-ready", (transcript) => {
-    void sendTextRef.current(transcript);
-  });
+  const sendTextRef = useRef<(turnId: string, text: string) => void>(
+    () => {},
+  );
+  useTauriListen<{ turnId?: unknown; text?: unknown }>(
+    "vc-transcript-ready",
+    (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const { turnId, text } = payload;
+      if (typeof turnId !== "string" || !turnId) return;
+      if (typeof text !== "string") return;
+      void sendTextRef.current(turnId, text);
+    },
+  );
   useTauriListen<{ sessionId: string; text: string }>("bot-chat-report", (payload) => {
     if (payload.sessionId !== sessionIdRef.current) return;
     setMessages((prev) => {

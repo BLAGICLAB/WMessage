@@ -10,6 +10,10 @@ import { emit } from "@tauri-apps/api/event";
 import { unlistenSafe } from "../../lib/useTauriListen";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
+import {
+  emitVcTurnRejected,
+  type VcVoiceTurn,
+} from "../VoiceControl/vcBridge";
 import { newMsgId } from "../../lib/msgId";
 import type { Msg, ReasoningLevel, Session, TaskRef } from "./types";
 import * as streamState from "./streamState";
@@ -32,7 +36,7 @@ export type ChatSendParams = {
   runChat: (
     history: Msg[],
     renameText?: string | undefined,
-    opts?: { optimistic?: boolean },
+    opts?: { optimistic?: boolean; voiceTurn?: VcVoiceTurn },
   ) => Promise<void>;
   sessionId: string | null;
   sessionIdRef: RefObject<string | null>;
@@ -388,7 +392,7 @@ export function useChatSend(params: ChatSendParams) {
   /** 语音转录直发（批 4）：不走输入框与斜杠命令——误识别不该触发命令；
    *  守卫与 send 同款（围观拦截 / 在途拦截 / 会话缺省给指引）。
    *  附件 / 任务引用语音没有，refs 恒空。 */
-  const sendText = async (text: string) => {
+  const sendText = async (turnId: string, text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     if (
@@ -397,21 +401,42 @@ export function useChatSend(params: ChatSendParams) {
       trimmed !== "/stop"
     ) {
       addHint("⏳ 执行进行中，围观模式暂不能发送");
+      emitVcTurnRejected({
+        turnId,
+        reason: "exec_watch",
+        message: "执行进行中，围观模式暂不能发送",
+        sessionId,
+      });
       return;
     }
     if (sessionId !== null && streamState.isInflight(sessionId)) {
       addHint("⏳ 本对话正在回复中：可切换到其他对话发送，或输入 /stop 停止本条");
+      emitVcTurnRejected({
+        turnId,
+        reason: "busy",
+        message: "本对话正在回复中，可先停止本条或切换对话",
+        sessionId,
+      });
       return;
     }
     if (!sessionId) {
       addHint("🎙 先打开一个聊天会话，再使用语音操控");
+      emitVcTurnRejected({
+        turnId,
+        reason: "no_session",
+        message: "先打开一个聊天会话，再使用语音操控",
+        sessionId: null,
+      });
       return;
     }
     const history: Msg[] = [
       ...messages.filter((m) => !m.streaming && !m.hint),
       { id: newMsgId(), role: "user", content: trimmed, refs: [] },
     ];
-    await runChat(history, trimmed, { optimistic: true });
+    await runChat(history, trimmed, {
+      optimistic: true,
+      voiceTurn: { turnId, text: trimmed },
+    });
   };
 
   return {

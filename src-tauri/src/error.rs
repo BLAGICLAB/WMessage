@@ -80,6 +80,8 @@ pub enum CommandErrorCode {
     ConfirmRejected,
     #[serde(rename = "DOMAIN_RULE")]
     DomainRule,
+    #[serde(rename = "VC_HOTKEY_TAKEN")]
+    VcHotkeyTaken,
     #[serde(rename = "INTERNAL")]
     Internal,
 }
@@ -110,6 +112,7 @@ impl CommandErrorCode {
         Self::ConfirmTimeout,
         Self::ConfirmRejected,
         Self::DomainRule,
+        Self::VcHotkeyTaken,
         Self::Internal,
     ];
 
@@ -139,6 +142,7 @@ impl CommandErrorCode {
             Self::ConfirmTimeout => "CONFIRM_TIMEOUT",
             Self::ConfirmRejected => "CONFIRM_REJECTED",
             Self::DomainRule => "DOMAIN_RULE",
+            Self::VcHotkeyTaken => "VC_HOTKEY_TAKEN",
             Self::Internal => "INTERNAL",
         }
     }
@@ -230,6 +234,10 @@ pub enum CommandError {
     /// 跟 Internal 的区别:recoverable + domain 分类,前端能按 domain switch
     DomainRule { domain: String, reason: String },
 
+    // 语音操控
+    /// 语音操控的按住说话热键注册失败（被系统或其他应用占用）
+    VcHotkeyTaken { shortcut: String, detail: String },
+
     // 兜底
     /// 内部错误（未分类）
     Internal(String),
@@ -263,6 +271,7 @@ impl CommandError {
             Self::ConfirmTimeout => CommandErrorCode::ConfirmTimeout,
             Self::ConfirmRejected => CommandErrorCode::ConfirmRejected,
             Self::DomainRule { .. } => CommandErrorCode::DomainRule,
+            Self::VcHotkeyTaken { .. } => CommandErrorCode::VcHotkeyTaken,
             Self::Internal(_) => CommandErrorCode::Internal,
         }
     }
@@ -296,6 +305,7 @@ impl CommandError {
             Self::ConfirmTimeout => true,
             Self::ConfirmRejected => true,
             Self::DomainRule { .. } => true,
+            Self::VcHotkeyTaken { .. } => true,
             Self::Internal(_) => false,
         }
     }
@@ -388,6 +398,9 @@ impl CommandError {
             Self::ConfirmTimeout => "确认请求超时（默认 60s）".into(),
             Self::ConfirmRejected => "用户拒绝确认".into(),
             Self::DomainRule { domain, reason } => format!("[{domain}] {reason}"),
+            Self::VcHotkeyTaken { shortcut, detail } => {
+                format!("热键 {shortcut} 无法注册（可能已被系统或其他应用占用）：{detail}。请更换一个热键后重试")
+            }
             Self::Internal(s) => format!("内部错误：{s}"),
         }
     }

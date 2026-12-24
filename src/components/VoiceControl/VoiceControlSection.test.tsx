@@ -24,6 +24,24 @@ const noModels: ModelStatus = {
   ready: false,
 };
 
+const hotkeyInfo = {
+  shortcut: "control+KeyV",
+  display: "⌃V",
+  defaultShortcut: "control+KeyV",
+  defaultDisplay: "⌃V",
+  legacyShortcut: "control+super+KeyV",
+  legacyDisplay: "⌃⌘V",
+  presets: [
+    { shortcut: "control+KeyV", display: "⌃V", label: "推荐（默认）" },
+    { shortcut: "control+KeyQ", display: "⌃Q", label: "备选" },
+    { shortcut: "control+super+KeyV", display: "⌃⌘V", label: "兼容旧三键" },
+  ],
+  isDefault: true,
+  registered: false,
+  error: null as string | null,
+  warnings: ["⌃V 在终端里是 quoted-insert（列出控制字符），个别应用可能占用"],
+};
+
 let onProgress: ((e: { payload: { file: string; got: number; total: number } }) => void) | null =
   null;
 
@@ -34,6 +52,7 @@ beforeEach(() => {
     if (cmd === "vc_model_status") return noModels;
     if (cmd === "vc_mic_permission") return "granted";
     if (cmd === "vc_request_mic_permission") return "granted";
+    if (cmd === "vc_hotkey_get") return hotkeyInfo;
     return null;
   });
   mocks.listenMock.mockReset();
@@ -259,5 +278,179 @@ describe("VoiceControlSection", () => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(await screen.findByText("已授权")).toBeInTheDocument();
+  });
+
+  it("热键卡片：显示当前键位、预设与关闭态说明", async () => {
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByText("按住说话热键")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "⌃V · 当前" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "⌃Q" })).toBeEnabled();
+    expect(screen.getByText(/功能关闭时不占用热键/)).toBeInTheDocument();
+    expect(screen.getByText(/终端/)).toBeInTheDocument();
+  });
+
+  it("热键卡片：点预设调用 vc_hotkey_set 并更新注册状态", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_hotkey_set") {
+        expect(args).toEqual({ shortcut: "control+KeyQ" });
+        return {
+          ...hotkeyInfo,
+          shortcut: "control+KeyQ",
+          display: "⌃Q",
+          isDefault: false,
+          registered: true,
+          warnings: [],
+        };
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "⌃Q" }));
+    expect(
+      await screen.findByRole("button", { name: "⌃Q · 当前" }),
+    ).toBeDisabled();
+    expect(await screen.findByText(/状态：已注册/)).toBeInTheDocument();
+  });
+
+  it("热键卡片：录制态捕获组合键并忽略纯修饰键", async () => {
+    const captured: unknown[] = [];
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_hotkey_set") {
+        captured.push(args);
+        return {
+          ...hotkeyInfo,
+          shortcut: "control+KeyQ",
+          display: "⌃Q",
+          isDefault: false,
+        };
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+    fireEvent.keyDown(window, {
+      key: "Control",
+      code: "ControlLeft",
+      ctrlKey: true,
+    });
+    expect(captured).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true });
+    await waitFor(() => {
+      expect(captured).toEqual([{ shortcut: "control+KeyQ" }]);
+    });
+    expect(
+      await screen.findByRole("button", { name: "修改" }),
+    ).toBeInTheDocument();
+  });
+
+  it("热键卡片：改键被占用时显示错误并保留录制态", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_hotkey_set") {
+        throw {
+          code: "VC_HOTKEY_TAKEN",
+          message: "热键 ⌃Q 无法注册（可能已被系统或其他应用占用）：boom",
+          recoverable: true,
+        };
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    fireEvent.keyDown(window, { key: "q", code: "KeyQ", ctrlKey: true });
+    expect(await screen.findByText(/无法注册/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+  });
+
+  it("热键卡片：开启态注册失败显示占用原因", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") {
+        return { ...hotkeyInfo, registered: false, error: "FailedToRegister" };
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/热键被占用或注册失败/)).toBeInTheDocument();
+    expect(screen.getByText(/FailedToRegister/)).toBeInTheDocument();
+    expect(screen.queryByText(/状态：尚未注册/)).not.toBeInTheDocument();
+  });
+
+  it("开关从关到开时刷新热键注册状态", async () => {
+    let enabled = false;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") {
+        return { ...hotkeyInfo, registered: enabled };
+      }
+      return null;
+    });
+    const { rerender } = render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/功能关闭时不占用热键/)).toBeInTheDocument();
+    enabled = true;
+    rerender(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/状态：已注册/)).toBeInTheDocument();
   });
 });

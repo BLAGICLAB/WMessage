@@ -1,0 +1,671 @@
+import { useEffect, useReducer, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useTauriListen } from "../../lib/useTauriListen";
+
+/** 后端 vc-state 线协议（与 Rust VcPhase 的 tag=phase 序列化一致） */
+export type VcPhasePayload =
+  | { phase: "idle" }
+  | { phase: "recording" }
+  | { phase: "finalizing" }
+  | { phase: "error"; code: string; message: string }
+  | { phase: "cancelled" };
+
+/** 浮窗阶段：待命 / 录音 / 识别 / 发送中 / 机器人执行或回复 / 终态卡片 / 错误卡片 */
+type VcPillPhase =
+  | "idle"
+  | "recording"
+  | "finalizing"
+  | "sending"
+  | "working"
+  | "done"
+  | "error";
+
+type VcPillError = {
+  code: string;
+  message: string;
+  /** 后端 vc-state 的前置 / ASR 错误：点按打开设置；拒绝 / 超时类错误走卡片按钮 */
+  openSettings: boolean;
+  reason?: string;
+};
+
+type VcPillOutcome = "completed" | "interrupted" | "failed";
+
+export type VcPillState = {
+  phase: VcPillPhase;
+  /** 本轮语音 turn 标识（识别完成即确定，迟到事件按它丢弃） */
+  turnId: string | null;
+  transcript: string;
+  /** 绑定的聊天会话（vc-turn-accepted 后才有） */
+  sessionId: string | null;
+  reply: string;
+  /** 动作字幕（由 bot-tool* 映射的人话，不展示参数 / 思考链） */
+  caption: string | null;
+  /** 回合状态详情（后端 turnDetail，如「正在思考 · 第 N 轮」） */
+  statusDetail: string | null;
+  activeToolId: string | null;
+  /** 是否已拿到终稿（终稿替换流式正文后不再追加 delta） */
+  final: boolean;
+  /** 终态已到、终稿行（bot-msg-upserted）还没到：只收第一条 assistant 终稿 */
+  awaitingFinal: boolean;
+  outcome: VcPillOutcome | null;
+  detail: string | null;
+  error: VcPillError | null;
+  /** 已应用的 delta 序号（同会话内去重） */
+  lastDeltaSeq: number;
+  /** transcript 已到但尚未收到 accepted/rejected：8 秒握手超时兜底 */
+  handshakePending: boolean;
+};
+
+export const INITIAL_VC_PILL_STATE: VcPillState = {
+  phase: "idle",
+  turnId: null,
+  transcript: "",
+  sessionId: null,
+  reply: "",
+  caption: null,
+  statusDetail: null,
+  activeToolId: null,
+  final: false,
+  awaitingFinal: false,
+  outcome: null,
+  detail: null,
+  error: null,
+  lastDeltaSeq: 0,
+  handshakePending: false,
+};
+
+export type VcPillAction =
+  | { type: "vc_phase"; payload: VcPhasePayload }
+  | { type: "transcript"; turnId: string; text: string }
+  | { type: "turn_accepted"; turnId: string; sessionId: string; text: string }
+  | {
+      type: "turn_rejected";
+      turnId: string;
+      reason: string;
+      message: string;
+      sessionId?: string | null;
+    }
+  | { type: "turn_failed"; turnId: string; message: string }
+  | { type: "handshake_timeout"; turnId: string }
+  | { type: "stop_requested" }
+  | { type: "bot_delta"; sessionId: string; seq?: number | null; text: string }
+  | { type: "bot_tool"; sessionId: string; id?: string | null; name?: string | null }
+  | { type: "bot_tool_done"; sessionId: string; id?: string | null }
+  | { type: "bot_turn_status"; sessionId: string; status?: string | null; detail?: string | null }
+  | { type: "bot_report"; sessionId: string; text: string }
+  | {
+      type: "bot_upserted";
+      sessionId: string;
+      role?: string | null;
+      content?: string | null;
+    }
+  | { type: "dismiss" };
+
+const TOOL_ACTIONS: Record<string, string> = {
+  ui_inspect: "查看界面",
+  ui_click: "点击控件",
+  ui_type: "输入文字",
+  ui_key: "按键",
+  ui_scroll: "滚动",
+  screenshot: "看屏幕",
+  list_windows: "查找窗口",
+  activate_window: "切换窗口",
+  wait_for_element: "等待界面元素",
+  open_url: "打开链接",
+  clipboard_write: "写入剪贴板",
+  copy_file_to_clipboard: "写入剪贴板",
+  read_text_file: "读取文件",
+  read_own_card: "读取文件",
+  grep_files: "读取文件",
+  list_files: "读取文件",
+  lookup_receipt: "读取文件",
+  ast_inspect: "读取文件",
+  edit_file: "编辑文件",
+  write_file: "写入文件",
+  write_artifact_file: "写入文件",
+  manage_file: "整理文件",
+  reveal_path: "定位文件",
+  pack_archive: "打包文件",
+  unpack_archive: "解压文件",
+  run_python: "运行脚本",
+  http_request: "查询网络",
+  fetch_url: "查询网络",
+  web_search: "查询网络",
+  apps_invoke: "运行程序",
+  apps_list: "查看程序",
+  apps_create: "创建程序",
+  apps_update_files: "更新程序",
+  create_word: "生成文档",
+  create_excel: "生成文档",
+  create_ppt: "生成文档",
+  create_pdf: "生成文档",
+  create_word_revisions: "生成文档",
+  extract_document: "读取文档",
+  ocr_image: "识别图片",
+  ask_user: "需要你确认",
+  update_plan: "更新计划",
+  complete_task: "更新任务",
+  create_task: "更新任务",
+  edit_task: "更新任务",
+  delete_task: "更新任务",
+  query_tasks: "查询任务",
+  query_single_task: "查询任务",
+  spawn_subagent: "处理子任务",
+  check_subagent: "处理子任务",
+  resume_subagent: "处理子任务",
+  cancel_subagent: "处理子任务",
+  start_service: "管理服务",
+  stop_service: "管理服务",
+  list_services: "管理服务",
+};
+
+/** 工具名 → 动作人话（不暴露参数与思考链） */
+export function toolActionLabel(name: string): string {
+  return TOOL_ACTIONS[name] ?? "执行操作";
+}
+
+function fresh(): VcPillState {
+  return { ...INITIAL_VC_PILL_STATE };
+}
+
+function matchesSession(state: VcPillState, sessionId: string): boolean {
+  return state.sessionId !== null && state.sessionId === sessionId;
+}
+
+function terminalOutcome(status: string): VcPillOutcome {
+  if (status === "completed") return "completed";
+  if (status === "interrupted") return "interrupted";
+  return "failed";
+}
+
+export function vcPillReducer(
+  state: VcPillState,
+  action: VcPillAction,
+): VcPillState {
+  switch (action.type) {
+    case "vc_phase": {
+      const p = action.payload;
+      if (p.phase === "idle") {
+        if (state.phase === "recording" || state.phase === "finalizing") {
+          return fresh();
+        }
+        // 识别完成紧随的 idle 不能把刚到的识别文字 / 回复卡片清掉
+        return state;
+      }
+      if (p.phase === "cancelled") {
+        if (state.phase === "sending" || state.phase === "working") return state;
+        return fresh();
+      }
+      if (p.phase === "recording") {
+        return { ...fresh(), phase: "recording" };
+      }
+      if (p.phase === "finalizing") {
+        return { ...fresh(), phase: "finalizing" };
+      }
+      if (state.phase === "sending" || state.phase === "working") return state;
+      return {
+        ...fresh(),
+        phase: "error",
+        error: { code: p.code, message: p.message, openSettings: true },
+      };
+    }
+    case "transcript": {
+      if (!action.turnId || typeof action.text !== "string") return state;
+      return {
+        ...fresh(),
+        phase: "sending",
+        turnId: action.turnId,
+        transcript: action.text,
+        handshakePending: true,
+      };
+    }
+    case "turn_accepted": {
+      if (state.turnId !== action.turnId) return state;
+      const fromTimeout =
+        state.phase === "error" && state.error?.reason === "handshake_timeout";
+      if (
+        state.phase !== "sending" &&
+        state.phase !== "working" &&
+        !fromTimeout
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        phase: "working",
+        sessionId: action.sessionId,
+        transcript: state.transcript || action.text,
+        handshakePending: false,
+        error: null,
+        reply: fromTimeout ? "" : state.reply,
+        final: fromTimeout ? false : state.final,
+        awaitingFinal: false,
+        lastDeltaSeq: fromTimeout ? 0 : state.lastDeltaSeq,
+      };
+    }
+    case "turn_rejected": {
+      if (state.turnId !== action.turnId) return state;
+      if (
+        state.phase === "recording" ||
+        state.phase === "finalizing" ||
+        state.phase === "idle"
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        phase: "error",
+        sessionId: action.sessionId ?? state.sessionId,
+        handshakePending: false,
+        reply: "",
+        caption: null,
+        activeToolId: null,
+        statusDetail: null,
+        final: false,
+        awaitingFinal: false,
+        error: {
+          code: action.reason,
+          message: action.message,
+          openSettings: false,
+          reason: action.reason,
+        },
+      };
+    }
+    case "turn_failed": {
+      if (state.turnId !== action.turnId) return state;
+      const fromTimeout =
+        state.phase === "error" && state.error?.reason === "handshake_timeout";
+      if (
+        state.phase !== "sending" &&
+        state.phase !== "working" &&
+        state.phase !== "done" &&
+        !fromTimeout
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        phase: "done",
+        handshakePending: false,
+        awaitingFinal: false,
+        outcome: "failed",
+        detail: action.message || null,
+        caption: null,
+        activeToolId: null,
+        statusDetail: null,
+        error: null,
+      };
+    }
+    case "handshake_timeout": {
+      if (state.turnId !== action.turnId) return state;
+      if (!state.handshakePending || state.phase !== "sending") return state;
+      return {
+        ...state,
+        phase: "error",
+        handshakePending: false,
+        error: {
+          code: "handshake_timeout",
+          message: "发送状态未确认，请到主窗口查看",
+          openSettings: false,
+          reason: "handshake_timeout",
+        },
+      };
+    }
+    case "stop_requested": {
+      if (state.phase !== "working") return state;
+      return { ...state, caption: null, statusDetail: "正在停止…" };
+    }
+    case "bot_delta": {
+      if (state.phase !== "working" || state.final) return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (!action.text) return state;
+      if (
+        action.seq != null &&
+        Number.isFinite(action.seq) &&
+        action.seq <= state.lastDeltaSeq
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        reply: state.reply + action.text,
+        lastDeltaSeq:
+          action.seq != null && Number.isFinite(action.seq)
+            ? action.seq
+            : state.lastDeltaSeq,
+      };
+    }
+    case "bot_tool": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      const name = action.name?.trim() ?? "";
+      return {
+        ...state,
+        activeToolId: action.id ?? state.activeToolId,
+        caption: name ? `正在${toolActionLabel(name)}` : state.caption ?? "正在执行操作",
+      };
+    }
+    case "bot_tool_done": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (
+        state.activeToolId !== null &&
+        action.id != null &&
+        action.id !== state.activeToolId
+      ) {
+        return state;
+      }
+      return { ...state, activeToolId: null, caption: null };
+    }
+    case "bot_turn_status": {
+      if (!matchesSession(state, action.sessionId)) return state;
+      const status = action.status;
+      if (!status) return state;
+      const detail =
+        typeof action.detail === "string" && action.detail.trim()
+          ? action.detail
+          : null;
+      if (status === "running" || status === "settling") {
+        if (state.phase !== "working") return state;
+        return {
+          ...state,
+          statusDetail:
+            detail ??
+            (status === "settling" ? "正在收尾…" : state.statusDetail),
+          caption: status === "settling" ? null : state.caption,
+        };
+      }
+      if (state.phase === "working") {
+        return {
+          ...state,
+          phase: "done",
+          outcome: terminalOutcome(status),
+          detail,
+          caption: null,
+          activeToolId: null,
+          statusDetail: null,
+          awaitingFinal: !state.final,
+        };
+      }
+      return state;
+    }
+    case "bot_report": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (typeof action.text !== "string") return state;
+      return { ...state, reply: action.text, final: true };
+    }
+    case "bot_upserted": {
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (action.role !== "assistant") return state;
+      if (typeof action.content !== "string") return state;
+      if (state.phase === "working") {
+        return { ...state, reply: action.content, final: true };
+      }
+      if (state.phase === "done" && state.awaitingFinal) {
+        return {
+          ...state,
+          reply: action.content,
+          final: true,
+          awaitingFinal: false,
+        };
+      }
+      return state;
+    }
+    case "dismiss": {
+      if (
+        state.phase === "recording" ||
+        state.phase === "finalizing" ||
+        state.phase === "sending" ||
+        state.phase === "working"
+      ) {
+        return state;
+      }
+      return fresh();
+    }
+    default:
+      return state;
+  }
+}
+
+const HANDSHAKE_TIMEOUT_MS = 8000;
+
+type HotkeyHint = { display: string; registered: boolean; error: string | null };
+
+function isHotkeyHint(v: unknown): v is HotkeyHint {
+  return (
+    !!v &&
+    typeof v === "object" &&
+    typeof (v as { display?: unknown }).display === "string"
+  );
+}
+
+function normalizeHotkey(v: unknown): HotkeyHint | null {
+  if (!isHotkeyHint(v)) return null;
+  const raw = v as { registered?: unknown; error?: unknown };
+  return {
+    display: v.display,
+    registered: raw.registered === true,
+    error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+/** 浮窗状态：事件 reducer + 后端事件订阅 + 8 秒握手超时 + 当前热键展示 */
+export function useVcPillState() {
+  const [state, dispatch] = useReducer(vcPillReducer, INITIAL_VC_PILL_STATE);
+  const [hotkey, setHotkey] = useState<HotkeyHint | null>(null);
+  const idle = state.phase === "idle";
+
+  // 挂载对齐内核状态（事件是主通道，命令是兜底）
+  useEffect(() => {
+    let cancelled = false;
+    invoke<VcPhasePayload>("vc_state")
+      .then((s) => {
+        if (!cancelled && s && typeof s === "object" && "phase" in s) {
+          dispatch({ type: "vc_phase", payload: s });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 待命提示里的热键文案与注册状态：空闲时刷新一次（改键后回到待命即可见）
+  useEffect(() => {
+    if (!idle) return;
+    let cancelled = false;
+    invoke<unknown>("vc_hotkey_get")
+      .then((info) => {
+        if (cancelled) return;
+        const next = normalizeHotkey(info);
+        if (next) setHotkey(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [idle]);
+
+  useTauriListen<VcPhasePayload>("vc-state", (payload) => {
+    if (payload && typeof payload.phase === "string") {
+      dispatch({ type: "vc_phase", payload });
+    }
+  });
+  useTauriListen<{ turnId?: unknown; text?: unknown }>(
+    "vc-transcript-ready",
+    (p) => {
+      if (p && typeof p.turnId === "string" && typeof p.text === "string") {
+        dispatch({ type: "transcript", turnId: p.turnId, text: p.text });
+      }
+    },
+  );
+  useTauriListen<{
+    turnId?: unknown;
+    sessionId?: unknown;
+    text?: unknown;
+  }>("vc-turn-accepted", (p) => {
+    if (
+      p &&
+      typeof p.turnId === "string" &&
+      typeof p.sessionId === "string"
+    ) {
+      dispatch({
+        type: "turn_accepted",
+        turnId: p.turnId,
+        sessionId: p.sessionId,
+        text: typeof p.text === "string" ? p.text : "",
+      });
+    }
+  });
+  useTauriListen<{
+    turnId?: unknown;
+    reason?: unknown;
+    message?: unknown;
+    sessionId?: unknown;
+  }>("vc-turn-rejected", (p) => {
+    if (p && typeof p.turnId === "string" && typeof p.message === "string") {
+      dispatch({
+        type: "turn_rejected",
+        turnId: p.turnId,
+        reason: typeof p.reason === "string" ? p.reason : "rejected",
+        message: p.message,
+        sessionId: typeof p.sessionId === "string" ? p.sessionId : null,
+      });
+    }
+  });
+  useTauriListen<{ turnId?: unknown; message?: unknown }>(
+    "vc-turn-failed",
+    (p) => {
+      if (p && typeof p.turnId === "string" && typeof p.message === "string") {
+        dispatch({
+          type: "turn_failed",
+          turnId: p.turnId,
+          message: p.message,
+        });
+      }
+    },
+  );
+  useTauriListen<{
+    sessionId?: unknown;
+    seq?: unknown;
+    text?: unknown;
+  }>("bot-chat-delta", (p) => {
+    if (p && typeof p.sessionId === "string" && typeof p.text === "string") {
+      dispatch({
+        type: "bot_delta",
+        sessionId: p.sessionId,
+        seq: typeof p.seq === "number" ? p.seq : null,
+        text: p.text,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    id?: unknown;
+    name?: unknown;
+  }>("bot-tool", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "bot_tool",
+        sessionId: p.sessionId,
+        id: typeof p.id === "string" ? p.id : null,
+        name: typeof p.name === "string" ? p.name : null,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    id?: unknown;
+    name?: unknown;
+  }>("bot-tool-name", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "bot_tool",
+        sessionId: p.sessionId,
+        id: typeof p.id === "string" ? p.id : null,
+        name: typeof p.name === "string" ? p.name : null,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    id?: unknown;
+    name?: unknown;
+  }>("bot-tool-running", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "bot_tool",
+        sessionId: p.sessionId,
+        id: typeof p.id === "string" ? p.id : null,
+        name: typeof p.name === "string" ? p.name : null,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    id?: unknown;
+  }>("bot-tool-done", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "bot_tool_done",
+        sessionId: p.sessionId,
+        id: typeof p.id === "string" ? p.id : null,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    status?: unknown;
+    detail?: unknown;
+  }>("bot-turn-status", (p) => {
+    if (p && typeof p.sessionId === "string" && typeof p.status === "string") {
+      dispatch({
+        type: "bot_turn_status",
+        sessionId: p.sessionId,
+        status: p.status,
+        detail: typeof p.detail === "string" ? p.detail : null,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    text?: unknown;
+  }>("bot-chat-report", (p) => {
+    if (p && typeof p.sessionId === "string" && typeof p.text === "string") {
+      dispatch({
+        type: "bot_report",
+        sessionId: p.sessionId,
+        text: p.text,
+      });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    role?: unknown;
+    content?: unknown;
+  }>("bot-msg-upserted", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "bot_upserted",
+        sessionId: p.sessionId,
+        role: typeof p.role === "string" ? p.role : null,
+        content: typeof p.content === "string" ? p.content : null,
+      });
+    }
+  });
+
+  // 握手超时：transcript 到达后 8 秒内既无 accepted 也无 rejected → 错误兜底
+  useEffect(() => {
+    if (!state.handshakePending || !state.turnId || state.phase !== "sending") {
+      return;
+    }
+    const turnId = state.turnId;
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "handshake_timeout", turnId });
+    }, HANDSHAKE_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [state.handshakePending, state.turnId, state.phase]);
+
+  return { state, dispatch, hotkey };
+}

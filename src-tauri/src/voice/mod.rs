@@ -3,8 +3,9 @@
 //! 状态机（与设计 §4.3 对应；切片 1 的可落地子集）：
 //! `idle → recording → finalizing → idle`，任意态可 error / cancelled 回 idle。
 //! 事件统一走 `vc-state`（前端胶囊六态的依据）；转录完成后发
-//! `vc-transcript-ready`——前端把它当作一条待发送的指令文本（走聊天发送链，
-//! runner 的语音口径闸与差分反馈全部生效）。
+//! `vc-transcript-ready`（`{ turnId, text }`，浮窗据此绑定本轮与过滤迟到事件）
+//!——前端把它当作一条待发送的指令文本（走聊天发送链，runner 的语音口径闸
+//! 与差分反馈全部生效）。
 //!
 //! **切片边界**：`asr::transcribe` 在 DSP 落地前恒 Err（见 asr.rs）——按下 /
 //! 采集 / VAD / 事件链路全部真实可用，识别未就绪时胶囊转错误态并给出
@@ -22,6 +23,7 @@ use tauri::{AppHandle, Emitter};
 use crate::error::{CommandError, CommandResult};
 mod asr;
 mod audio;
+pub(crate) mod hotkey;
 pub(crate) mod models;
 pub(crate) mod permission;
 pub(crate) mod pill;
@@ -39,6 +41,14 @@ pub enum VcPhase {
     Finalizing,
     Error { code: String, message: String },
     Cancelled,
+}
+
+/// 识别完成事件载荷：turnId 标识本轮语音指令，浮窗按它过滤迟到事件
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VcTranscriptReady {
+    pub(crate) turn_id: String,
+    pub(crate) text: String,
 }
 
 struct Active {
@@ -112,6 +122,9 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
         emit_state(app, &phase);
         CommandError::Internal(message.to_string())
     }
+    // 每次按下把浮窗锚定到鼠标所在显示器（录音与回复期间不再随鼠标跳屏；
+    // 前置检查失败转错误态时卡片也出现在当前屏）
+    crate::voice::pill::anchor_to_cursor(app);
     if !crate::vc::config::vc_enabled_with(app) {
         return Err(precondition_fail(
             app,
@@ -230,7 +243,11 @@ fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase>
             Ok(finish(app, phase))
         }
         Ok(transcript) => {
-            let _ = app.emit("vc-transcript-ready", transcript);
+            let payload = VcTranscriptReady {
+                turn_id: uuid::Uuid::new_v4().to_string(),
+                text: transcript,
+            };
+            let _ = app.emit("vc-transcript-ready", payload);
             let phase = VcPhase::Idle;
             Ok(finish(app, phase))
         }
@@ -312,6 +329,17 @@ mod tests {
     #[test]
     fn max_record_window_matches_the_design() {
         assert_eq!(MAX_RECORD_SECS, 60);
+    }
+
+    /// 转录事件载荷带 turnId 与 text（浮窗按 turnId 过滤迟到事件）
+    #[test]
+    fn transcript_event_payload_carries_turn_id_and_text() {
+        let payload = VcTranscriptReady {
+            turn_id: "turn-1".into(),
+            text: "帮我打开计算器".into(),
+        };
+        let s = serde_json::to_string(&payload).expect("序列化");
+        assert_eq!(s, r#"{"turnId":"turn-1","text":"帮我打开计算器"}"#);
     }
 
     /// 接线守卫：语音命令必须注册进 invoke_handler

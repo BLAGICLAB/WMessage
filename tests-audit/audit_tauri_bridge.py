@@ -308,32 +308,57 @@ def emitted_events():
             backend.setdefault(name, f)
     frontend = {}
     for f, t in TS_SRC.items():
-        for m in re.finditer(r'(?<![\w.])emit(?:To)?\(\s*"([^"]+)"', t):
-            frontend.setdefault(m.group(1), f)
+        for name in frontend_emitted_names(t):
+            frontend.setdefault(name, f)
     return backend, frontend
 
 
+def frontend_emitted_names(text):
+    """前端 emit("evt", ...) 与 emitTo(target, "evt", ...) 的事件名。
+
+    emitTo 的首参是目标窗口（字面量或常量标识符），事件名在第二参。"""
+    names = [
+        m.group(1)
+        for m in re.finditer(r'(?<![\w.])emit\(\s*"([^"]+)"', text)
+    ]
+    names.extend(
+        m.group(1)
+        for m in re.finditer(
+            r'(?<![\w.])emitTo\(\s*(?:"[^"]*"|[A-Za-z_$][\w$]*)\s*,\s*"([^"]+)"',
+            text,
+        )
+    )
+    return names
+
+
 def listened_events():
+    """事件名 → 所有监听它的前端文件（多个组件可能各自订阅同一广播事件）。"""
     out = {}
+
+    def add(evt, f):
+        files = out.setdefault(evt, [])
+        if f not in files:
+            files.append(f)
+
     for f, t in TS_SRC.items():
         # 直接 listen<T>("evt", ...) 形式
         for m in re.finditer(r'\blisten(?:<[^>]*>)?\(\s*"([^"]+)"', t):
-            out.setdefault(m.group(1), f)
+            add(m.group(1), f)
         # useTauriListen<T>("evt", ...) 包装钩子：事件名是首参字面量
         for m in re.finditer(r'\buseTauriListen(?:<[^>]*>)?\(\s*"([^"]+)"', t):
-            out.setdefault(m.group(1), f)
+            add(m.group(1), f)
         # reg<T>("evt", ...)：会话级事件登记表（聊天面板的 reg 登记器——
         # 实时订阅与回放补齐共用同一批处理函数）。认不出它，
         # 「前端 listen 了却没人 emit」这条 FAIL 检查对半数会话事件就是空壳
         for m in re.finditer(r'\breg(?:<[^>]*>)?\(\s*"([^"]+)"', t):
-            out.setdefault(m.group(1), f)
+            add(m.group(1), f)
         # useTauriListen<T>(CONST_NAME, ...) 字面量常量名：去对应 lib 文件查 const 值
         for m in re.finditer(r'\buseTauriListen(?:<[^>]*>)?\(\s*([A-Z][A-Z0-9_]+)\b', t):
             const_name = m.group(1)
             resolved = resolve_string_constant(const_name)
             if resolved:
-                out.setdefault(resolved, f)
-    return out
+                add(resolved, f)
+    return {evt: sorted(files) for evt, files in out.items()}
 
 
 _STRING_CONST_CACHE = {}
@@ -417,9 +442,9 @@ def test_registered_but_uncalled_warn_only():
 def test_listened_events_have_emitter():
     backend, frontend = emitted_events()
     emitters = set(backend) | set(frontend)
-    bad = {e: f for e, f in listened_events().items() if e not in emitters}
+    bad = {e: fs for e, fs in listened_events().items() if e not in emitters}
     assert not bad, "前端 listen 了无人 emit 的事件：" + "; ".join(
-        f"{e}（{f}）" for e, f in sorted(bad.items())
+        f"{e}（{'、'.join(fs)}）" for e, fs in sorted(bad.items())
     )
 
 
@@ -468,6 +493,12 @@ def test_emitted_events_ignores_commented_emit():
     assert 'emit("e", "https://a.dev")' == strip_rs_comments('emit("e", "https://a.dev")')
 
 
+def test_frontend_emitted_names_parse_emit_and_emit_to():
+    """前端 emit("evt") 取事件名；emitTo(target, "evt") 的事件名在第二参"""
+    src = 'emit("alpha", 1); emitTo("vc-pill", "beta", 2); emitTo(TARGET_LABEL, "gamma", 3);'
+    assert frontend_emitted_names(src) == ["alpha", "beta", "gamma"]
+
+
 def test_recorded_event_names_reads_third_arg():
     """统一出口 emit_recorded(app, session_id, "evt", payload)：事件名在第 3 参"""
     src = '''
@@ -501,9 +532,9 @@ def test_listened_events_recognize_reg_registry():
     """
     out = listened_events()
     for evt in ("bot-skill-failed", "bot-turn-status", "bot-chat-delta"):
-        where = out.get(evt, "")
-        assert where.startswith("src/components/ChatPanel/"), (
-            f"{evt} 没被认成前端监听（现在登记在 {where or '未知文件'}）"
+        files = out.get(evt, [])
+        assert any(p.startswith("src/components/ChatPanel/") for p in files), (
+            f"{evt} 没被认成聊天面板的前端监听（现在登记在 {'、'.join(files) or '未知文件'}）"
         )
 
 

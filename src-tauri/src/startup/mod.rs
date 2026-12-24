@@ -8,6 +8,9 @@ mod commands;
 mod services;
 
 pub(crate) use commands::invoke_handler;
+#[cfg(test)]
+pub(crate) use services::app_shortcut;
+pub(crate) use services::is_reserved_app_shortcut;
 
 /// setup 入口：按原 setup 顺序依次执行各阶段。
 pub fn init(app: &tauri::App) {

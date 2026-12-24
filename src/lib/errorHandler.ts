@@ -52,6 +52,7 @@ export type CommandErrorCode =
   | "CONFIRM_TIMEOUT"
   | "CONFIRM_REJECTED"
   | "DOMAIN_RULE"
+  | "VC_HOTKEY_TAKEN"
   | "INTERNAL";
 
 /** 全部 code（顺序与 Rust `CommandErrorCode::ALL` 一致） */
@@ -79,6 +80,7 @@ export const ALL_COMMAND_ERROR_CODES: readonly CommandErrorCode[] = [
   "CONFIRM_TIMEOUT",
   "CONFIRM_REJECTED",
   "DOMAIN_RULE",
+  "VC_HOTKEY_TAKEN",
   "INTERNAL",
 ];
 
@@ -151,6 +153,8 @@ function hintForCode(code: string): string | null {
     case "DOMAIN_RULE":
       // 域规则：message 已带 [domain] 前缀，hint 只给通用下一步
       return "请按提示调整后重试；若反复失败请反馈日志";
+    case "VC_HOTKEY_TAKEN":
+      return "请换一个热键（可能与系统或其他应用冲突）";
     case "DB_ERROR":
     case "IO_ERROR":
       return "不可自动重试；请反馈日志（含操作步骤）";

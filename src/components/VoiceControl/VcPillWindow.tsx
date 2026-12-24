@@ -3,9 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { VcPill } from "./VcPill";
 
 /** 桌面浮窗入口（`index.html?window=vc-pill`）：在独立透明置顶小窗里渲染胶囊。
- *  内容尺寸随状态变化（待命圆钮 / 录音条 / 报错长条），用 ResizeObserver
- *  量出后把窗口收拢到内容大小，避免透明区域挡住桌面点击；点按胶囊唤回
- *  主窗口并深链设置页。 */
+ *  内容尺寸随状态变化（待命圆钮 / 录音条 / 文字卡片 / 报错卡片），用 ResizeObserver
+ *  量出后把窗口收拢到内容大小，避免透明区域挡住桌面点击；按钮命令统一在这里调用。 */
 export function VcPillWindow() {
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -35,6 +34,17 @@ export function VcPillWindow() {
       <VcPill
         onOpenSettings={() => {
           void invoke("vc_pill_open_settings").catch(() => {});
+        }}
+        onOpenMain={(sessionId) => {
+          void invoke("vc_pill_open_main", { sessionId: sessionId ?? null }).catch(
+            () => {},
+          );
+        }}
+        onCancel={() => {
+          void invoke("vc_cancel").catch(() => {});
+        }}
+        onStop={(sessionId) => {
+          void invoke("bot_stop", { sessionId }).catch(() => {});
         }}
       />
     </div>

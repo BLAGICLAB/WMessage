@@ -5,7 +5,7 @@
 
 ## 0. 批次总览
 
-> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。真机验证随真机批次。
+> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）。真机验证随真机批次。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -101,3 +101,23 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 批 2 之前，语音操控**没有可用的发起入口**：不产「看起来有开关但点了没反应」的半成品界面，前端（批 3）跟随批 2。
 - `ui_key`/`ui_scroll` 的平台注入（键码、滚轮）本机只能编译验证 + AX 冒烟；实机按键/滚动行为按批 4 验收卡一起跑。
 - 方案 §10 Phase 0 的实测项（截图耗时、树规模、模型一步延迟、抢占误报率）在批 4 真机阶段补。
+
+## 6. 两键热键与浮窗改造（阶段 A，2026-12-24）
+
+> 状态：**已实施**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。阶段 B（macOS `NSPanel` 非激活/全屏覆盖、Windows noactivate、同热键停止、真实波形/`vc-partial`）未做。
+
+**落地内容**：
+
+- **热键可配置**：新增 `src-tauri/src/voice/hotkey.rs`（平台默认两键：macOS `⌃V` / Windows `Ctrl+Q`；旧三键兼容预设 macOS `⌃⌘V` / Windows 与其它 `Ctrl+Alt+V`；单源 W/N/T 冲突校验 + 系统保留键拒绝 + 应用级警告；`vc-settings.json` 原子持久化；开启态事务注册/切换/回滚；`vc_hotkey_get` / `vc_hotkey_set`；审计 `vc.hotkey_change`）；`startup/services.rs` 抽出 W/N/T 单源供注册与校验共用；`lib.rs` 按当前 PTT 快捷键分发按下/松开；`vc/config.rs` 开关开启先注册热键再落 flag、关闭先删 flag 再注销；错误码 `VcHotkeyTaken`（Rust + TS `VC_HOTKEY_TAKEN`）；设置页新增热键卡片（当前键位、预设、录制改键、恢复默认、注册状态、警告/内联错误）。
+- **浮窗投影**：`voice/mod.rs` 的 `vc-transcript-ready` 改带 `turnId`；ChatPanel 接入 `{turnId,text}` 并把 `vc-turn-accepted/rejected/failed` 回执发给浮窗（`sendText` 三个预检分支 + `runChat` 入口守卫 + `full.busy` + `catch`）；`useVcPillState` reducer 订阅既有 `bot-*` 广播，按 `turnId`/`sessionId`/`seq` 过滤去重，工具事件映射动作人话字幕，终态后只收一次 assistant 终稿，8 秒握手超时兜底；`VcPill` 七态卡片（识别文字、执行字幕、固定 112px 回复区滚动、停止/取消/在主窗口查看/收起）；新增 `vc_pill_open_main { sessionId? }`。
+- **尺寸与多屏**：`voice/pill.rs` 上限 `420×420`；按下热键时按鼠标所在显示器锁定锚定屏，换屏强制重定位并重置 `LAST_SIZE`；固定回复区 + 前端仅阶段切换触发 `vc_pill_resize`；无显示器回落 `(20,20)`。
+
+**验收**：`bash scripts/test-fast.sh` ✅；`bash scripts/test-all.sh` ✅（cargo nextest 3033 passed / 14 skipped；vitest 150 文件 1536 passed；tests-audit 12 个 pytest + 4 个独立守卫脚本全过）；实机 macOS 验证记录见下；Windows 实机本机无法验证（如实声明：默认 `Ctrl+Q`、`RegisterHotKey` 冲突/松手轮询与多屏 DPI 需在 Windows 机器复核）。
+
+**实机 macOS 验证记录（2026-12-24，debug 构建 + Vite dev，隔离 `HOME=/tmp/wm-verify-home`，未改 live 数据）**：
+
+- 浮窗：预置 `vc-enabled.flag` 启动后右下角出现待命圆形胶囊（落在工作区右下角、Dock 上方）；按下注册的默认 `⌃V` 触发前置检查失败，胶囊切成错误条（`语音操控以「允许机器人操作桌面界面」为前置…`）并自动调整尺寸且保持右下角锚定；点按胶囊后主窗口带到前台并深链「设置 › 语音操控」，热键卡片随即可见。测试期间系统钥匙串授权弹窗按约定未代点（未影响上述全局热键与 WebView 交互验证）。
+- 热键：卡片默认显示当前 `⌃V·当前`、预设 `⌃Q` / `⌃⌘V`、恢复默认（`⌃V`），状态「已注册」，并显示应用级警告「`⌃V` 在终端里是 quoted-insert…」；点 `⌃Q` 后 `vc-settings.json` 落盘 `control+KeyQ`、日志 `vc.hotkey_change | hotkey=⌃Q`，旧键 `⌃V` 不再触发 PTT、新键 `⌃Q` 触发；重启应用后持久化 `⌃Q` 自动注册（`⌃V` 无反应、`⌃Q` 触发），卡片仍显示 `⌃Q·当前` 与流控警告；点「恢复默认（⌃V）」写回 `control+KeyV` 并切回 `⌃V` 生效。
+- 录制改键校验：`Ctrl+Alt+K` 内联报「只支持两键组合：一个修饰键 + 一个主键」、`Ctrl+Shift+K` 报「不支持 Shift 组合…」、`Ctrl+K` 报「`⌃K` 是 macOS 文本编辑快捷键」，三次均保留旧键 `⌃V`；`Ctrl+J` 接受并落盘 `control+KeyJ` + 审计 `vc.hotkey_change | hotkey=⌃J`，卡片显示 `⌃J` 已注册。
+- 关闭开关：「已开启」点按后 `vc-enabled.flag` 删除、审计 `vc.enable_toggle | enabled=false`、浮窗销毁、`⌃J` 不再触发 PTT。
+- 未实机覆盖（如实声明）：多显示器/混合 DPI 定位（本机仅单屏；锚定与换屏数学走单测）；真实语音转录→浮窗流式回复全链（需麦克风权限 + UI 自动化总开关 + 模型/LLM 会话，本轮以组件/reducer 测试覆盖七态、握手与事件投影，真机只验证到前置失败错误卡）；Windows 平台所有项（无法在本机执行）。

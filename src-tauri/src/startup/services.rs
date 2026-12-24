@@ -101,34 +101,55 @@ pub(super) fn init_services(app: &tauri::App) {
     }
 }
 
+/// 全局快捷键修饰键：macOS 用 Cmd+Ctrl（避开 Cmd+Shift+N 与 Finder 新建文件夹冲突），
+/// Windows/Linux 用 Ctrl+Alt（避开 Ctrl+Shift+N 与浏览器隐身窗口冲突）。
+/// 主窗口固定键与按住说话热键校验共用这一份平台口径。
+fn app_hotkey_mods() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::SUPER | Modifiers::CONTROL
+    } else {
+        Modifiers::CONTROL | Modifiers::ALT
+    }
+}
+
+const APP_HOTKEY_CODES: [Code; 3] = [Code::KeyW, Code::KeyN, Code::KeyT];
+
+/// 主窗口固定全局快捷键（W/N/T）的构造入口
+pub(crate) fn app_shortcut(code: Code) -> Shortcut {
+    Shortcut::new(Some(app_hotkey_mods()), code)
+}
+
+/// 该快捷键是否与主窗口固定热键（W/N/T）同值：注册与热键校验共用同一张表
+pub(crate) fn is_reserved_app_shortcut(sc: &Shortcut) -> bool {
+    APP_HOTKEY_CODES
+        .iter()
+        .any(|code| sc.matches(app_hotkey_mods(), *code))
+}
+
 /// 同步初始化（三）：全局快捷键注册、主窗口关闭隐藏、系统托盘。
 pub(super) fn init_ui(app: &tauri::App) {
     // 语音操控已开启时把桌面胶囊浮窗建起来（关闭时无操作；开关变更由
     // vc_set_enabled 触发的 pill::sync 负责）
     crate::voice::pill::sync(app.handle());
-    // 全局快捷键修饰键：macOS 用 Cmd+Ctrl（避开 Cmd+Shift+N 与 Finder 新建文件夹冲突），
-    // Windows/Linux 用 Ctrl+Alt（避开 Ctrl+Shift+N 与浏览器隐身窗口冲突）
-    let hotkey_mods = if cfg!(target_os = "macos") {
-        Modifiers::SUPER | Modifiers::CONTROL
-    } else {
-        Modifiers::CONTROL | Modifiers::ALT
-    };
 
-    // M5 全局快捷键：唤起/隐藏主窗口 + 快速新建任务（键位见 run() 顶部注释）。
+    // M5 全局快捷键：唤起/隐藏主窗口 + 快速新建任务 + 切换主题（键位见 run() 顶部注释）。
     // 容错：快捷键被其他应用占用时只记日志，绝不让 App 启动失败
     let shortcut = app.global_shortcut();
-    for (i, key) in [Code::KeyW, Code::KeyN, Code::KeyT, Code::KeyV]
-        .iter()
-        .enumerate()
-    {
-        if let Err(e) = shortcut.register(Shortcut::new(Some(hotkey_mods), *key)) {
+    for (key, label) in [
+        (Code::KeyW, "W（唤起主窗口）"),
+        (Code::KeyN, "N（快速新建）"),
+        (Code::KeyT, "T（切换主题）"),
+    ] {
+        if let Err(e) = shortcut.register(app_shortcut(key)) {
             log::warn!(
                 target: "shortcut",
-                "注册快捷键 {} 失败（可能被其他应用占用）：{e}",
-                ["W（唤起主窗口）", "N（快速新建）", "T（切换主题）", "V（按住说话）"][i]
+                "注册快捷键 {label} 失败（可能被其他应用占用）：{e}"
             );
         }
     }
+
+    // 按住说话热键：独立配置、仅功能开启时注册（失败记日志不阻塞启动）
+    crate::voice::hotkey::init(app.handle());
 
     // 主窗口「关闭」改为隐藏（托盘常驻：菜单与全局快捷键仍能把它唤回来，
     // 直接退出会连后台定时任务一起停掉）。

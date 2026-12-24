@@ -1401,3 +1401,48 @@ html.vc-pill-window body {
   overflow: hidden;
   user-select: none;
 }
+/* 浮窗回复区固定高度：流式追加不让窗口反复伸缩，长文在区内滚动 */
+.vc-pill-reply {
+  height: 112px;
+}
+.vc-pill-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.vc-pill-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vc-pill-anim {
+  animation: vc-pill-in 180ms var(--ease-out, ease-out);
+}
+@keyframes vc-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.vc-pill-rec-dot {
+  animation: vc-pill-pulse 1.4s ease-in-out infinite;
+}
+@keyframes vc-pill-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vc-pill-anim,
+  .vc-pill-rec-dot {
+    animation: none;
+  }
+}

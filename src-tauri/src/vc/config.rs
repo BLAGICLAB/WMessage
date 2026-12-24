@@ -43,8 +43,17 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
     let path = vc_flag_path(app);
     let before = vc_enabled_with(app);
     if enabled {
-        crate::ui::write_flag_file(&path, b"1")
-            .map_err(|e| CommandError::IoError(format!("写语音操控开关失败：{e}")))?;
+        // 先注册按住说话热键成功再写 flag：注册失败时开关保持关闭，
+        // 避免「已开启但按键不可用」的半截状态
+        if !before {
+            crate::voice::hotkey::ensure_registered(app)?;
+        }
+        if let Err(e) = crate::ui::write_flag_file(&path, b"1") {
+            if !before {
+                crate::voice::hotkey::unregister_current(app);
+            }
+            return Err(CommandError::IoError(format!("写语音操控开关失败：{e}")));
+        }
     } else {
         // 只吞 NotFound；权限 / 占用等失败必须上抛——否则盘上残留 flag，
         // vc_get_enabled 仍返回 true，与刚返回的「已禁用」自相矛盾
@@ -57,6 +66,8 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
                 )))
             }
         }
+        // flag 已删：注销按住说话热键（失败只记日志，保证关闭后不残留）
+        crate::voice::hotkey::unregister_current(app);
     }
     let after = vc_enabled_with(app);
     if before != after {

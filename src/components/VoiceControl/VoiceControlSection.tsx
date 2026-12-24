@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Mic } from "lucide-react";
+import { Mic, TriangleAlert } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
@@ -29,9 +29,51 @@ const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = {
 
 type Progress = { file: string; got: number; total: number };
 
-/** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 语音内核（模型下载）+
- *  前置状态（UI 总开关 / 麦克风权限）+ 口径说明。热键 / 遮蔽名单 / 操控模型 /
- *  诊断随内核收尾批次补全。 */
+type HotkeyPreset = { shortcut: string; display: string; label: string };
+
+/** 后端 vc_hotkey_get / vc_hotkey_set 的返回（camelCase 对齐） */
+type HotkeyInfo = {
+  shortcut: string;
+  display: string;
+  defaultShortcut: string;
+  defaultDisplay: string;
+  legacyShortcut: string;
+  legacyDisplay: string;
+  presets: HotkeyPreset[];
+  isDefault: boolean;
+  registered: boolean;
+  error: string | null;
+  warnings: string[];
+};
+
+/** 把键盘事件拼成与后端 Shortcut::from_str 兼容的组合字符串；
+ *  纯修饰键按键返回 null（继续等主键），主键名用 KeyboardEvent.code
+ *  （KeyQ / Digit1 / F5 / Space 等与后端 Code 名称一致）。 */
+function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
+  if (["Control", "Alt", "Shift", "Meta", "OS", "AltGraph"].includes(e.key)) {
+    return null;
+  }
+  if (!e.code) return null;
+  const mods: string[] = [];
+  if (e.shiftKey) mods.push("shift");
+  if (e.ctrlKey) mods.push("control");
+  if (e.altKey) mods.push("alt");
+  if (e.metaKey) mods.push("super");
+  return [...mods, e.code].join("+");
+}
+
+function isHotkeyInfo(v: unknown): v is HotkeyInfo {
+  return (
+    !!v &&
+    typeof v === "object" &&
+    "shortcut" in v &&
+    "display" in v &&
+    Array.isArray((v as { presets?: unknown }).presets)
+  );
+}
+
+/** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 按住说话热键 +
+ *  语音内核（模型下载）+ 前置状态（UI 总开关 / 麦克风权限）+ 口径说明。 */
 export function VoiceControlSection({
   vcEnabled,
   vcBusy,
@@ -51,6 +93,33 @@ export function VoiceControlSection({
   const [mic, setMic] = useState<MicPermission | null>(null);
   const [micBusy, setMicBusy] = useState(false);
   const [micError, setMicError] = useState("");
+  const [hotkey, setHotkey] = useState<HotkeyInfo | null>(null);
+  const [hotkeyBusy, setHotkeyBusy] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState("");
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+
+  const refreshHotkey = async () => {
+    try {
+      const info = await invoke<HotkeyInfo>("vc_hotkey_get");
+      if (isHotkeyInfo(info)) setHotkey(info);
+    } catch (e) {
+      handleCommandError(e, "vc_hotkey_get", { silent: true });
+    }
+  };
+
+  const applyHotkey = async (shortcut: string) => {
+    setHotkeyBusy(true);
+    setHotkeyError("");
+    try {
+      const next = await invoke<HotkeyInfo>("vc_hotkey_set", { shortcut });
+      if (isHotkeyInfo(next)) setHotkey(next);
+      setRecordingHotkey(false);
+    } catch (e) {
+      setHotkeyError(formatCommandError(e));
+    } finally {
+      setHotkeyBusy(false);
+    }
+  };
 
   const refresh = async () => {
     try {
@@ -107,6 +176,37 @@ export function VoiceControlSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vcEnabled, mic]);
 
+  // 热键状态随开关变化刷新（开启后后端注册热键；注册失败时 error 可见）
+  useEffect(() => {
+    void refreshHotkey();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vcEnabled]);
+
+  // 录制态：捕获窗口级按键组合交给后端校验，Esc 退出录制
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        setRecordingHotkey(false);
+        return;
+      }
+      if (e.repeat || hotkeyBusy) return;
+      const combo = comboFromKeyboardEvent(e);
+      if (!combo) return;
+      void applyHotkey(combo);
+    };
+    const onBlur = () => setRecordingHotkey(false);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recordingHotkey, hotkeyBusy]);
+
   useTauriListen<Progress>("vc-model-progress", (p) => setProgress(p));
 
   const download = async (key: string) => {
@@ -139,9 +239,11 @@ export function VoiceControlSection({
               开启语音操控
             </p>
             <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
-              按住热键（默认 ⌘/Ctrl+Alt+V）对前台应用说话，机器人读取该窗口的
-              界面内容并替你点击、输入。发送、支付、删除类动作每次都会弹窗确认；
-              桌面右下角会出现语音胶囊浮窗，关闭本开关胶囊即退出。默认关闭。
+              按住热键（当前{" "}
+              {hotkey ? hotkey.display : "键位见下方热键卡片"}）对前台应用说话，
+              机器人读取该窗口的界面内容并替你点击、输入。发送、支付、删除类动作
+              每次都会弹窗确认；桌面右下角会出现语音胶囊浮窗，关闭本开关胶囊即退出。
+              默认关闭。
             </p>
           </div>
           <button
@@ -214,6 +316,109 @@ export function VoiceControlSection({
             </p>
           )}
         </div>
+      </div>
+
+      <div className="nm-card space-y-3 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[var(--t2)]">
+              按住说话热键
+            </p>
+            <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
+              两键组合：一个修饰键 + 一个主键；旧三键保留为兼容预设。默认键位避开
+              macOS / Windows 系统快捷键；应用级冲突无法穷举，注册失败会保留旧键位。
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {hotkey && (
+              <kbd className="nm-inset rounded px-2 py-1 text-sm font-medium text-[var(--t1)]">
+                {hotkey.display}
+              </kbd>
+            )}
+            <button
+              className="btn-sm-action nm-outset"
+              onClick={() => {
+                setHotkeyError("");
+                setRecordingHotkey((r) => !r);
+              }}
+              disabled={hotkeyBusy}
+            >
+              {recordingHotkey ? "取消" : "修改"}
+            </button>
+          </div>
+        </div>
+
+        {recordingHotkey && (
+          <p className="text-xs leading-5 text-[var(--t4)]" role="status">
+            请直接按下新的组合键（例如 Ctrl/⌘ + 字母）；只按修饰键会继续等待，
+            Esc 取消录入。
+          </p>
+        )}
+
+        {hotkey ? (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hotkey.presets.map((p) => {
+                const active = p.shortcut === hotkey.shortcut;
+                return (
+                  <button
+                    key={p.shortcut}
+                    className={`btn-sm-action ${active ? "nm-inset" : "nm-outset"}`}
+                    onClick={() => void applyHotkey(p.shortcut)}
+                    disabled={hotkeyBusy || active}
+                    title={p.label}
+                  >
+                    {p.display}
+                    {active ? " · 当前" : ""}
+                  </button>
+                );
+              })}
+              <button
+                className="btn-sm-action nm-outset"
+                onClick={() => void applyHotkey(hotkey.defaultShortcut)}
+                disabled={hotkeyBusy || hotkey.isDefault}
+              >
+                恢复默认（{hotkey.defaultDisplay}）
+              </button>
+            </div>
+            <div className="space-y-1 text-xs">
+              {vcEnabled && hotkey.registered && !hotkey.error && (
+                <p className="text-[var(--t5)]">
+                  状态：已注册（按住说话、松开识别并发送到当前会话）
+                </p>
+              )}
+              {!vcEnabled && (
+                <p className="text-[var(--t5)]">
+                  状态：功能关闭时不占用热键，开启后自动注册
+                </p>
+              )}
+              {vcEnabled && !hotkey.registered && !hotkey.error && (
+                <p className="text-[var(--t5)]">
+                  状态：尚未注册（可改键重试，或关闭后重新开启）
+                </p>
+              )}
+              {hotkey.warnings.map((w) => (
+                <p key={w} className="flex items-start gap-1 leading-5 text-[var(--t5)]">
+                  <TriangleAlert size={12} aria-hidden className="mt-1 shrink-0" />
+                  <span>{w}</span>
+                </p>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-[var(--t5)]">读取热键设置中…</p>
+        )}
+
+        {hotkey?.error && (
+          <p className="text-xs leading-5 text-[var(--t5)]" role="alert">
+            热键被占用或注册失败：{hotkey.error}
+          </p>
+        )}
+        {hotkeyError && (
+          <p className="text-xs leading-5 text-[var(--t5)]" role="alert">
+            {hotkeyError}
+          </p>
+        )}
       </div>
 
       <div className="nm-card space-y-3 p-4">

@@ -8,6 +8,12 @@ import { useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
+import {
+  emitVcTurnAccepted,
+  emitVcTurnFailed,
+  emitVcTurnRejected,
+  type VcVoiceTurn,
+} from "../VoiceControl/vcBridge";
 import { newMsgId } from "../../lib/msgId";
 import type { BotHistoryRow } from "../../lib/botHistory";
 import type { Msg, ReasoningLevel, Session, TaskRef } from "./types";
@@ -250,10 +256,32 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
   const runChat = async (
     history: Msg[],
     renameText?: string,
-    opts?: { optimistic?: boolean },
+    opts?: { optimistic?: boolean; voiceTurn?: VcVoiceTurn },
   ) => {
     const sid = sessionId;
-    if (!sid || streamState.isInflight(sid)) return;
+    const voiceTurn = opts?.voiceTurn;
+    if (!sid) {
+      if (voiceTurn) {
+        emitVcTurnRejected({
+          turnId: voiceTurn.turnId,
+          reason: "no_session",
+          message: "先打开一个聊天会话，再使用语音操控",
+          sessionId: null,
+        });
+      }
+      return;
+    }
+    if (streamState.isInflight(sid)) {
+      if (voiceTurn) {
+        emitVcTurnRejected({
+          turnId: voiceTurn.turnId,
+          reason: "busy",
+          message: "本对话正在回复中，可先停止本条或切换对话",
+          sessionId: sid,
+        });
+      }
+      return;
+    }
     enterChat(sid);
     // 新的回合开始：上一轮的停止反馈作废（它说的是上一轮的事）
     setStopNotice(null);
@@ -279,7 +307,16 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
     // RE-1 推理强度：生效档位 = 本会话覆盖 ?? 后台默认（具体值传后端，
     // 覆盖本身只存前端内存，不回写 bot-config.json）
     const effort = effortBySession.get(sid) ?? effortBase;
+    let voiceAccepted = false;
     try {
+      if (voiceTurn) {
+        emitVcTurnAccepted({
+          turnId: voiceTurn.turnId,
+          sessionId: sid,
+          text: voiceTurn.text,
+        });
+        voiceAccepted = true;
+      }
       // 真源化：用户行由后端落库（busy 拒答零落行），前端只发本轮意图 +
       // 乐观行的预生成 id；上下文由后端从库里重建，前端不再全量快照。
       // 回合开始即落库的旧兜底（11-03 修复）由后端「guard 过了就落行」接替
@@ -299,6 +336,14 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
       // 会话锁被占（别的回合在跑）：本轮压根没跑，full.text 是拒答文案。
       // 当成模型答复落库 = 给用户发了一条假答复，还进了下一轮上下文。
       if (full.busy) {
+        if (voiceTurn) {
+          emitVcTurnRejected({
+            turnId: voiceTurn.turnId,
+            reason: "busy",
+            message: "当前对话正在回复中",
+            sessionId: sid,
+          });
+        }
         if (sessionIdRef.current === sid) {
           // 先 reset 摘掉本轮塞的空占位气泡（它带 streaming，活体指示会一直亮），
           // 再补提示——顺序反了提示会被 reset 冲掉。
@@ -347,7 +392,11 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
         streamState.metaOf(sid)?.text ||
         viewMsgs[viewMsgs.length - 1]?.content ||
         "";
-      const note = `⚠️ ${formatCommandError(e)}`;
+      const reasonText = formatCommandError(e);
+      if (voiceTurn && voiceAccepted) {
+        emitVcTurnFailed({ turnId: voiceTurn.turnId, message: reasonText });
+      }
+      const note = `⚠️ ${reasonText}`;
       // 看门狗判死已往气泡里写过一轮失败文案时不再叠第二条（partial 回落
       // 到视图末条时会把它带上）
       const alreadyNoted = partial.includes("长时间无任何流式事件");
