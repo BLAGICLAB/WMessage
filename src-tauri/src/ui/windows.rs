@@ -11,6 +11,10 @@
 
 use windows::core::GUID;
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -28,7 +32,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowRect, SetCursorPos, SetForegroundWindow, ShowWindow,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_RESTORE,
 };
 
 use super::{NodeIdentity, UiNode, UiWindow};
@@ -584,4 +589,96 @@ pub fn scroll_window(
         ));
     }
     Ok(())
+}
+
+// windows 0.61 未暴露 user32 的 PrintWindow（Storage::Xps 里只有同名的别的
+// 函数）——按原生签名自行声明；user32.lib 随 WindowsAndMessaging 特性链接。
+// flags 用 u32（PW_RENDERFULLCONTENT 的类型）
+extern "system" {
+    fn PrintWindow(
+        hwnd: HWND,
+        hdc: windows::Win32::Graphics::Gdi::HDC,
+        flags: u32,
+    ) -> windows::core::BOOL;
+}
+
+/// 截取一个窗口，返回 PNG 字节（内存直通，不落盘）。
+///
+/// PrintWindow + PW_RENDERFULLCONTENT（走 DWM 合成内容，窗口被部分遮挡也能
+/// 截到内容区；个别老窗口不支持时产物为空，如实报错交调用方降级）。
+/// GDI 拿到的是 32bpp BGRA、alpha 未定义——转 RGBA 时统一补成 255（不透明），
+/// PNG 编码交给调用方统一的缩放与编码路径。
+pub fn capture_window_png(window_id: &str) -> Result<Vec<u8>, String> {
+    let hwnd = parse_hwnd(window_id)?;
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }
+        .map_err(|e| format!("读不到窗口尺寸（窗口已关闭？）：{e}"))?;
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+
+    let hdc_win = unsafe { GetWindowDC(Some(hwnd)) };
+    if hdc_win.is_invalid() {
+        return Err("拿不到窗口设备上下文".to_string());
+    }
+    // 手动成对释放（GDI 句柄泄漏会拖垮整个进程的图形资源，ExitGuard 模式
+    // 在这里套不进错误路径，全用显式清理 + map_err 前置）
+    let result = (|| {
+        let hdc_mem = unsafe { CreateCompatibleDC(Some(hdc_win)) };
+        if hdc_mem.is_invalid() {
+            return Err("创建内存设备上下文失败".to_string());
+        }
+        let hbmp = unsafe { CreateCompatibleBitmap(hdc_win, w, h) };
+        if hbmp.is_invalid() {
+            return Err("创建截图位图失败".to_string());
+        }
+        let old = unsafe { SelectObject(hdc_mem, hbmp.into()) };
+        let printed = unsafe { PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT) };
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biWidth: w,
+            biHeight: -h, // 负高 = 自上而下的行序
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0u32, // BI_RGB
+            biSizeImage: (w * h * 4) as u32,
+            ..Default::default()
+        };
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let got = unsafe {
+            GetDIBits(
+                hdc_mem,
+                hbmp,
+                0,
+                h as u32,
+                Some(buf.as_mut_ptr().cast()),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe {
+            SelectObject(hdc_mem, old);
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(hdc_mem);
+        }
+        if !printed.as_bool() || got == 0 {
+            return Err("窗口截图失败（PrintWindow 不支持或读回为空）".to_string());
+        }
+        // BGRA → RGBA（alpha 未定义，统一补 255）
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        let img = match image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+            Some(i) => i,
+            None => return Err("窗口截图像素缓冲尺寸不符".to_string()),
+        };
+        let mut cur = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cur, image::ImageFormat::Png)
+            .map_err(|e| format!("PNG 编码失败：{e}"))?;
+        Ok(cur.into_inner())
+    })();
+    unsafe {
+        ReleaseDC(Some(hwnd), hdc_win);
+    }
+    result
 }

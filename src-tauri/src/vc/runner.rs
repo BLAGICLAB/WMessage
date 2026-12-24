@@ -29,6 +29,8 @@ struct VcTurnGuard(String);
 impl Drop for VcTurnGuard {
     fn drop(&mut self) {
         crate::vc::unregister_vc_session(&self.0);
+        // 残留截图兜底：正常路径由发送链 take（读后即焚），错误路径在这里清
+        context::discard_pending_shot(&self.0);
     }
 }
 
@@ -48,6 +50,16 @@ pub(crate) async fn prepare_vc_turn<R: tauri::Runtime>(
     let ctx = context::assemble().await?;
     crate::vc::register_vc_session(session_id);
     crate::vc::reset_turn_budget(session_id);
+    if let Some(png) = &ctx.screenshot_png {
+        context::stage_pending_shot(session_id, png.clone());
+    } else {
+        crate::audit::write_event(
+            app,
+            crate::audit::AuditLevel::Info,
+            "vc.capture_skipped",
+            &[("session", session_id.to_string())],
+        );
+    }
     crate::audit::write_event(
         app,
         crate::audit::AuditLevel::Info,

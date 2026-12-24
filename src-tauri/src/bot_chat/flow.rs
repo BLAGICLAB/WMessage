@@ -703,6 +703,35 @@ pub(super) async fn bot_chat_guarded(
         &contents,
         injection.as_deref(),
     ));
+    // 语音操控：本轮的屏幕上下文截图（内存直通，读后即焚）。runner 在发起
+    // 前把前台窗口截图暂存进 vc 的槽，这里取走并并进末条用户消息；未登记
+    // 会话槽为空，普通聊天零开销。看屏口径见
+    // docs/VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md §4。
+    if origin == TurnOrigin::User {
+        if let Some(png) =
+            crate::vc::context::take_pending_shot(session_id.as_deref().unwrap_or(""))
+        {
+            if let Some(part) = image_part_from_png_bytes(&png) {
+                let last_user = msgs
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"));
+                if let Some(text) = last_user
+                    .as_ref()
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_str())
+                    .map(|s| s.to_string())
+                {
+                    if let Some(m) = last_user {
+                        m["content"] = serde_json::json!([
+                            {"type": "text", "text": text},
+                            part
+                        ]);
+                    }
+                }
+            }
+        }
+    }
     // L2 落点 · 子任务回报（设计 §3.7「下一轮 assemble 检查」）：父 agent 派出去的
     // 子任务，终态的在这里打包成一段注入，在途的只报计数。放最后是刻意的——
     // 模型对本轮末尾的内容权重最高，而回报正是「此刻新增」的信息。

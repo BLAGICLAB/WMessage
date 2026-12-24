@@ -113,6 +113,19 @@ pub(super) fn attach_images_in(
     (v, skipped)
 }
 
+/// PNG 字节 → OpenAI image_url content part（data URL）。语音操控的内存直通
+/// 路径用（截图不落盘、不经过文件路径白名单）；与 image_part_from_file 同上限。
+pub(crate) fn image_part_from_png_bytes(bytes: &[u8]) -> Option<serde_json::Value> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let b64 = B64.encode(bytes);
+    Some(serde_json::json!({
+        "type": "image_url",
+        "image_url": {"url": format!("data:image/png;base64,{b64}")}
+    }))
+}
+
 /// 单个图片文件 → OpenAI image_url content part（data URL）。
 /// 工具图片回传（screenshot）与附件链路共用同上限/同 mime 表；
 /// 不做白名单校验（调用方是工具自身产物，非用户不可信输入）。

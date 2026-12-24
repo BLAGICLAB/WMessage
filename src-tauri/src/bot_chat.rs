@@ -805,7 +805,7 @@ pub(crate) use input::{normalize_user_input, strip_think_blocks};
 #[cfg(test)]
 use media::attach_images_in;
 pub(crate) use media::image_part_from_file;
-use media::{attach_images, image_attach_indices};
+use media::{attach_images, image_attach_indices, image_part_from_png_bytes};
 #[cfg(test)]
 use report::report_turn_history_from_rows;
 pub(crate) use report::{report_subagent_result, ReportOutcome};

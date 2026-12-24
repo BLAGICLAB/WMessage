@@ -336,6 +336,20 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
 }
 
+/// 屏幕录制授权预检（ui 的窗口截图复用同一口径，不产第二份预检实现）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn screen_capture_permitted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: 无参数纯查询 C 函数，只读授权状态，无内存与句柄副作用
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn platform_capture(out: &std::path::Path) -> Result<(), String> {
     // 官方 CLI：-x 静音；无窗口参数 = 主显示器全屏。

@@ -690,6 +690,28 @@ pub fn scroll_window(
     }
 }
 
+/// 截取一个窗口，返回 PNG 字节（语音操控的屏幕上下文；内存直通不落盘）
+///
+/// macOS 走系统窗口号 + `screencapture -l`（需屏幕录制授权预检）；Windows 走
+/// PrintWindow（无需授权，受目标窗口自身保护机制限制）。
+pub fn capture_window_png(window_id: &str, title: &str) -> Result<Vec<u8>, String> {
+    reject_own_window(window_id)?;
+    #[cfg(target_os = "macos")]
+    {
+        macos::capture_window_png(window_id, title)
+    }
+    #[cfg(windows)]
+    {
+        let _ = title;
+        windows::capture_window_png(window_id)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (window_id, title);
+        Err("当前平台不支持 UI 自动化".into())
+    }
+}
+
 /// 屏幕像素坐标 → MOUSEEVENTF_ABSOLUTE 用的 0-65535 归一化值
 ///
 /// SendInput 的绝对鼠标坐标不是像素，是「虚拟桌面宽高的 65536 分之一」。把像素
@@ -992,6 +1014,7 @@ mod tests {
             ("press_node", "pub fn press_node("),
             ("focus_node", "pub fn focus_node("),
             ("scroll_window", "pub fn scroll_window("),
+            ("capture_window_png", "pub fn capture_window_png("),
         ] {
             assert!(
                 fn_body(src, marker).contains("reject_own_window("),

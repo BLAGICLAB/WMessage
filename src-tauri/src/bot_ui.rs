@@ -356,6 +356,42 @@ async fn trace_shot(app: &AppHandle, tag: &str) -> Option<PathBuf> {
     }
 }
 
+/// 语音会话的动作后反馈（docs/VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md
+/// §4.1）：树语义差分优先——差分文本比一张截图
+/// 便宜一个量级，模型直接拿到「点了之后界面上什么变了」；树看不出变化（纯
+/// 视觉变化或动作没生效）才补 settle 终帧截图（落 AI_Gen_Files，路径进
+/// images 给模型视觉确认）。普通聊天（vc=false）零开销，行为与批 1 一致。
+/// pre_tree 是动作前的树快照（动作后重读一棵与它 diff）。
+async fn vc_action_feedback(
+    app: &AppHandle,
+    vc: bool,
+    window_id: &str,
+    title: &str,
+    pre_tree: Option<Vec<UiNode>>,
+) -> (String, Vec<String>) {
+    if !vc {
+        return (String::new(), Vec::new());
+    }
+    let post = crate::vc::context::snapshot_tree(window_id).await;
+    let (diff, png) = crate::vc::context::action_feedback(
+        window_id,
+        title,
+        pre_tree.as_deref(),
+        post.as_deref().unwrap_or(&[]),
+    )
+    .await;
+    let mut images = Vec::new();
+    if let Some(png) = png {
+        if let Ok(dir) = crate::db::gen_dir(app) {
+            let path = dir.join(format!("wm-ui-vc-settle-{}.png", crate::db::now_ms()));
+            if std::fs::write(&path, &png).is_ok() {
+                images.push(path.display().to_string());
+            }
+        }
+    }
+    (diff, images)
+}
+
 // ── 工具 ───────────────────────────────────────────────────────────────────
 
 /// list_windows：列出可接管的窗口
@@ -580,6 +616,12 @@ pub async fn tool_ui_click(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
+    let pre_tree = if vc {
+        crate::vc::context::snapshot_tree(&window_id).await
+    } else {
+        None
+    };
     let click_res = tauri::async_runtime::spawn_blocking({
         let node_id = node.id.clone();
         move || with_inject_lock(|| crate::ui::press_node(&node_id, &identity))
@@ -612,7 +654,22 @@ pub async fn tool_ui_click(
             if let Some(a) = &after {
                 text.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            ToolResult::ok(text, Vec::new())
+            let (vc_diff, vc_images) =
+                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+            if !vc_diff.is_empty() {
+                text.push('\n');
+                text.push_str(vc_diff.trim_end());
+            }
+            for p in &vc_images {
+                text.push_str(&format!(
+                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
+                ));
+            }
+            if vc_images.is_empty() {
+                ToolResult::ok(text, Vec::new())
+            } else {
+                ToolResult::ok_with_images(text, Vec::new(), vc_images)
+            }
         }
         Err(e) => ToolResult::error(format!("点击失败：{e}"), Vec::new()),
     }
@@ -704,6 +761,12 @@ pub async fn tool_ui_type(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
+    let pre_tree = if vc {
+        crate::vc::context::snapshot_tree(&window_id).await
+    } else {
+        None
+    };
     let node_id = node.id.clone();
     let typed = text.clone();
     let wid = window_id.clone();
@@ -746,7 +809,22 @@ pub async fn tool_ui_type(
             if let Some(a) = &after {
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            ToolResult::ok(out, Vec::new())
+            let (vc_diff, vc_images) =
+                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+            if !vc_diff.is_empty() {
+                out.push('\n');
+                out.push_str(vc_diff.trim_end());
+            }
+            for p in &vc_images {
+                out.push_str(&format!(
+                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
+                ));
+            }
+            if vc_images.is_empty() {
+                ToolResult::ok(out, Vec::new())
+            } else {
+                ToolResult::ok_with_images(out, Vec::new(), vc_images)
+            }
         }
         Err(e) => ToolResult::error(format!("输入失败：{e}"), Vec::new()),
     }
@@ -892,6 +970,12 @@ pub async fn tool_ui_key(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
+    let pre_tree = if vc {
+        crate::vc::context::snapshot_tree(&window_id).await
+    } else {
+        None
+    };
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         with_inject_lock(|| {
@@ -920,7 +1004,22 @@ pub async fn tool_ui_key(
             if let Some(a) = &after {
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            ToolResult::ok(out, Vec::new())
+            let (vc_diff, vc_images) =
+                vc_action_feedback(app, vc, &window_id, &w.title, pre_tree).await;
+            if !vc_diff.is_empty() {
+                out.push('\n');
+                out.push_str(vc_diff.trim_end());
+            }
+            for p in &vc_images {
+                out.push_str(&format!(
+                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
+                ));
+            }
+            if vc_images.is_empty() {
+                ToolResult::ok(out, Vec::new())
+            } else {
+                ToolResult::ok_with_images(out, Vec::new(), vc_images)
+            }
         }
         Err(e) => ToolResult::error(format!("按键失败：{e}"), Vec::new()),
     }

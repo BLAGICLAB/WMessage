@@ -214,6 +214,8 @@ windows = { version = "0.61", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
+    # 窗口截图（语音操控）：PrintWindow / GetWindowDC / GetDIBits
+    "Win32_Graphics_Gdi",
 ] }
 
 [patch.crates-io]

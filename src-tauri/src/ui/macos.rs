@@ -605,6 +605,171 @@ pub fn scroll_window(
     Ok(())
 }
 
+// ── 窗口截图（语音操控的屏幕上下文；内存直通，不落盘）──────────────────────
+
+// CF 底层访问（绑定层没给 CFDictionary 的类型化读取，按裸 FFI 补齐；
+// 只读遍历窗口信息字典，无副作用）
+extern "C" {
+    fn CFArrayGetCount(array: *const objc2_core_foundation::CFArray) -> isize;
+    fn CFArrayGetValueAtIndex(
+        array: *const objc2_core_foundation::CFArray,
+        idx: isize,
+    ) -> *const objc2_core_foundation::CFType;
+    fn CFDictionaryGetValue(
+        dict: *const objc2_core_foundation::CFType,
+        key: *const objc2_core_foundation::CFType,
+    ) -> *const objc2_core_foundation::CFType;
+    fn CFNumberGetValue(
+        number: *const objc2_core_foundation::CFType,
+        the_type: isize,
+        value_ptr: *mut i64,
+    ) -> bool;
+    fn CFStringCompare(
+        a: *const objc2_core_foundation::CFType,
+        b: *const objc2_core_foundation::CFType,
+        flags: usize,
+    ) -> isize;
+}
+
+/// kCFNumberSInt64Type
+const CF_NUMBER_SINT64: isize = 4;
+/// kCFCompareEqualTo（CFStringCompare 返回值）
+const CF_COMPARE_EQUAL: isize = 0;
+
+/// 系统窗口列表里按「pid + 窗口名」定位系统窗口号（`screencapture -l` 要的是
+/// CGWindowID，不是 AX 树里的 `pid:下标`）。
+///
+/// 读窗口名（kCGWindowName）需要屏幕录制授权——调用方先做预检。匹配策略：
+/// 名字精确匹配优先；该 pid 在屏窗口唯一时退化为按 pid 取（AX 标题与
+/// CGWindowName 偶有出入，唯一窗口时取错的风险可接受；多窗口则宁可失败，
+/// 交由调用方降级为纯树文本）。
+fn cg_window_id_for(pid: u32, title: &str) -> Option<u32> {
+    use objc2_core_foundation::{CFArray, CFType};
+    use objc2_core_graphics::{
+        kCGNullWindowID, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID, CGWindowListOption,
+    };
+
+    unsafe {
+        let list = objc2_core_graphics::CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly,
+            kCGNullWindowID,
+        )?;
+        let list_ref: &CFArray = &list;
+        let n = CFArrayGetCount(list_ref);
+        let pid_key: &CFType = kCGWindowOwnerPID;
+        let name_key: &CFType = kCGWindowName;
+        let num_key: &CFType = kCGWindowNumber;
+
+        let mut pid_match: Option<u32> = None;
+        let mut pid_match_count = 0usize;
+        for i in 0..n {
+            let dict = CFArrayGetValueAtIndex(list_ref, i);
+            if dict.is_null() {
+                continue;
+            }
+            let pid_val = CFDictionaryGetValue(dict, pid_key);
+            if pid_val.is_null() {
+                continue;
+            }
+            let mut win_pid: i64 = 0;
+            if !CFNumberGetValue(pid_val, CF_NUMBER_SINT64, &mut win_pid) {
+                continue;
+            }
+            if win_pid != pid as i64 {
+                continue;
+            }
+            let mut win_num: i64 = 0;
+            let num_val = CFDictionaryGetValue(dict, num_key);
+            if num_val.is_null()
+                || !CFNumberGetValue(num_val, CF_NUMBER_SINT64, &mut win_num)
+                || win_num <= 0
+                || win_num > u32::MAX as i64
+            {
+                continue;
+            }
+            // 名字精确匹配（窗口名可能缺：kCGWindowName 缺授权或窗口无名）
+            let name_val = CFDictionaryGetValue(dict, name_key);
+            if !name_val.is_null() {
+                let name_cf: &CFType = &*name_val;
+                let title_cf: &CFType = &cfstr(title);
+                if CFStringCompare(name_cf, title_cf, 0) == CF_COMPARE_EQUAL {
+                    return Some(win_num as u32);
+                }
+            }
+            pid_match_count += 1;
+            if pid_match.is_none() {
+                pid_match = Some(win_num as u32);
+            }
+        }
+        if pid_match_count == 1 {
+            pid_match
+        } else {
+            None
+        }
+    }
+}
+
+/// 截取一个窗口，返回 PNG 字节（内存直通，不落盘）。
+///
+/// `screencapture -l <窗口号>` 只截该窗口。临时文件走系统临时目录、读完即删
+/// ——PNG 产物在内存里，落盘的只有瞬时的中间文件（用户私有临时目录），
+/// 模型可见的内容始终只进内存。
+pub fn capture_window_png(window_id: &str, title: &str) -> Result<Vec<u8>, String> {
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    if !crate::bot_desktop::screen_capture_permitted() {
+        return Err(crate::bot::permission_gap_notice("「屏幕录制」"));
+    }
+    let Some((pid_str, _)) = window_id.split_once(':') else {
+        return Err(format!("窗口 id 格式不对：{window_id}"));
+    };
+    let pid: u32 = pid_str
+        .parse()
+        .map_err(|_| format!("窗口 id 的 pid 段无法解析：{window_id}"))?;
+    let cgid = cg_window_id_for(pid, title).ok_or_else(|| {
+        "没找到与该窗口匹配的系统窗口（名字刚变过或同名窗口多个）——本轮降级为只用界面树文本"
+            .to_string()
+    })?;
+    let tmp = std::env::temp_dir().join(format!(
+        "wm-vc-shot-{}-{}.png",
+        std::process::id(),
+        crate::db::now_ms()
+    ));
+    let status = std::process::Command::new("screencapture")
+        .args(["-x", "-l", &cgid.to_string()])
+        .arg(&tmp)
+        .status()
+        .map_err(|e| format!("启动 screencapture 窗口截图失败：{e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("screencapture 窗口截图退出码 {status}"));
+    }
+    let bytes = std::fs::read(&tmp).map_err(|e| format!("读窗口截图失败：{e}"));
+    let _ = std::fs::remove_file(&tmp);
+    let bytes = bytes?;
+    if bytes.is_empty() {
+        return Err("窗口截图产物为空（屏幕录制授权可能刚被撤走）".to_string());
+    }
+    Ok(bytes)
+}
+
+/// 真实窗口截图冒烟（macOS）：对当前前台窗口截一张，验「CGWindowID 定位 +
+/// screencapture -l」这条路真能通。依赖「辅助功能」与「屏幕录制」两项授权。
+/// 手动跑：cargo test --lib ui::macos -- --ignored --nocapture
+#[test]
+#[ignore = "真实窗口截图冒烟（依赖屏幕录制授权，手动跑）"]
+fn macos_window_capture_smoke() {
+    let wins = list_windows().expect("列窗口应成功");
+    let win = wins
+        .iter()
+        .find(|w| w.focused)
+        .expect("应读到前台窗口（没有就把某个应用点一下再跑）");
+    let png = capture_window_png(&win.id, &win.title).expect("窗口截图应成功");
+    println!("{} | {} | {} bytes", win.id, win.title, png.len());
+    assert!(!png.is_empty(), "窗口截图产物为空——先确认屏幕录制授权");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
