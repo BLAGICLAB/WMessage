@@ -29,9 +29,10 @@
 | 阿里 Qwen3.8-Omni-Flash-Realtime | 文本 / 图片 / 流式音视频输入，`semantic_vad`，可挂函数调用 | WebSocket / WebRTC | A [10] |
 | Microsoft Copilot Vision | 用户主动开启的屏幕共享（连续） | 只读——「不能操作屏幕上的条目」，**不动手** | A [11] |
 | OSWorld-Verified 榜首（2026 末） | 纯截图（`Additional a11y tree used: No`） | 逐步回路 | A [8] |
+| **MiniMax Code · Computer Use** | **无障碍树（主）+ 截图（辅）**；报告全篇无录屏 / 视频流。特色三件：动作后**树语义差分**（自动重读窗口，只回传新增 / 移除 / 变更元素，基于快照而非像素）、`computer_batch` 动作批处理（一次请求连发多动作 + 等待，首个失败即停）、`computer_zoom` 局部放大 + 窗口级缓存（不再重复全屏截图）。OSWorld 2.1：原始接口 62.8 分 / 64.6M token / 299 请求 → 优化后 **69.2 分 / 31.5M token（-51%）/ 165 请求（-45%）** | harness 请求-响应（与本文同族） | A [15] |
 | 智谱 GLM-PC / AutoGLM（操作线） | 截图定位（CogAgent 系）——**操作产品线与 GLM-Realtime（通话线）分属两套** | 产品级 | C [12] |
 
-**读法**：动手的 API 派全部截图逐步；全双工视频流只存在于「通话型」接口里，而通话型接口里真正动手的消费级产品目前只核实到 Skydive 一家。
+**读法（2026-12-24 补强）**：动手的 API 派全部截图逐步；全双工视频流只存在于「通话型」接口里，而通话型接口里真正动手的消费级产品目前只核实到 Skydive 一家。MiniMax Code 给了更硬的旁证：**业界把 token 效率做上去的路线恰恰是「树为主 + 按需截图 + 减少请求数」，方向与录屏相反**——OSWorld 2.1 上得分还涨了 6.4 分。注意区分两个「MiniMax」：通用模型 MiniMax M3 跑 OSWorld 榜单时标注「未用无障碍树」（纯截图回路，A [8] 数据列）；自家 harness（MiniMax Code）则是树 + 截图——同一家的模型，配不同 harness，观测形态不同，说明**观测形态是 harness 的工程选择，不是模型约束**。
 
 ## 2. 为什么「录屏」必须绑定 realtime 接口
 
@@ -81,6 +82,10 @@
 | S-1 | 录屏思想吸收 | 不吸收 / **采纳两个思想**：①变化触发（帧差门控，画面没变不重截）②动作后 settle 终帧（两帧比对，稳定即附，上限 1s） | **采纳** | token 零增量、协议零改动、直接治「动作后单帧抓到动画中间态」与「无谓重复截」两个真实问题；实现都在切片 2 的窗口截图路径里，边际成本低 |
 | S-2 | 是否做录屏 | **不做**（维持 D-1 A + 截图路线）/ 做切「固定抽帧」/ 做真录屏（转 D-1 B realtime） | **不做** | 录屏的收益（亚秒级感知 / 边看边做）绑定 realtime 接口，与执行端瓶颈、隐私拍板、成本拍板三头相抵；OSWorld 榜首与全部 API 派产品证明截图路线没有能力上限问题；B 路线维持「另立评估」，触发条件不变——出现实机证据表明截图往返是体验的主要瓶颈时再立项 |
 
+### 4.1 S-1 的可选增强（MiniMax Code 启示，2026-12-24 补）
+
+MiniMax Code 的「动作后**树语义差分**」比「动作后 settle 截图」更省：动作后进程内重读无障碍树（几十毫秒级），与动作前快照做 diff，回传**新增 / 移除 / 变更的控件行**（文本几百 token，而一张截图 ≈ 1.4K 图像 token）——模型直接拿到「点了之后界面上什么变了」，截图只在树看不出变化时才需要。这是 settle 终帧的**树版替代**，两者可并存：树有变化附差分文本，树没变化再补截图（多半是纯视觉变化）。是否纳入切片 2，随 S-1 一并拍板（推荐纳入——我们 `vc/context` 已有树装配，diff 是自然扩展；MiniMax 的 OSWorld 数据支持这个方向：请求数 -45% 的主要来源就是「不再重复读取」）。
+
 ## 5. 参考来源
 
 1. [A] OpenAI《Meet Skydive》（2026-12-14）：https://openai.com/index/meet-skydive/ （2026-12-23 直取原文）
@@ -97,3 +102,4 @@
 12. [C] GLM-PC / AutoGLM（CogAgent 系操作线，与 GLM-Realtime 通话线分立）：https://www.zhipuai.cn/zh/news/68
 13. [A] 智谱定价页（GLM-4.6V 输入 ¥1/M token）：https://docs.bigmodel.cn/cn/guide/start/pricing （2026-12-23 直取）
 14. [C] 爱范儿 Skydive 实测（2026-12，中文口径参照）：https://www.ifanr.com/1703167
+15. [A] MiniMax Code 技术报告 §3.6「回合内桌面与浏览器操作的高效感知」（2026-12-24 经 GitHub API 直取原文 PDF，亲读 p.16–20；含图 14–17、表 7）：仓库 `MiniMax-AI/minimax-code` `docs/MiniMax_Code_Technical_Report_ZH.pdf`；另见其 `docs/architecture.md`（CLI 源码边界，与观测面无关）
