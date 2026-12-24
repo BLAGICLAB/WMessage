@@ -65,7 +65,11 @@ fn build_mel_filterbank(
     let power_bins = fft_size / 2 + 1;
     let nyquist = sample_rate / 2.0;
     // high_freq ≤ 0 表示「Nyquist + high_freq」（0 = 全 Nyquist）
-    let high = if high_freq <= 0.0 { nyquist + high_freq } else { high_freq };
+    let high = if high_freq <= 0.0 {
+        nyquist + high_freq
+    } else {
+        high_freq
+    };
     let low_mel = hz_to_mel(low_freq);
     let high_mel = hz_to_mel(high);
     // num_bins + 2 个边界点（三角形两侧各有相邻 bin 的中心做边缘）
@@ -182,7 +186,12 @@ fn frame_to_fbank(frame: &[f32], window: &[f32], fft: &dyn rustfft::Fft<f32>) ->
 
 /// 低帧率堆叠：每 output 帧取 window_size 帧拼接；边缘重复首末帧
 /// （与 sherpa-onnx `lfr.cc` `ApplyLfr` 逐行对齐）。
-pub(crate) fn apply_lfr(input: &[f32], input_dim: usize, window_size: usize, window_shift: usize) -> Vec<f32> {
+pub(crate) fn apply_lfr(
+    input: &[f32],
+    input_dim: usize,
+    window_size: usize,
+    window_shift: usize,
+) -> Vec<f32> {
     if input.is_empty() || input_dim == 0 {
         return Vec::new();
     }
@@ -201,7 +210,11 @@ pub(crate) fn apply_lfr(input: &[f32], input_dim: usize, window_size: usize, win
         for j in 0..window_size {
             let input_frame = if j >= left_padding {
                 let offset = j - left_padding;
-                if offset > max_offset { input_frames - 1 } else { first_input_frame + offset }
+                if offset > max_offset {
+                    input_frames - 1
+                } else {
+                    first_input_frame + offset
+                }
             } else {
                 0 // j < left_padding 时用第 0 帧（左边缘重复首帧）
             };
@@ -279,9 +292,15 @@ fn parse_float_csv(s: &str) -> Vec<f32> {
 
 /// 从 ort 会话的元数据提取 CMVN 参数与 LFR 参数
 fn read_metadata(session: &ort::session::Session) -> Result<(CmvnParams, usize, usize), String> {
-    let md = session.metadata().map_err(|e| format!("读模型元数据失败：{e}"))?;
+    let md = session
+        .metadata()
+        .map_err(|e| format!("读模型元数据失败：{e}"))?;
     let neg_mean = parse_float_csv(md.custom("neg_mean").ok_or("元数据缺 neg_mean")?.as_str());
-    let inv_stddev = parse_float_csv(md.custom("inv_stddev").ok_or("元数据缺 inv_stddev")?.as_str());
+    let inv_stddev = parse_float_csv(
+        md.custom("inv_stddev")
+            .ok_or("元数据缺 inv_stddev")?
+            .as_str(),
+    );
     let window_size: usize = md
         .custom("lfr_window_size")
         .and_then(|v| v.parse().ok())
@@ -293,13 +312,20 @@ fn read_metadata(session: &ort::session::Session) -> Result<(CmvnParams, usize, 
     if neg_mean.is_empty() || inv_stddev.is_empty() {
         return Err("元数据 CMVN 向量为空".into());
     }
-    Ok((CmvnParams { neg_mean, inv_stddev }, window_size, window_shift))
+    Ok((
+        CmvnParams {
+            neg_mean,
+            inv_stddev,
+        },
+        window_size,
+        window_shift,
+    ))
 }
 
 // ── 主入口 ─────────────────────────────────────────────────────────────────
 
-use tauri::AppHandle;
 use crate::voice::models;
+use tauri::AppHandle;
 
 /// 模型会话缓存（首次使用后常驻；含 ort Session + 元数据 + 词表）
 struct AsrEngine {
@@ -332,7 +358,13 @@ fn engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<&'static AsrEngine, S
             .map_err(|_| "识别模型加载 panic（ORT 环境异常）".to_string())??;
             let (cmvn, window_size, window_shift) = read_metadata(&session)?;
             let tokens = load_tokens(&tokens_path)?;
-            Ok(AsrEngine { session: Mutex::new(session), cmvn, window_size, window_shift, tokens })
+            Ok(AsrEngine {
+                session: Mutex::new(session),
+                cmvn,
+                window_size,
+                window_shift,
+                tokens,
+            })
         })
         .as_ref()
         .map_err(|e| e.clone())
@@ -367,15 +399,17 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
 
     // ── CMVN ──
     let mut input = stacked;
-    apply_cmvn(&mut input, LFR_DIM, &eng.cmvn.neg_mean, &eng.cmvn.inv_stddev);
+    apply_cmvn(
+        &mut input,
+        LFR_DIM,
+        &eng.cmvn.neg_mean,
+        &eng.cmvn.inv_stddev,
+    );
 
     // ── ONNX 推理 ──
     use ort::value::Tensor;
-    let x = Tensor::from_array((
-        ([1usize, num_frames, LFR_DIM]),
-        input,
-    ))
-    .map_err(|e| format!("构造模型输入失败：{e}"))?;
+    let x = Tensor::from_array((([1usize, num_frames, LFR_DIM]), input))
+        .map_err(|e| format!("构造模型输入失败：{e}"))?;
     let mut session = eng.session.lock().expect("ASR 会话锁");
     let outputs = session
         .run(ort::inputs![x])
@@ -387,7 +421,13 @@ pub(crate) fn transcribe<R: tauri::Runtime>(
     };
 
     // ── CTC 解码 ──
-    Ok(ctc_greedy_decode(logits, num_frames, vocab_size, BLANK_ID, &eng.tokens))
+    Ok(ctc_greedy_decode(
+        logits,
+        num_frames,
+        vocab_size,
+        BLANK_ID,
+        &eng.tokens,
+    ))
 }
 
 // ── 模型目录（转发给 models.rs 的既有实现）─────────────────────────────────
@@ -511,7 +551,12 @@ mod tests {
     fn ctc_dedup_and_blank_removal() {
         // 3 帧 × 4 类（id=0 是 blank，id=1 = 「你」，id=2 = 「好」）
         let vocab_size = 4;
-        let tokens = vec!["".to_string(), "你".to_string(), "好".to_string(), "?".to_string()];
+        let tokens = vec![
+            "".to_string(),
+            "你".to_string(),
+            "好".to_string(),
+            "?".to_string(),
+        ];
         let mut logits = vec![0.0; 3 * vocab_size];
         // 帧 0：argmax = 1（你）
         logits[1] = 1.0;
@@ -563,10 +608,7 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split("\n// ──").next())
             .expect("transcribe 必须存在");
-        assert!(
-            body.contains("engine(app)"),
-            "transcribe 必须加载识别引擎"
-        );
+        assert!(body.contains("engine(app)"), "transcribe 必须加载识别引擎");
         assert!(
             body.contains("frame_to_fbank"),
             "transcribe 必须计算 fbank 特征"

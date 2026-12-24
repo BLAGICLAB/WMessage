@@ -173,6 +173,15 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-vision = "0.3"
+# 麦克风 TCC 授权：AVCaptureDevice 查询/请求授权（voice/permission.rs）
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+    "block2",
+] }
+# requestAccessForMediaType 的完成回调 block
+block2 = "0.6"
 # UI 自动化（macOS）：AX 读 UI 树 + CGEvent 注入。
 # objc2-application-services：AXUIElement（AXUIElementCreateApplication /
 # AXUIElementCopyAttributeValue / AXUIElementPerformAction / AXIsProcessTrusted）；

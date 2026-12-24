@@ -47,7 +47,18 @@ const defaultInvoke = async (cmd: string) => {
     case "py_get_enabled":
     case "service_get_enabled":
     case "service_get_expose_net_allowed":
+    case "vc_get_enabled":
       return false;
+    // 语音操控分区：模型未下载 + 麦克风已授权（默认路径不弹授权）
+    case "vc_model_status":
+      return {
+        silero: false,
+        sensevoice: false,
+        sensevoiceTokens: false,
+        ready: false,
+      };
+    case "vc_mic_permission":
+      return "granted";
     case "services_list":
       return { services: [], totalRssMb: 0, warnings: [], sampledAt: null };
     case "services_stop":

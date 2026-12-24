@@ -23,6 +23,7 @@ use crate::error::{CommandError, CommandResult};
 mod asr;
 mod audio;
 pub(crate) mod models;
+pub(crate) mod permission;
 mod vad;
 
 /// 单段录音上限（秒）：到点自动收口（voice-input 方案同口径）
@@ -55,7 +56,7 @@ fn emit_state<R: tauri::Runtime>(app: &AppHandle<R>, phase: &VcPhase) {
 }
 
 /// 按下热键（开始录音）。前置检查按序快速失败：
-/// 功能开关 → UI 自动化总开关 → 模型就绪 → 无并发会话 → 采集打开。
+/// 功能开关 → UI 自动化总开关 → 模型就绪 → 麦克风权限 → 无并发会话 → 采集打开。
 #[tauri::command]
 pub async fn vc_press<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcPhase> {
     let app2 = app.clone();
@@ -67,9 +68,13 @@ pub async fn vc_press<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcP
 fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     // 前置失败统一「发错误态 + 上抛」：胶囊即时转错误并给行动指引，
     // 命令层同时拿到 Err（两条通道一个真相）
-    fn precondition_fail<R: tauri::Runtime>(app: &AppHandle<R>, message: &str) -> CommandError {
+    fn precondition_fail<R: tauri::Runtime>(
+        app: &AppHandle<R>,
+        code: &str,
+        message: &str,
+    ) -> CommandError {
         let phase = VcPhase::Error {
-            code: "precondition".into(),
+            code: code.into(),
             message: message.to_string(),
         };
         emit_state(app, &phase);
@@ -78,25 +83,40 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     if !crate::vc::config::vc_enabled_with(app) {
         return Err(precondition_fail(
             app,
+            "precondition",
             "语音操控未开启：请到 设置 › 语音操控 打开开关",
         ));
     }
     if !crate::ui::ui_enabled_with(app, &crate::ui::SystemUiTokenStore) {
         return Err(precondition_fail(
             app,
+            "precondition",
             "语音操控以「允许机器人操作桌面界面」为前置：请先在 设置 › 机器人 开启",
         ));
     }
     if !models::models_ready(app) {
         return Err(precondition_fail(
             app,
+            "precondition",
             "语音模型未下载：请到 设置 › 语音操控 下载语音模型",
+        ));
+    }
+    let mic = permission::current();
+    if mic != permission::MicPermission::Granted {
+        return Err(precondition_fail(
+            app,
+            "mic_permission",
+            &permission::hint_for(mic, permission::is_bundled()),
         ));
     }
     {
         let guard = ACTIVE.lock().expect("语音会话锁");
         if guard.is_some() {
-            return Err(precondition_fail(app, "已有语音会话进行中（先松手或停止）"));
+            return Err(precondition_fail(
+                app,
+                "precondition",
+                "已有语音会话进行中（先松手或停止）",
+            ));
         }
     }
     let job = audio::start_capture()
@@ -266,12 +286,15 @@ mod tests {
             "crate::voice::vc_release",
             "crate::voice::vc_cancel",
             "crate::voice::vc_state",
+            "crate::voice::permission::vc_mic_permission",
+            "crate::voice::permission::vc_request_mic_permission",
+            "crate::voice::permission::vc_open_mic_settings",
         ] {
             assert!(src.contains(name), "{name} 必须注册进 invoke_handler");
         }
     }
 
-    /// 接线守卫：press 的前置检查顺序（开关 → ui 总开关 → 模型 → 并发）
+    /// 接线守卫：press 的前置检查顺序（开关 → ui 总开关 → 模型 → 麦克风权限 → 并发）
     /// 定义了没人调等于没有
     #[test]
     fn press_checks_run_in_order() {
@@ -284,9 +307,13 @@ mod tests {
         let vc_pos = body.find("vc_enabled_with").expect("必须检查功能开关");
         let ui_pos = body.find("ui_enabled").expect("必须检查 UI 自动化前置");
         let model_pos = body.find("models_ready").expect("必须检查模型就绪");
+        let mic_pos = body
+            .find("permission::current")
+            .expect("必须检查麦克风权限");
+        let active_pos = body.find("ACTIVE.lock").expect("必须检查并发会话");
         assert!(
-            vc_pos < ui_pos && ui_pos < model_pos,
-            "前置检查顺序：开关 → ui → 模型"
+            vc_pos < ui_pos && ui_pos < model_pos && model_pos < mic_pos && mic_pos < active_pos,
+            "前置检查顺序：开关 → ui → 模型 → 麦克风权限 → 并发"
         );
     }
 }

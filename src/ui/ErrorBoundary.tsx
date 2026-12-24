@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<
       }
       const stack = err instanceof Error ? err.stack : undefined;
       return (
-        <div className="min-h-screen bg-[var(--bg)] p-6 flex items-center justify-center">
+        <div className="fixed inset-0 z-[100] overflow-auto bg-[var(--bg)] p-6 flex items-center justify-center">
           <div className="nm-card p-6 max-w-2xl">
             <p className="text-base font-semibold text-[var(--danger)] mb-2">
               <TriangleAlert

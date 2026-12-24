@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2, Mic } from "lucide-react";
+import { Mic } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
@@ -12,16 +12,26 @@ type ModelStatus = {
   ready: boolean;
 };
 
+/** 后端 MicPermission 的线协议（snake_case） */
+type MicPermission = "granted" | "denied" | "restricted" | "not_determined";
+
 const MODEL_ROWS: { key: string; label: string; size: string }[] = [
   { key: "silero", label: "语音活动检测（Silero VAD）", size: "约 1.2MB" },
   { key: "sensevoice", label: "语音识别（SenseVoice-Small int8）", size: "约 239MB" },
   { key: "sensevoice_tokens", label: "识别词表（tokens.txt）", size: "约 0.3MB" },
 ];
 
+const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = {
+  not_determined: "未授权",
+  denied: "已拒绝",
+  restricted: "受限",
+};
+
 type Progress = { file: string; got: number; total: number };
 
 /** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 语音内核（模型下载）+
- *  前置状态 + 口径说明。热键 / 遮蔽名单 / 操控模型 / 诊断随内核收尾批次补全。 */
+ *  前置状态（UI 总开关 / 麦克风权限）+ 口径说明。热键 / 遮蔽名单 / 操控模型 /
+ *  诊断随内核收尾批次补全。 */
 export function VoiceControlSection({
   vcEnabled,
   vcBusy,
@@ -38,6 +48,9 @@ export function VoiceControlSection({
   const [progress, setProgress] = useState<Progress | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [mic, setMic] = useState<MicPermission | null>(null);
+  const [micBusy, setMicBusy] = useState(false);
+  const [micError, setMicError] = useState("");
 
   const refresh = async () => {
     try {
@@ -47,9 +60,52 @@ export function VoiceControlSection({
     }
   };
 
+  const refreshMic = async () => {
+    try {
+      setMic(await invoke<MicPermission>("vc_mic_permission"));
+    } catch (e) {
+      handleCommandError(e, "vc_mic_permission", { silent: true });
+    }
+  };
+
+  const requestMic = async () => {
+    setMicBusy(true);
+    setMicError("");
+    try {
+      setMic(await invoke<MicPermission>("vc_request_mic_permission"));
+    } catch (e) {
+      setMicError(formatCommandError(e));
+    } finally {
+      setMicBusy(false);
+    }
+  };
+
+  const openMicSettings = async () => {
+    setMicError("");
+    try {
+      await invoke("vc_open_mic_settings");
+    } catch (e) {
+      setMicError(formatCommandError(e));
+    }
+  };
+
   useEffect(() => {
     void refresh();
+    void refreshMic();
+    // 去系统设置勾选后切回本窗口即刷新授权态，不用重进设置页
+    const onFocus = () => {
+      void refreshMic();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 开关从关到开且尚未决定：立即拉起系统授权弹窗（已决定态后端直接回当前值，不弹）
+  useEffect(() => {
+    if (vcEnabled && mic === "not_determined") void requestMic();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vcEnabled, mic]);
 
   useTauriListen<Progress>("vc-model-progress", (p) => setProgress(p));
 
@@ -99,7 +155,7 @@ export function VoiceControlSection({
           </button>
         </div>
 
-        <div className="border-t border-[var(--edge)] pt-3">
+        <div className="space-y-2 border-t border-[var(--edge)] pt-3">
           <div className="flex items-center gap-2 text-xs">
             <Mic size={14} aria-hidden className="text-[var(--t5)]" />
             <span className="text-[var(--t4)]">前置：允许机器人操作桌面界面</span>
@@ -111,6 +167,52 @@ export function VoiceControlSection({
               </span>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Mic size={14} aria-hidden className="text-[var(--t5)]" />
+            <span className="text-[var(--t4)]">麦克风权限</span>
+            {mic === null ? (
+              <span className="text-[var(--t5)]">检查中…</span>
+            ) : mic === "granted" ? (
+              <span className="nm-tag">已授权</span>
+            ) : (
+              <>
+                <span className="nm-tag">{MIC_TAGS[mic]}</span>
+                {mic === "not_determined" ? (
+                  <button
+                    className="btn-sm-action nm-outset"
+                    onClick={() => void requestMic()}
+                    disabled={micBusy}
+                  >
+                    {micBusy ? "等待系统弹窗…" : "授权麦克风"}
+                  </button>
+                ) : (
+                  <button
+                    className="btn-sm-action nm-outset"
+                    onClick={() => void openMicSettings()}
+                  >
+                    去系统设置
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+          {mic === "denied" && (
+            <p className="text-[11px] leading-5 text-[var(--t5)]">
+              到 系统设置 › 隐私与安全性 › 麦克风 重新勾选本应用；开发模式从终端
+              或宿主应用启动时，权限记在启动它的应用名下。
+            </p>
+          )}
+          {mic === "restricted" && (
+            <p className="text-[11px] leading-5 text-[var(--t5)]">
+              受系统策略限制，请检查 屏幕使用时间 › 内容与隐私访问限制 › 麦克风。
+            </p>
+          )}
+          {micError && (
+            <p className="text-xs text-[var(--t5)]" role="alert">
+              {micError}
+            </p>
+          )}
         </div>
       </div>
 
@@ -126,7 +228,6 @@ export function VoiceControlSection({
             {MODEL_ROWS.map(({ key, label, size }) => {
               const ready = status[key as keyof ModelStatus] === true;
               const isDownloading = downloading === key;
-              const active = progress !== null && downloading === key;
               return (
                 <div
                   key={key}
@@ -150,7 +251,7 @@ export function VoiceControlSection({
                 </div>
               );
             })}
-            {active && progress && (
+            {downloading !== null && progress && (
               <div
                 className="space-y-1"
                 role="progressbar"
@@ -159,7 +260,6 @@ export function VoiceControlSection({
                 aria-valuemax={100}
               >
                 <div className="flex items-center gap-2 text-[var(--t5)]">
-
                   <span>
                     下载中 {pct}%（
                     {(progress.got / 1024 / 1024).toFixed(1)}M/
@@ -176,7 +276,7 @@ export function VoiceControlSection({
             )}
             {status.ready && (
               <p className="text-xs text-[var(--t5)]">
-                模型就绪。识别引擎（切片 2）落地前，松手会提示「识别未就绪」。
+                模型就绪。开启语音操控并授予麦克风权限后，按住热键即可说话。
               </p>
             )}
             {error && (

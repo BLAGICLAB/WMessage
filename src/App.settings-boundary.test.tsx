@@ -88,6 +88,11 @@ describe("设置页独立 ErrorBoundary", () => {
       expect(await screen.findByText("窗口发生错误")).toBeInTheDocument();
       expect(screen.getByText("设置页崩了")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /重试/ })).toBeInTheDocument();
+      // 错误卡必须是覆盖整窗的浮层：普通流布局会被主树（h-screen）挤到视口
+      // 外，只看到被 inert 的主树，表现成「程序死住不动」
+      const fallback = screen.getByText("窗口发生错误").closest(".fixed");
+      expect(fallback).not.toBeNull();
+      expect(fallback).toHaveClass("inset-0");
       // 错误边界在 inert 主树之外（独立一层），主树本身没被替换掉
       expect(screen.getByText("窗口发生错误").closest("[inert]")).toBeNull();
       // 主树壳没被卸载：主导航与常挂载的聊天面板都还在 DOM 里
