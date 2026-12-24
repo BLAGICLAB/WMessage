@@ -9,7 +9,7 @@
 > 为什么不用「只取发射点」：有些事件的落点是 `format!` 拼串或别的 helper（如 `skill_step_fail`），
 > 只认发射点会漏收真事件，而漏收的代价是卡里写了白名单外的名字、门禁当场拦下。
 >
-> 共 301 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
+> 共 305 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
 > 以及中文期望文案（按 `format!` 运行时拼出，按既有约定不进对拍闸）。
 
 - `api.handler_panic`
@@ -35,6 +35,7 @@
 - `bot-plan`
 - `bot-skill-failed`
 - `bot-turn-status`
+- `bot-ui-step`
 - `bot.file_receipts_open_fail`
 - `bot.file_receipts_query_fail`
 - `bot.http_request`
@@ -274,8 +275,11 @@
 - `user.input_normalized`
 - `user.message`
 - `vc.auto_collapse_change`
+- `vc.capture_skipped`
 - `vc.enable_toggle`
 - `vc.hotkey_change`
+- `vc.scope_denied`
+- `vc.turn_start`
 - `wm.graph.filters`
 - `wm.graph.looseness`
 - `wm.graph.looseness.v2`
@@ -319,6 +323,7 @@
 - `bot-tool-name`
 - `bot-tool-done`
 - `bot-tool-running`
+- `bot-ui-step`
 - `bot-turn-status`
 - `bot-turn-restart`
 - `bot-usage-delta`

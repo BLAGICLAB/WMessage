@@ -72,9 +72,9 @@
    新增能带外部内容进上下文的工具/旁路时，先核它落在漏斗内（自动包裹）还是旁路
    （要单独处理，见 SOP K 维度）。
 
-## 三、事实表 A：70 个工具逐条
+## 三、事实表 A：73 个工具逐条
 
-> 工具数 70 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组）；
+> 工具数 73 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组）；
 > `read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
 
 ### G1 任务卡（10 个）
@@ -144,16 +144,17 @@
 | `resume_subagent` | 宿主进程内（事务：行翻 queued + 派发待办同事务） | 读 sidecar（session_history.json）校验原料 | 主 agent 专属（子 agent 递归禁用同款）+ 仅 budget_exceeded 行 + sidecar 可装载 | reopen_subagent_for_resume（终态转移的唯一显式例外） |
 
 
-### G9 桌面与系统（12 个）
+### G9 桌面与系统（13 个）
 
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
-| `list_windows` / `activate_window` / `ui_inspect` / `ui_click` / `ui_type` / `wait_for_element` | 宿主进程内（**驱动别的应用**） | **能操作已登录窗口**——点「发送 / 提交 / 支付 / 删除」 | ① 独立开关「允许机器人操作桌面界面」默认关闭；② 这类按钮前弹确认，用户拒绝不重试；③ 密码 / 验证码不代填 | 无 |
+| `list_windows` / `activate_window` / `ui_inspect` / `ui_click` / `ui_type` / `wait_for_element` | 宿主进程内（**驱动别的应用**） | **能操作已登录窗口**——点「发送 / 提交 / 支付 / 删除」 | ① 独立开关「允许机器人操作桌面界面」默认关闭；② 这类按钮前弹确认，用户拒绝不重试；③ 密码 / 验证码不代填；④ 确认通过后先把目标窗口置回前台再注入（确认弹窗挂在主窗口里，会抢走前台）；⑤ Chromium 系应用读树按需开启网页无障碍树（AXEnhancedUserInterface，应用会话级）；⑥ `ui_click` 对不支持 AXPress 的控件（网页静态文字 / 文本框）退回坐标点击（要求窗口在前台）；⑦ `activate_window` 的 NSRunningApplication.activate 不生效时回退 AXFrontmost + AXRaise 并复核前台 | 无 |
 | `screenshot` | **子进程**：macOS `screencapture` / Windows `silent_cmd` 拉 PowerShell | 主显示器全屏 | 屏幕录制权限；PNG 落 AI_Gen_Files | 无（命令名固定，不是模型给的） |
 | `open_url` | 宿主进程内 | 把链接丢给系统浏览器（仅公网 http/https） | 公网地址 | 无 |
 | `reveal_path` | 宿主进程内 | 在访达/资源管理器显示文件 | 白名单目录内 | 无 |
 | `clipboard_write` | 宿主进程内 | 写系统剪贴板 | — | 无 |
-| `ui_key` / `ui_scroll` | 宿主进程内（**驱动别的应用**：按键 / 滚轮注入） | 前台窗口焦点控件注入白名单键（enter=确认/发送；find/selectAll=Cmd/Ctrl 组合键）；窗口中心滚动 | ① 同组独立开关；② 白名单外应用弹确认；语音会话里回车一律确认（VOICE-CONTROL 方案 §4.6）；③ 前台判定 fail-closed + 注入持全局互斥 | 无 |
+| `ui_key` / `ui_scroll` | 宿主进程内（**驱动别的应用**：按键 / 滚轮注入） | 前台窗口焦点控件注入白名单键（enter=确认/发送；find/selectAll=Cmd/Ctrl 组合键）；窗口中心滚动 | ① 同组独立开关；② 白名单外应用弹确认；语音会话里回车一律确认（VOICE-CONTROL 方案 §4.6）；③ 前台判定 fail-closed + 注入持全局互斥；④ 确认通过后先把目标窗口置回前台再注入 | 无 |
+| `ui_batch` | 宿主进程内（**按顺序逐步驱动别的应用**，不是并发） | 一批最多 12 个确定性动作：`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `wait_for_element`；同一时刻只有一个前台窗口，注入持全局互斥 | ① **全量预检**：缺参 / 超 12 步 / 不支持的动作 / `ui_type` 带换行 / `ui_key` 非白名单键 / `ui_scroll` 方向非法，任一项即整批拒绝、零执行零步骤事件；② **每步仍逐道过单工具全部闸**（独立总开关、窗口身份、危险确认、前台闸、敏感控件禁打、语音会话范围与动作预算）；③ 首错或被拒即停，余步标 `skipped`；④ 仅保留最后执行步骤的 `images`；每步状态经 `bot-ui-step` 广播（`running` / `ok` / `warn` / `failed` / `denied` / `skipped`），整体状态按结果映射 | 无（不新增动作通道，承接单工具已有的确认与闸） |
 
 ### G10 受管服务（3 个）
 
@@ -231,7 +232,7 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 
 ## 七、核查口径与已知空白
 
-- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（70 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
+- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（73 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
   共用一行闸与边界。
 - 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退**构造处 8**（dispatch 生产段
   `ToolResult::denied(`）由 `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住，早退**路径

@@ -34,13 +34,18 @@ pub(crate) const MERGED_INJECTION_HEAD: &str = "【系统背景】";
 /// 独立成块，出处池按块头锚跳过）。
 pub(crate) const MERGED_INJECTION_BOUNDARY: &str = "\n\n【用户发言】\n\n";
 
-/// 摘要与记忆块拼成一段注入文本（None = 没有可注入的内容）。
+/// 摘要、记忆块与语音屏幕上下文拼成一段注入文本（None = 没有可注入的内容）。
 ///
-/// 两块都是「本轮视野的前置材料」：摘要服务「本轮对早前的记忆」，记忆块按
-/// 本轮用户消息检索。顺序固定为摘要在前、记忆在后。
-pub(super) fn build_injection(summary: Option<&str>, memory: Option<&str>) -> Option<String> {
+/// 三块都是「本轮视野的前置材料」：摘要服务「本轮对早前的记忆」，记忆块按
+/// 本轮用户消息检索，屏幕上下文是语音回合的前台窗口树（不落库）。顺序固定
+/// 为摘要在前、记忆在后、屏幕上下文最后。
+pub(super) fn build_injection(
+    summary: Option<&str>,
+    memory: Option<&str>,
+    screen: Option<&str>,
+) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
-    for s in [summary, memory] {
+    for s in [summary, memory, screen] {
         if let Some(s) = s.map(str::trim).filter(|s| !s.is_empty()) {
             parts.push(s);
         }

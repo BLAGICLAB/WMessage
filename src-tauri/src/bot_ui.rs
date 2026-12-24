@@ -1,7 +1,8 @@
-//! UI 自动化工具层（六件套）+ 安全闸。
+//! UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行）+ 安全闸。
 //!
 //! 六件套：`list_windows` / `activate_window` / `ui_inspect` / `ui_click` /
-//! `ui_type` / `wait_for_element`。
+//! `ui_type` / `wait_for_element`；另有 `ui_key` / `ui_scroll` 与把确定性动作
+//! 按顺序直跑的 `ui_batch`（`batch.rs`，每步仍逐个走单工具与全部闸）。
 //!
 //! 四道闸（这活儿是替用户操作别的应用，权限面最大，必须层层收）：
 //! 1. **总开关**：设置页没开「UI 自动化」时全部拒绝（flag 文件，`ui::ui_enabled`）；
@@ -25,6 +26,10 @@ use tauri::AppHandle;
 use crate::bot::registry::ToolResult;
 use crate::ui::{UiNode, UiWindow};
 
+mod batch;
+pub use batch::tool_ui_batch;
+pub(crate) use batch::MAX_STEPS as MAX_BATCH_STEPS;
+
 /// 控件树最大深度（默认；超出即截断——深层树在原生应用里动辄几百节点）
 const DEFAULT_MAX_DEPTH: usize = 6;
 /// 显式请求深度的硬顶：浏览器 / Electron 的内容控件在窗口壳下第 8 层上下
@@ -39,7 +44,12 @@ fn clamp_max_depth(requested: Option<u64>) -> usize {
         .unwrap_or(DEFAULT_MAX_DEPTH)
 }
 /// 控件树最多返回多少节点
-pub(crate) const DEFAULT_MAX_NODES: usize = 200;
+///
+/// 网页（Chromium / Electron）的控件树比原生应用大一个量级：实机京东商品页
+/// 在 depth 15 已有 800+ 节点，「加入购物车」落在第 712 个——200 的上限会
+/// 把页面正文整段截掉，只剩浏览器外壳。放大上限给网页留余量；深度硬顶
+/// （MAX_DEPTH_LIMIT）与 ui_inspect 的展示行数（最多 80 条）仍各自收口。
+pub(crate) const DEFAULT_MAX_NODES: usize = 2000;
 /// wait_for_element 默认等待上限
 const DEFAULT_WAIT_MS: i64 = 5_000;
 /// wait_for_element 等待上限（硬顶）
@@ -63,7 +73,7 @@ const SENSITIVE_KEYWORDS: &[&str] = &[
 ];
 
 /// 开关闸：未开启直接拒绝
-async fn gate_enabled(app: &AppHandle) -> Option<ToolResult> {
+async fn gate_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<ToolResult> {
     if crate::ui::ui_enabled(app).await {
         return None;
     }
@@ -126,8 +136,8 @@ fn gate_window_unchanged(window_id: &str, gated: &UiWindow) -> Result<(), ToolRe
 /// 危险动作闸：需要确认的点击弹窗等用户点头
 ///
 /// needs_confirm 由调用方判定：应用不在信任名单（见 `click_needs_confirm`）。
-async fn gate_dangerous(
-    app: &AppHandle,
+async fn gate_dangerous<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     tool: &str,
     detail: &str,
     needs_confirm: bool,
@@ -253,6 +263,70 @@ fn foreground_verdict(fg: Result<bool, String>) -> Result<(), String> {
     }
 }
 
+/// 确认通过后把目标窗口重新置前
+///
+/// 确认弹窗只挂在主窗口里：用户点「允许」的那一刻主窗口成了前台，目标窗口
+/// 被挤到后台。紧接着的前台闸若不放行，这次已批准的动作就被自己的主窗口
+/// 拦下；模型重试又会再弹一次确认，形成死循环。确认通过后把目标窗口置回
+/// 前台再注入——用户批准的就是对这个窗口的操作。
+fn restore_foreground_after_confirm(window_id: &str) -> Result<(), String> {
+    if matches!(crate::ui::window_is_foreground(window_id), Ok(true)) {
+        return Ok(());
+    }
+    if let Err(e) = crate::ui::activate_window(window_id) {
+        return Err(format!("确认后无法把目标窗口重新置前：{e}"));
+    }
+    match crate::ui::window_is_foreground(window_id) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            Err("确认后目标窗口未回到前台，已放弃注入（请重新 activate_window 再试）".to_string())
+        }
+        Err(e) => Err(format!("确认后没法确认目标窗口在前台，已放弃注入：{e}")),
+    }
+}
+
+/// 控件的可读名：标题为空时退回当前值 / 描述（网页控件常用值承载文案，
+/// 如 AXStaticText 的「加入购物车」），都没有才返回 None 由调用方用角色兜底
+fn node_display_label(node: &UiNode) -> Option<&str> {
+    if !node.title.trim().is_empty() {
+        return Some(node.title.as_str());
+    }
+    if let Some(v) = node.value.as_deref() {
+        if !v.trim().is_empty() {
+            return Some(v);
+        }
+    }
+    if !node.description.trim().is_empty() {
+        return Some(node.description.as_str());
+    }
+    None
+}
+
+/// 控件文本匹配（ui_inspect 过滤与 target 解析同一口径）：标题 / 角色 / 标识 / 描述 / 当前值
+fn node_matches_query(node: &UiNode, needle_lower: &str) -> bool {
+    node.title.to_lowercase().contains(needle_lower)
+        || node.role.to_lowercase().contains(needle_lower)
+        || node
+            .identifier
+            .as_ref()
+            .map(|i| i.to_lowercase().contains(needle_lower))
+            .unwrap_or(false)
+        || node.description.to_lowercase().contains(needle_lower)
+        || node
+            .value
+            .as_ref()
+            .map(|v| v.to_lowercase().contains(needle_lower))
+            .unwrap_or(false)
+}
+
+/// 从树里挑目标：优先可直接触发的控件（同一段文案常是按钮里的静态文字），
+/// 没有再退回第一个匹配
+fn pick_target<'a>(tree: &'a [UiNode], needle_lower: &str) -> Option<&'a UiNode> {
+    tree.iter()
+        .find(|n| n.actionable && node_matches_query(n, needle_lower))
+        .or_else(|| tree.iter().find(|n| node_matches_query(n, needle_lower)))
+}
+
 /// 敏感控件闸：密码 / 验证码一类控件不接受输入
 fn gate_sensitive(node: &UiNode) -> Option<ToolResult> {
     // 角色与平台标志优先于文案：密码框的标题可能是空的
@@ -318,19 +392,8 @@ fn resolve_target(window_id: &str, target: &str, max_depth: usize) -> Result<UiN
         Err(e) => return Err(ToolResult::error(e, Vec::new())),
     };
     let needle = t.to_lowercase();
-    let hit = tree
-        .iter()
-        .find(|n| {
-            n.title.to_lowercase().contains(&needle)
-                || n.role.to_lowercase().contains(&needle)
-                || n.identifier
-                    .as_ref()
-                    .map(|i| i.to_lowercase().contains(&needle))
-                    .unwrap_or(false)
-        })
-        .cloned();
-    match hit {
-        Some(n) => Ok(n),
+    match pick_target(&tree, &needle) {
+        Some(n) => Ok(n.clone()),
         None => Err(ToolResult::denied(format!(
             "窗口 {window_id} 里找不到匹配「{t}」的控件（先 ui_inspect 看看有哪些控件）"
         ))),
@@ -338,7 +401,7 @@ fn resolve_target(window_id: &str, target: &str, max_depth: usize) -> Result<UiN
 }
 
 /// 动作留痕截图（落 AI_Gen_Files；失败只记日志不阻断动作）
-async fn trace_shot(app: &AppHandle, tag: &str) -> Option<PathBuf> {
+async fn trace_shot<R: tauri::Runtime>(app: &AppHandle<R>, tag: &str) -> Option<PathBuf> {
     let dir = match crate::db::gen_dir(app) {
         Ok(d) => d,
         Err(_) => return None,
@@ -362,8 +425,8 @@ async fn trace_shot(app: &AppHandle, tag: &str) -> Option<PathBuf> {
 /// 视觉变化或动作没生效）才补 settle 终帧截图（落 AI_Gen_Files，路径进
 /// images 给模型视觉确认）。普通聊天（vc=false）零开销，行为与批 1 一致。
 /// pre_tree 是动作前的树快照（动作后重读一棵与它 diff）。
-async fn vc_action_feedback(
-    app: &AppHandle,
+async fn vc_action_feedback<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     vc: bool,
     window_id: &str,
     title: &str,
@@ -395,7 +458,7 @@ async fn vc_action_feedback(
 // ── 工具 ───────────────────────────────────────────────────────────────────
 
 /// list_windows：列出可接管的窗口
-pub async fn tool_list_windows(app: &AppHandle, _args: &str) -> ToolResult {
+pub async fn tool_list_windows<R: tauri::Runtime>(app: &AppHandle<R>, _args: &str) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
@@ -430,7 +493,7 @@ pub async fn tool_list_windows(app: &AppHandle, _args: &str) -> ToolResult {
 }
 
 /// activate_window：把窗口切到前台
-pub async fn tool_activate_window(app: &AppHandle, args: &str) -> ToolResult {
+pub async fn tool_activate_window<R: tauri::Runtime>(app: &AppHandle<R>, args: &str) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
@@ -470,7 +533,7 @@ pub async fn tool_activate_window(app: &AppHandle, args: &str) -> ToolResult {
 }
 
 /// ui_inspect：读窗口的控件树
-pub async fn tool_ui_inspect(app: &AppHandle, args: &str) -> ToolResult {
+pub async fn tool_ui_inspect<R: tauri::Runtime>(app: &AppHandle<R>, args: &str) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
@@ -494,18 +557,7 @@ pub async fn tool_ui_inspect(app: &AppHandle, args: &str) -> ToolResult {
     } else {
         nodes
             .iter()
-            .filter(|n| {
-                n.title.to_lowercase().contains(&query)
-                    || n.role.to_lowercase().contains(&query)
-                    || n.identifier
-                        .as_ref()
-                        .map(|i| i.to_lowercase().contains(&query))
-                        .unwrap_or(false)
-                    || n.value
-                        .as_ref()
-                        .map(|v| v.to_lowercase().contains(&query))
-                        .unwrap_or(false)
-            })
+            .filter(|n| node_matches_query(n, &query))
             .collect()
     };
     if filtered.is_empty() {
@@ -556,8 +608,8 @@ pub async fn tool_ui_inspect(app: &AppHandle, args: &str) -> ToolResult {
 }
 
 /// ui_click：点击窗口里的控件
-pub async fn tool_ui_click(
-    app: &AppHandle,
+pub async fn tool_ui_click<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
@@ -593,7 +645,13 @@ pub async fn tool_ui_click(
             && crate::vc::policy::action_is_irreversible(&crate::vc::policy::node_action_text(
                 &node,
             )));
-    let detail = click_confirm_detail(&w.title, &w.app, &node.title, &node.role, trusted);
+    let detail = click_confirm_detail(
+        &w.title,
+        &w.app,
+        node_display_label(&node).unwrap_or(""),
+        &node.role,
+        trusted,
+    );
     if let Some(t) = gate_dangerous(
         app,
         "ui_click",
@@ -624,30 +682,36 @@ pub async fn tool_ui_click(
     };
     let click_res = tauri::async_runtime::spawn_blocking({
         let node_id = node.id.clone();
-        move || with_inject_lock(|| crate::ui::press_node(&node_id, &identity))
+        let wid = window_id.clone();
+        move || {
+            with_inject_lock(|| {
+                // 确认弹窗点完「允许」后主窗口成了前台，目标窗口被挤到后台：
+                // 尽力把它置回前台（坐标兜底点击依赖它在最前）。置前失败不拦
+                // AXPress——纯 AX 触发不需要前台，真走坐标兜底由 press_node 报错
+                if needs_confirm {
+                    if let Err(e) = restore_foreground_after_confirm(&wid) {
+                        log::warn!("ui.click 确认后重新置前失败：{e}");
+                    }
+                }
+                crate::ui::press_node(&node_id, &identity)
+            })
+        }
     })
     .await
     .unwrap_or_else(|e| Err(format!("点击线程失败：{e}")));
     match click_res {
         Ok(()) => {
             let after = trace_shot(app, "after").await;
+            let label = node_display_label(&node).unwrap_or(&node.role);
             crate::bot::audit_log(
                 app,
                 &format!(
                     "ui.click | window: {window_id} | node: {} | title: {}",
                     node.id,
-                    crate::bot::truncate_for_log(&node.title, 60)
+                    crate::bot::truncate_for_log(label, 60)
                 ),
             );
-            let mut text = format!(
-                "已点击「{}」（控件 {}）",
-                if node.title.is_empty() {
-                    &node.role
-                } else {
-                    &node.title
-                },
-                node.id
-            );
+            let mut text = format!("已点击「{}」（控件 {}）", label, node.id);
             if let Some(b) = &before {
                 text.push_str(&format!("\n动作前截图：{}", b.display()));
             }
@@ -676,8 +740,8 @@ pub async fn tool_ui_click(
 }
 
 /// ui_type：往窗口里的输入框输入文本
-pub async fn tool_ui_type(
-    app: &AppHandle,
+pub async fn tool_ui_type<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
@@ -772,6 +836,11 @@ pub async fn tool_ui_type(
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         with_inject_lock(|| {
+            // 确认弹窗点完「允许」后主窗口成了前台，目标窗口被挤到后台：用户
+            // 批准的就是对这个窗口的操作，注入前先把它置回前台
+            if needs_confirm {
+                restore_foreground_after_confirm(&wid)?;
+            }
             crate::ui::focus_node(&node_id, &identity)?;
             // 锁内复检前台：进入本锁之前经过确认弹窗（最长 60s）、截图、窗口
             // 复核与等锁——每个 await 点之间用户都可能切走前台。入口处的前台
@@ -831,7 +900,10 @@ pub async fn tool_ui_type(
 }
 
 /// wait_for_element：等某个控件出现
-pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
+pub async fn tool_wait_for_element<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    args: &str,
+) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
@@ -860,22 +932,11 @@ pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
     loop {
         let nodes = crate::ui::inspect_tree(&window_id, MAX_DEPTH_LIMIT, DEFAULT_MAX_NODES)
             .unwrap_or_default();
-        if let Some(node) = nodes.iter().find(|n| {
-            n.title.to_lowercase().contains(&query)
-                || n.role.to_lowercase().contains(&query)
-                || n.identifier
-                    .as_ref()
-                    .map(|i| i.to_lowercase().contains(&query))
-                    .unwrap_or(false)
-        }) {
+        if let Some(node) = nodes.iter().find(|n| node_matches_query(n, &query)) {
             return ToolResult::ok(
                 format!(
                     "已找到控件「{}」（id: {}，角色 {}），出现在「{}」（{}）",
-                    if node.title.is_empty() {
-                        &node.role
-                    } else {
-                        &node.title
-                    },
+                    node_display_label(node).unwrap_or(&node.role),
                     node.id,
                     node.role,
                     w.title,
@@ -905,8 +966,8 @@ pub async fn tool_wait_for_element(app: &AppHandle, args: &str) -> ToolResult {
 /// 只接受 `parse_ui_key` 白名单内的键名（不接受任意组合键——组合键空间太大且
 /// 不可审）。回车等于确认 / 发送：语音会话里一律弹窗确认（`vc::policy` 的
 /// 底线口径），普通聊天随应用级白名单。
-pub async fn tool_ui_key(
-    app: &AppHandle,
+pub async fn tool_ui_key<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
@@ -948,11 +1009,12 @@ pub async fn tool_ui_key(
         w.app,
         key.display_name()
     );
+    let needs_confirm = crate::vc::policy::key_needs_confirm(trusted, vc, key);
     if let Some(t) = gate_dangerous(
         app,
         "ui_key",
         &detail,
-        crate::vc::policy::key_needs_confirm(trusted, vc, key),
+        needs_confirm,
         interactive,
         session_id,
     )
@@ -979,6 +1041,10 @@ pub async fn tool_ui_key(
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         with_inject_lock(|| {
+            // 确认弹窗点完「允许」后主窗口成了前台：按键注入前先把目标窗口置回
+            if needs_confirm {
+                restore_foreground_after_confirm(&wid)?;
+            }
             // 锁内复检前台：确认弹窗（最长 60s）与截图期间用户可能切走前台
             foreground_verdict(crate::ui::window_is_foreground(&wid))?;
             crate::ui::send_key(key)
@@ -1030,8 +1096,8 @@ pub async fn tool_ui_key(
 /// 滚轮事件路由给光标下的窗口：工具先把光标移到窗口中心再滚（用户会看见光标
 /// 动一下）。前台闸挡住「滚错窗口」的大多数情况——被别的窗口盖住时滚的就是
 /// 盖住它的那扇，与坐标兜底点击同款风险，如实告知不假装没这回事。
-pub async fn tool_ui_scroll(
-    app: &AppHandle,
+pub async fn tool_ui_scroll<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
@@ -1083,11 +1149,12 @@ pub async fn tool_ui_scroll(
         },
         lines
     );
+    let needs_confirm = click_needs_confirm(trusted);
     if let Some(t) = gate_dangerous(
         app,
         "ui_scroll",
         &detail,
-        click_needs_confirm(trusted),
+        needs_confirm,
         interactive,
         session_id,
     )
@@ -1102,6 +1169,10 @@ pub async fn tool_ui_scroll(
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         with_inject_lock(|| {
+            // 确认弹窗点完「允许」后主窗口成了前台：滚动前先把目标窗口置回
+            if needs_confirm {
+                restore_foreground_after_confirm(&wid)?;
+            }
             foreground_verdict(crate::ui::window_is_foreground(&wid))?;
             crate::ui::scroll_window(&wid, dir, lines)
         })
@@ -1141,345 +1212,4 @@ pub async fn tool_ui_scroll(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 点击确认判定 = 应用级白名单（唯一免确认依据）：名单内免确认、其余一律
-    /// 确认（含无标题控件——白名单外的应用整窗都不信任，无需再分标题有无）
-    #[test]
-    fn click_confirm_is_decided_by_app_trust_alone() {
-        assert!(click_needs_confirm(false), "白名单外默认确认");
-        assert!(!click_needs_confirm(true), "信任应用免确认");
-    }
-
-    /// 信任名单判定：trim 后字面精确比较（大小写敏感），空名不命中——
-    /// 应用名来自系统枚举，填错了等同于没加（弹窗照旧），不会误放行别家应用
-    #[test]
-    fn app_trust_matching_is_exact_and_trimmed() {
-        let trusted = vec!["微信".to_string(), "Finder".to_string()];
-        assert!(app_is_trusted_in(&trusted, "微信"));
-        assert!(app_is_trusted_in(&trusted, " 微信 "), "首尾空白是输入噪声");
-        assert!(app_is_trusted_in(&trusted, "Finder"));
-        assert!(
-            !app_is_trusted_in(&trusted, "finder"),
-            "大小写敏感：不误放行"
-        );
-        assert!(!app_is_trusted_in(&trusted, "微信插件"), "前缀同名不误配");
-        assert!(!app_is_trusted_in(&trusted, ""));
-        assert!(!app_is_trusted_in(&[], "微信"), "空名单 = 全部要确认");
-    }
-
-    /// 信任名单接线：load_config 读 bot-config.json 的 uiTrustedApps，
-    /// 改配置后立即生效（不缓存旧值），文件缺失回默认全员确认。
-    #[test]
-    fn app_is_trusted_reads_ui_trusted_apps_from_loaded_config() {
-        let app = tauri::test::mock_app();
-        let path = crate::bot::config::io::config_path(app.handle());
-        let _ = std::fs::remove_file(&path);
-        assert!(
-            !app_is_trusted(app.handle(), "Finder"),
-            "无配置默认全部要确认"
-        );
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let write = |apps: &str| {
-            std::fs::write(
-                &path,
-                format!(
-                    r#"{{"schemaVersion":{},"uiTrustedApps":{apps}}}"#,
-                    crate::bot::config::types::BOT_CONFIG_SCHEMA_VERSION
-                ),
-            )
-            .unwrap();
-        };
-        write(r#"["Finder"]"#);
-        assert!(app_is_trusted(app.handle(), "Finder"));
-        assert!(!app_is_trusted(app.handle(), "Safari"));
-        write(r#"["Safari"]"#);
-        assert!(app_is_trusted(app.handle(), "Safari"), "改配置后立即生效");
-        assert!(!app_is_trusted(app.handle(), "Finder"));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// 深度上限语义：显式请求被尊重到硬顶，而不是被压回默认值
-    ///
-    /// 浏览器 / Electron 的内容控件在窗口壳下第 8 层上下（窗口 → 页签 →
-    /// 滚动区 → WebArea → 容器 → 控件），默认 6 看不进内容区；把模型显式
-    /// 要的深度压回 6，等于「网页里的控件永远不可见」。
-    #[test]
-    fn requested_depth_is_honored_up_to_the_hard_limit() {
-        assert_eq!(clamp_max_depth(None), 6, "不传用默认值");
-        assert_eq!(clamp_max_depth(Some(2)), 2, "显式给浅值照收");
-        assert_eq!(clamp_max_depth(Some(16)), 16, "网页内容区需要 16 层");
-        assert_eq!(clamp_max_depth(Some(999)), 16, "超界钳到硬顶，不压回默认值");
-    }
-
-    /// ui_type 不接受带换行的文本：注入换行等于按回车键，会当场发出去
-    #[test]
-    fn ui_type_rejects_text_carrying_line_breaks() {
-        assert!(
-            gate_no_line_break("早上好\n").is_some(),
-            "带换行的文本必须被拒绝（否则回车键把消息直接发出去）"
-        );
-        assert!(
-            gate_no_line_break("早上好\r\n").is_some(),
-            "CRLF 同样要拒绝"
-        );
-        assert!(
-            gate_no_line_break("早上好\r").is_some(),
-            "单独的 CR 也是回车键"
-        );
-        assert!(
-            gate_no_line_break("早上好").is_none(),
-            "普通单行文本不该被拦"
-        );
-    }
-
-    /// 注入前的前台闸：目标窗口不在前台、或者判不出来，都不注入
-    #[test]
-    fn injection_must_wait_for_the_target_window_to_come_to_front() {
-        assert!(
-            foreground_verdict(Ok(true)).is_ok(),
-            "目标窗口在前台才允许注入"
-        );
-        assert!(
-            foreground_verdict(Ok(false)).is_err(),
-            "不在前台必须拒绝（键盘事件会打进用户正在用的应用）"
-        );
-        assert!(
-            foreground_verdict(Err("读不到前台窗口".to_string())).is_err(),
-            "判不出来也必须拒绝（fail-closed）"
-        );
-    }
-
-    /// 敏感控件闸：密码 / 验证码类角色要拦
-    #[test]
-    fn sensitive_gate_hits_password_fields() {
-        let node = UiNode {
-            id: "1:0.0".into(),
-            role: "AXSecureTextField".into(),
-            title: "密码".into(),
-            description: String::new(),
-            value: None,
-            identifier: None,
-            enabled: Some(true),
-            position: None,
-            size: None,
-            depth: 0,
-            actionable: false,
-            is_password: false,
-        };
-        assert!(gate_sensitive(&node).is_some(), "密码框必须拒绝");
-        let normal = UiNode {
-            role: "AXTextField".into(),
-            title: "搜索框".into(),
-            ..node
-        };
-        assert!(gate_sensitive(&normal).is_none(), "普通输入框不该拦");
-    }
-
-    /// 敏感词 "pin" 按整词匹配：子串匹配会把 Spinner / shipping / typing
-    /// 这类控件当密码框拒掉——危险词侧的 "ok" 早有同款整词豁免
-    #[test]
-    fn sensitive_pin_matches_whole_word_only() {
-        let mk = |role: &str, title: &str| UiNode {
-            id: "1:0.0".into(),
-            role: role.into(),
-            title: title.into(),
-            description: String::new(),
-            value: None,
-            identifier: None,
-            enabled: Some(true),
-            position: None,
-            size: None,
-            depth: 0,
-            actionable: false,
-            is_password: false,
-        };
-        for (role, title) in [
-            ("AXButton", "Spinner"),
-            ("AXTextField", "shipping"),
-            ("AXTextField", "typing"),
-            ("AXButton", "Spinning wheel"),
-        ] {
-            let n = mk(role, title);
-            assert!(
-                gate_sensitive(&n).is_none(),
-                "{title} 不是密码框，不该被 pin 子串误伤"
-            );
-        }
-        // 真正的 PIN 输入框（整词）照拦
-        assert!(gate_sensitive(&mk("AXTextField", "PIN")).is_some());
-        assert!(gate_sensitive(&mk("AXTextField", "请输入 pin")).is_some());
-    }
-
-    /// 敏感控件闸：角色是密码框、标题为空时也要拦
-    ///
-    /// 只按文案判的旧实现在这里会放行——macOS 的 AXSecureTextField 标题常是空的，
-    /// 于是「密码框可被代填」。
-    #[test]
-    fn sensitive_gate_blocks_password_role_without_a_title() {
-        let node = UiNode {
-            id: "1:0.0".into(),
-            role: "AXSecureTextField".into(),
-            title: String::new(),
-            description: String::new(),
-            value: None,
-            identifier: None,
-            enabled: Some(true),
-            position: None,
-            size: None,
-            depth: 0,
-            actionable: false,
-            is_password: false,
-        };
-        assert!(
-            gate_sensitive(&node).is_some(),
-            "AXSecureTextField 必须拒绝（标题为空时更不能放行）"
-        );
-    }
-
-    /// 敏感控件闸：Windows UIA 报 IsPassword 的控件也要拦
-    ///
-    /// UIA 的密码框在本地化环境里角色只是普通「编辑」，Name 也可能是空的——
-    /// 靠角色文案判会漏，只能看 IsPassword 属性。
-    #[test]
-    fn sensitive_gate_blocks_uia_password_flag() {
-        let node = UiNode {
-            id: "1:0.1".into(),
-            role: "编辑".into(),
-            title: String::new(),
-            description: String::new(),
-            value: None,
-            identifier: None,
-            enabled: Some(true),
-            position: None,
-            size: None,
-            depth: 0,
-            actionable: false,
-            is_password: true,
-        };
-        assert!(
-            gate_sensitive(&node).is_some(),
-            "UIA 报 IsPassword 的控件必须拒绝"
-        );
-    }
-
-    /// 窗口复用闸：同一下标补位成别的窗口时，旧的窗口 id 必须失效
-    ///
-    /// macOS 的窗口 id 是 `pid:AXWindows 下标`，窗口关掉后同应用的新窗口补位到
-    /// 同一下标——旧 id 会指向另一扇窗。只查「id 还存在」的闸门查不出这件事。
-    #[test]
-    fn reused_window_id_must_not_pass_the_gate() {
-        let gated = UiWindow {
-            id: "501:0".into(),
-            app: "WeChat".into(),
-            pid: 501,
-            title: "张三的聊天".into(),
-            focused: false,
-        };
-        let same = UiWindow {
-            title: "张三的聊天".into(),
-            ..gated.clone()
-        };
-        let reused = UiWindow {
-            title: "李四的聊天".into(),
-            ..gated.clone()
-        };
-        assert!(
-            window_identity_ok(&gated, Some(&same)),
-            "还是那扇窗（标题没变）要放行"
-        );
-        assert!(
-            !window_identity_ok(&gated, Some(&reused)),
-            "标题变了说明这一格补位成了别的窗口，必须拒绝动作"
-        );
-        assert!(
-            !window_identity_ok(&gated, None),
-            "窗口已经关了，必须拒绝动作"
-        );
-        let untitled = UiWindow {
-            title: String::new(),
-            ..gated.clone()
-        };
-        assert!(
-            window_identity_ok(&untitled, Some(&reused)),
-            "闸门放行时窗口就没标题（面板 / 托盘窗）——没有可比信号，按旧口径放行"
-        );
-    }
-
-    /// 确认弹窗 detail 必须点名应用并提示信任名单入口（白名单外每次点击都问，
-    /// 确认疲劳的出路是把放心的应用一次性加入名单——提示文案是那条路的路标）
-    #[test]
-    fn confirm_detail_names_app_and_whitelist_hint() {
-        let untrusted = click_confirm_detail("聊天窗", "WeChat", "发送", "AXButton", false);
-        assert!(
-            untrusted.contains("WeChat"),
-            "detail 必须含应用名：{untrusted}"
-        );
-        assert!(
-            untrusted.contains("信任应用"),
-            "必须提示名单入口：{untrusted}"
-        );
-        let trusted = click_confirm_detail("聊天窗", "WeChat", "发送", "AXButton", true);
-        assert!(
-            !trusted.contains("信任名单"),
-            "信任应用的文案不带名单提示：{trusted}"
-        );
-        let untitled = click_confirm_detail("窗", "AppX", "", "AXButton", false);
-        assert!(
-            untitled.contains("AXButton") && untitled.contains("该控件没有标题"),
-            "无标题控件退化到角色名并说明保守策略：{untitled}"
-        );
-    }
-
-    /// 注入段必须串行：两个会话的注入不能交错
-    ///
-    /// 键盘事件路由给前台应用——A 会话 focus 完、B 会话插进来 type，文本就进
-    /// 了另一个控件（用户看着像自己打的字，实际发到别处去了）。
-    #[test]
-    fn injection_sections_must_not_interleave() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let inflight = AtomicUsize::new(0);
-        let max_seen = AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    for _ in 0..20 {
-                        with_inject_lock(|| {
-                            let n = inflight.fetch_add(1, Ordering::SeqCst) + 1;
-                            max_seen.fetch_max(n, Ordering::SeqCst);
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                            inflight.fetch_sub(1, Ordering::SeqCst);
-                        });
-                    }
-                });
-            }
-        });
-        assert_eq!(
-            max_seen.load(Ordering::SeqCst),
-            1,
-            "注入段必须整体串行：两个会话交错会把文本打进别的控件"
-        );
-    }
-
-    /// 接线守卫：六件套必须真的接进工具表
-    #[test]
-    fn ui_tools_are_wired_into_registry() {
-        let src = include_str!("bot/registry/schemas.rs");
-        for name in [
-            "list_windows",
-            "activate_window",
-            "ui_inspect",
-            "ui_click",
-            "ui_type",
-            "wait_for_element",
-        ] {
-            assert!(
-                src.contains(&format!("name: \"{name}\"")),
-                "{name} 必须登记进 TOOLS_TABLE"
-            );
-        }
-    }
-}
+mod tests;

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { respondTaskQuestion } from "../../lib/taskAsk";
 import { VcPill } from "./VcPill";
 
 /** 桌面浮窗入口（`index.html?window=vc-pill`）：在独立透明置顶小窗里渲染胶囊。
@@ -30,7 +31,7 @@ export function VcPillWindow() {
   }, []);
 
   return (
-    <div ref={rootRef} className="vc-pill-root inline-flex p-1.5">
+    <div ref={rootRef} className="vc-pill-root inline-flex w-max p-1.5">
       <VcPill
         onOpenSettings={() => {
           void invoke("vc_pill_open_settings").catch(() => {});
@@ -45,6 +46,21 @@ export function VcPillWindow() {
         }}
         onStop={(sessionId) => {
           void invoke("bot_stop", { sessionId }).catch(() => {});
+        }}
+        onAskRespond={async (ask, action, answer) => {
+          // MCP elicitation 走独立命令（空文本 = 拒绝）；普通提问走通知表应答
+          if (ask.source === "mcp_elicit") {
+            await invoke("elicit_respond", {
+              qid: ask.questionId,
+              text: action === "answer" ? (answer ?? "") : "",
+            });
+            return;
+          }
+          await respondTaskQuestion(
+            ask.questionId,
+            action,
+            action === "answer" ? answer : undefined,
+          );
         }}
       />
     </div>

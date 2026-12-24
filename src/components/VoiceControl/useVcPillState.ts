@@ -30,6 +30,25 @@ type VcPillError = {
 
 type VcPillOutcome = "completed" | "interrupted" | "failed";
 
+type VcPillAskResolvedAction = "answer" | "assume" | "dismiss" | "expired";
+
+type VcPillAskResolved = {
+  action: VcPillAskResolvedAction;
+  answer: string | null;
+};
+
+/** 机器人提问（ask_user / MCP elicitation）：浮窗展示问题与选项并直接作答 */
+export type VcPillAsk = {
+  questionId: string;
+  question: string;
+  why: string | null;
+  options: string[];
+  assumption: string | null;
+  /** 来源标记：mcp_elicit = MCP 输入请求（应答走 elicit_respond） */
+  source: string | null;
+  resolved: VcPillAskResolved | null;
+};
+
 export type VcPillState = {
   phase: VcPillPhase;
   /** 本轮语音 turn 标识（识别完成即确定，迟到事件按它丢弃） */
@@ -54,6 +73,8 @@ export type VcPillState = {
   lastDeltaSeq: number;
   /** transcript 已到但尚未收到 accepted/rejected：8 秒握手超时兜底 */
   handshakePending: boolean;
+  /** 当前提问（提问阻塞模型轮，同一时刻至多一张；答完保留结论到下一问/回合收尾） */
+  ask: VcPillAsk | null;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -72,6 +93,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   error: null,
   lastDeltaSeq: 0,
   handshakePending: false,
+  ask: null,
 };
 
 export type VcPillAction =
@@ -91,6 +113,15 @@ export type VcPillAction =
   | { type: "bot_delta"; sessionId: string; seq?: number | null; text: string }
   | { type: "bot_tool"; sessionId: string; id?: string | null; name?: string | null }
   | { type: "bot_tool_done"; sessionId: string; id?: string | null }
+  | {
+      type: "bot_ui_step";
+      sessionId: string;
+      index: number;
+      total: number;
+      action: string;
+      status: string;
+      detail?: string | null;
+    }
   | { type: "bot_turn_status"; sessionId: string; status?: string | null; detail?: string | null }
   | { type: "bot_report"; sessionId: string; text: string }
   | {
@@ -98,6 +129,23 @@ export type VcPillAction =
       sessionId: string;
       role?: string | null;
       content?: string | null;
+    }
+  | {
+      type: "ask_asked";
+      sessionId: string;
+      questionId: string;
+      question: string;
+      why?: string | null;
+      options: string[];
+      assumption?: string | null;
+      source?: string | null;
+    }
+  | {
+      type: "ask_resolved";
+      sessionId: string;
+      questionId: string;
+      action: VcPillAskResolvedAction;
+      answer?: string | null;
     }
   | { type: "dismiss" };
 
@@ -107,6 +155,7 @@ const TOOL_ACTIONS: Record<string, string> = {
   ui_type: "输入文字",
   ui_key: "按键",
   ui_scroll: "滚动",
+  ui_batch: "批量操作界面",
   screenshot: "看屏幕",
   list_windows: "查找窗口",
   activate_window: "切换窗口",
@@ -142,7 +191,7 @@ const TOOL_ACTIONS: Record<string, string> = {
   create_word_revisions: "生成文档",
   extract_document: "读取文档",
   ocr_image: "识别图片",
-  ask_user: "需要你确认",
+  ask_user: "等待你回答",
   update_plan: "更新计划",
   complete_task: "更新任务",
   create_task: "更新任务",
@@ -176,6 +225,29 @@ function terminalOutcome(status: string): VcPillOutcome {
   if (status === "completed") return "completed";
   if (status === "interrupted") return "interrupted";
   return "failed";
+}
+
+function normalizeAskOptions(raw: string[]): string[] {
+  const out: string[] = [];
+  for (const item of raw) {
+    const opt = item.trim();
+    if (opt && !out.includes(opt)) out.push(opt);
+  }
+  return out;
+}
+
+function normalizeAskResolvedAction(
+  raw: string,
+): VcPillAskResolvedAction | null {
+  switch (raw) {
+    case "answer":
+    case "assume":
+    case "dismiss":
+    case "expired":
+      return raw;
+    default:
+      return null;
+  }
 }
 
 export function vcPillReducer(
@@ -263,6 +335,7 @@ export function vcPillReducer(
         statusDetail: null,
         final: false,
         awaitingFinal: false,
+        ask: null,
         error: {
           code: action.reason,
           message: action.message,
@@ -293,6 +366,7 @@ export function vcPillReducer(
         caption: null,
         activeToolId: null,
         statusDetail: null,
+        ask: null,
         error: null,
       };
     }
@@ -357,6 +431,83 @@ export function vcPillReducer(
       }
       return { ...state, activeToolId: null, caption: null };
     }
+    case "bot_ui_step": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (
+        !Number.isFinite(action.index) ||
+        !Number.isFinite(action.total) ||
+        action.index < 1 ||
+        action.total < 1 ||
+        action.index > action.total
+      ) {
+        return state;
+      }
+      const name = action.action.trim();
+      const label = toolActionLabel(name);
+      const head = `批量操作 ${action.index}/${action.total}`;
+      let caption: string;
+      switch (action.status) {
+        case "running":
+          caption = `${head}：${label}`;
+          break;
+        case "ok":
+          caption = `${head} 完成：${label}`;
+          break;
+        case "warn":
+          caption = `${head} 完成（有提示）：${label}`;
+          break;
+        case "failed":
+          caption = `${head} 失败：${label}`;
+          break;
+        case "denied":
+          caption = `${head} 被拒绝：${label}`;
+          break;
+        case "skipped":
+          caption = `${head} 已跳过：${label}`;
+          break;
+        default:
+          caption = `${head}：${label}`;
+          break;
+      }
+      return { ...state, caption };
+    }
+    case "ask_asked": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (!action.questionId || !action.question.trim()) return state;
+      // 同 qid 重放（实时与回放重叠）保持原样，不把已并入的终态复活
+      if (state.ask?.questionId === action.questionId) return state;
+      return {
+        ...state,
+        ask: {
+          questionId: action.questionId,
+          question: action.question,
+          why: action.why?.trim() || null,
+          options: normalizeAskOptions(action.options),
+          assumption: action.assumption?.trim() || null,
+          source: action.source ?? null,
+          resolved: null,
+        },
+      };
+    }
+    case "ask_resolved": {
+      if (!matchesSession(state, action.sessionId)) return state;
+      const cur = state.ask;
+      if (!cur || cur.questionId !== action.questionId) return state;
+      if (cur.resolved) return state;
+      return {
+        ...state,
+        ask: {
+          ...cur,
+          resolved: {
+            action: action.action,
+            answer:
+              action.action === "answer" ? (action.answer ?? null) : null,
+          },
+        },
+      };
+    }
     case "bot_turn_status": {
       if (!matchesSession(state, action.sessionId)) return state;
       const status = action.status;
@@ -384,6 +535,7 @@ export function vcPillReducer(
           caption: null,
           activeToolId: null,
           statusDetail: null,
+          ask: null,
           awaitingFinal: !state.final,
         };
       }
@@ -648,6 +800,34 @@ export function useVcPillState() {
   });
   useTauriListen<{
     sessionId?: unknown;
+    index?: unknown;
+    total?: unknown;
+    action?: unknown;
+    status?: unknown;
+    detail?: unknown;
+  }>("bot-ui-step", (p) => {
+    if (
+      !p ||
+      typeof p.sessionId !== "string" ||
+      typeof p.action !== "string" ||
+      typeof p.status !== "string" ||
+      typeof p.index !== "number" ||
+      typeof p.total !== "number"
+    ) {
+      return;
+    }
+    dispatch({
+      type: "bot_ui_step",
+      sessionId: p.sessionId,
+      index: p.index,
+      total: p.total,
+      action: p.action,
+      status: p.status,
+      detail: typeof p.detail === "string" ? p.detail : null,
+    });
+  });
+  useTauriListen<{
+    sessionId?: unknown;
     status?: unknown;
     detail?: unknown;
   }>("bot-turn-status", (p) => {
@@ -685,6 +865,62 @@ export function useVcPillState() {
         content: typeof p.content === "string" ? p.content : null,
       });
     }
+  });
+
+  useTauriListen<{
+    sessionId?: unknown;
+    questionId?: unknown;
+    question?: unknown;
+    why?: unknown;
+    options?: unknown;
+    assumption?: unknown;
+    source?: unknown;
+  }>("bot-ask", (p) => {
+    if (
+      !p ||
+      typeof p.sessionId !== "string" ||
+      typeof p.questionId !== "string" ||
+      typeof p.question !== "string"
+    ) {
+      return;
+    }
+    const options = Array.isArray(p.options)
+      ? p.options.filter((o): o is string => typeof o === "string")
+      : [];
+    dispatch({
+      type: "ask_asked",
+      sessionId: p.sessionId,
+      questionId: p.questionId,
+      question: p.question,
+      why: typeof p.why === "string" ? p.why : null,
+      options,
+      assumption: typeof p.assumption === "string" ? p.assumption : null,
+      source: typeof p.source === "string" ? p.source : null,
+    });
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    questionId?: unknown;
+    action?: unknown;
+    answer?: unknown;
+  }>("bot-ask-resolved", (p) => {
+    if (
+      !p ||
+      typeof p.sessionId !== "string" ||
+      typeof p.questionId !== "string" ||
+      typeof p.action !== "string"
+    ) {
+      return;
+    }
+    const action = normalizeAskResolvedAction(p.action);
+    if (!action) return;
+    dispatch({
+      type: "ask_resolved",
+      sessionId: p.sessionId,
+      questionId: p.questionId,
+      action,
+      answer: typeof p.answer === "string" ? p.answer : null,
+    });
   });
 
   // 握手超时：transcript 到达后 8 秒内既无 accepted 也无 rejected → 错误兜底

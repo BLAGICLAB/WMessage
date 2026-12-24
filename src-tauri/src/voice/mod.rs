@@ -436,10 +436,15 @@ fn drain_frames(rx: mpsc::Receiver<Vec<i16>>) -> Vec<i16> {
     pcm
 }
 
+/// 把在一途语音回合绑定到聊天会话（只认当前在途的同一 turnId）
+pub(crate) fn bind_tracked_turn(turn_id: &str, session_id: &str) {
+    turn_tracker().bind(turn_id, session_id);
+}
+
 /// 主窗口把语音回合交给聊天发送链后绑定会话（只认当前在途的同一 turnId）
 #[tauri::command]
 pub fn vc_turn_bind(turn_id: String, session_id: String) -> CommandResult<()> {
-    turn_tracker().bind(&turn_id, &session_id);
+    bind_tracked_turn(&turn_id, &session_id);
     Ok(())
 }
 

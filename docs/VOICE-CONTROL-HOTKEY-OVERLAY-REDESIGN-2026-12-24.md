@@ -1,6 +1,6 @@
 # 语音操控两键热键与桌面浮窗改造调研方案（2026-12-24）
 
-> 状态：**调研 + 改造方案**；**阶段 A 已实施（2026-12-24）**：两键热键配置与设置页卡片、浮窗识别文字/动作字幕/流式回复投影、420×420 多屏锚定与固定回复区；**阶段 B 核心 + 波形 + 自动收起已实施（2026-12-24）**：macOS `NSPanel` 非激活/全屏覆盖、Windows `WS_EX_NOACTIVATE`（失败回退普通浮窗）、同热键停止当前语音回合、`vc-level` 实时波形、完成后 3 秒自动收起开关（默认关）；`vc-partial`、拖动/位置记忆未做。工作区基线 `d6397178`（阶段 A 提交）。
+> 状态：**调研 + 改造方案**；**阶段 A 已实施（2026-12-24）**：两键热键配置与设置页卡片、浮窗识别文字/动作字幕/流式回复投影、420×420 多屏锚定与固定回复区；**阶段 B 核心 + 波形 + 自动收起已实施（2026-12-24）**：macOS `NSPanel` 非激活/全屏覆盖、Windows `WS_EX_NOACTIVATE`（失败回退普通浮窗）、同热键停止当前语音回合、`vc-level` 实时波形、完成后 3 秒自动收起开关（默认关）；`vc-partial`、拖动/位置记忆未做。真机 macOS 验证记录与录音条宽度修复见 [VOICE-CONTROL-DEVPLAN-2026-12-24.md](./VOICE-CONTROL-DEVPLAN-2026-12-24.md) §7。工作区基线 `d6397178`（阶段 A 提交）。
 > 范围：①按住说话热键能否改成两个按键、且不与 Windows / macOS 系统快捷键重复；②桌面独立浮窗借鉴大厂（重点 OpenAI Skydive）展示识别文字与机器人回复。
 > 证据分级：**A** 官方公告 / 官方帮助 / 官方系统文档 / 本地依赖源码；**B** 开源项目代码或文档；**C** 第三方实测或转述；**D** 未核实。涉及 Skydive 内部实现的部分一律明确标注「未公开 / 推断」，不当作事实。
 
@@ -183,7 +183,7 @@
 - 浮窗能在识别完成后显示识别文字；在机器人回复期间显示动作字幕/流式回复/终稿；支持停止、收起、打开主窗口；错误态和拒绝原因可见。
 - 状态机与现有设计 §4.3 / §6.2 对齐（idle / 聆听 / 思考 / 执行 / 待确认 / 暂停；本轮落前四类，confirm/paused 保留）。
 - 尺寸/位置适配：更高更宽、按内容收拢、多显示器跟随、避免流式时反复抖动。
-- 不改 `run_vc_turn` / 屏幕上下文链路；不引入实时视频、不新增模型调用；不改变聊天消息发送语义（仍是当前会话普通消息）。
+- 不改浮窗协议 / 聊天消息发送语义（仍是当前会话普通消息）；不引入实时视频、不新增模型调用；屏幕上下文生产接入见设计 §4.2 / §4.4（2026-12-24 完成，不再依赖旧 `run_vc_turn`）。
 
 **阶段 B（不在第一批代码内）**
 - macOS 非激活 `NSPanel`（不抢焦点）+ `fullScreenAuxiliary` + 提高 window level；Windows `WS_EX_NOACTIVATE` 等；支持在全屏应用之上可见；点击停止/收起不激活主窗口。
@@ -269,7 +269,7 @@
    - `invoke("bot_chat")` 抛错进入 `catch` 且已经 accepted 时，发 `vc-turn-failed { turnId, message }`；浮窗保留已收到的部分回复，追加失败提示并结束「进行中」。这样无论哪条失败路径，浮窗都有终态，不会挂起。
    - 以上 `vc-turn-*` 是主窗口发、浮窗监听的桥事件（前端 `emitTo("vc-pill", ...)`，`turnId` 用于丢弃迟到旧事件）。权限已核对：`src-tauri/capabilities/default.json` 的 `core:default` 包含 `core:event:default`（`listen`/`unlisten`/`emit`/`emit-to`），无需新增 capability；实施后用单测模拟事件并在实机验证主窗口隐藏时浮窗仍能收到。
    - 浮窗 reducer 另设握手超时（例如收到 `vc-transcript-ready` 后 8 秒内既无 accepted 也无 rejected → 错误卡片「发送状态未确认，请到主窗口查看」），作为事件丢失兜底；打字发送与正常回复不受影响。
-   - 以后若把发送入口收进后端 `run_vc_turn`，`vc-turn-accepted/rejected/failed` 的发送点随发送链一起迁移，浮窗协议不变。
+   - 生产接入已改为 `bot_chat(voiceTurnId)`（2026-12-24）：主窗口发送链仍负责 `vc-turn-accepted/rejected/failed` 回执，后端在 `bot_chat_entry` 里经 `begin_vc_turn` 登记语音会话、装配屏幕上下文并暂存到内存槽，guard Drop 兜底清理；浮窗协议不变。
 3. **机器人阶段**：浮窗订阅既有广播事件并按 `sessionId` 过滤（只认当前 turn 绑定的会话）：
    - `bot-tool` / `bot-tool-done` / `bot-tool-running` → 映射成状态字幕「正在…」，记录当前工具名；不展示参数里的敏感内容（只显示动作类别）。
    - `bot-chat-delta` → 追加流式回复正文（按 `seq` 去重；若发现 seq 跳号只影响实时预览，最终以终稿为准）。
@@ -280,7 +280,7 @@
    - 待命或完成点「收起」：仅切浮窗前端状态回 idle（后端 turn 若已完成无副作用；若在途则先停止或不给收起按钮）。
    - 点「在主窗口查看」：调用新命令（例如 `vc_pill_open_main { sessionId? }`，或复用现有主窗口聚焦入口）把主窗口带到前台；若主窗口当前会话不是本 turn 的 session，可发事件让 ChatPanel 切到该会话（可选，先做只聚焦主窗口也可）。
 5. **`vc-caption` / `vc-partial` 与既有设计的关系**：
-   - 设计 §6.2 规划了 `vc-partial`（临时识别文字）与 `vc-caption`（动作字幕/最终汇报）。本方案阶段 A 的识别文字用终稿 `vc-transcript-ready`，**不实现 `vc-partial`**（SenseVoice 非真流式，分块重识别先测成本，放阶段 B 评估）；动作字幕由浮窗从既有 `bot-tool*` 投影得到，不新增后端 `vc-caption` 双源。等 runner 接上屏幕上下文链路后，再把 `vc-caption` 作为模型级叙述事件接回同一浮窗 reducer。
+   - 设计 §6.2 规划了 `vc-partial`（临时识别文字）与 `vc-caption`（动作字幕/最终汇报）。本方案阶段 A 的识别文字用终稿 `vc-transcript-ready`，**不实现 `vc-partial`**（SenseVoice 非真流式，分块重识别先测成本，放阶段 B 评估）；动作字幕由浮窗从既有 `bot-tool*` 投影得到，不新增后端 `vc-caption` 双源。屏幕上下文生产链路已于 2026-12-24 经 `begin_vc_turn` 接通；`ui_batch` 逐步进度由后端 `bot-ui-step` 投影到同一浮窗 reducer，仍不新增 `vc-caption`。
 
 边界情况：
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VcPillWindow } from "./VcPillWindow";
@@ -83,6 +83,11 @@ describe("VcPillWindow", () => {
     });
   });
 
+  it("外壳按内容最大宽度量尺寸，不随当前窄窗口折行", () => {
+    const { container } = render(<VcPillWindow />);
+    expect(container.querySelector(".vc-pill-root")).toHaveClass("w-max");
+  });
+
   it("点按胶囊调 vc_pill_open_settings（唤回主窗口并深链设置）", async () => {
     render(<VcPillWindow />);
     const user = userEvent.setup();
@@ -129,6 +134,99 @@ describe("VcPillWindow", () => {
     expect(
       await screen.findByRole("region", { name: "语音操控：处理中" }),
     ).toBeInTheDocument();
+  });
+
+  it("浮窗提问卡点选项调 ask_respond（带选项文本）", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我选方案" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我选方案",
+    });
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "用哪个方案？",
+      options: ["甲方案", "乙方案"],
+      assumption: "甲方案",
+    });
+    const user = userEvent.setup();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    await user.click(within(card).getByRole("button", { name: "乙方案" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("ask_respond", {
+      questionId: "q1",
+      action: "answer",
+      answer: "乙方案",
+    });
+  });
+
+  it("浮窗提问卡按假设继续调 ask_respond（answer 传 null）", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我选方案" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我选方案",
+    });
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "用哪个方案？",
+      options: ["甲方案", "乙方案"],
+      assumption: "甲方案",
+    });
+    const user = userEvent.setup();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    await user.click(within(card).getByRole("button", { name: "按假设继续" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("ask_respond", {
+      questionId: "q1",
+      action: "assume",
+      answer: null,
+    });
+  });
+
+  it("MCP 输入请求的选项与忽略调 elicit_respond（忽略传空串）", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "查日程" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "查日程",
+    });
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "elicit:1",
+      question: "[MCP 服务器「日历」请求输入] 允许访问吗？",
+      options: ["允许", "不允许"],
+      source: "mcp_elicit",
+    });
+    const user = userEvent.setup();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：MCP 输入请求",
+    });
+    await user.click(within(card).getByRole("button", { name: "允许" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("elicit_respond", {
+      qid: "elicit:1",
+      text: "允许",
+    });
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("button", { name: "忽略" }),
+      ).toBeEnabled();
+    });
+    await user.click(within(card).getByRole("button", { name: "忽略" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("elicit_respond", {
+      qid: "elicit:1",
+      text: "",
+    });
   });
 
   it("流式增量与工具字幕不直接触发 vc_pill_resize（回复区固定高度内部滚动）", async () => {

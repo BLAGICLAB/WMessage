@@ -167,6 +167,7 @@ const EXPECTED_MAIN_VISIBLE_ORDER: &[&str] = &[
     "apps_invoke",
     "ui_key",
     "ui_scroll",
+    "ui_batch",
 ];
 
 /// 主可见工具名的期望集合（与顺序无关）
@@ -293,6 +294,8 @@ fn mutating_tools_matches_baseline() {
         "apps_invoke",
         // 回车等于确认/发送（能在别的应用里产生真实副作用）：「已按下」话术须有凭证归属
         "ui_key",
+        // 批次内每一步仍是真实的点击 / 输入 / 按键：「已点击」「已输入」「已按下」须有凭证归属
+        "ui_batch",
     ]
     .into_iter()
     .collect();
@@ -403,8 +406,8 @@ fn tools_json_matches_baseline() {
     );
     assert_eq!(
         der_arr.len(),
-        base_arr.len() + 41,
-        "主可见应为 28+3+4+2+1+1+3+1+13+3+2+1+1+1+1+1+1+2（末位 +13 = 归档两工具 + manage_file + copy_file_to_clipboard + 提醒三工具 + UI 六件套；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke；+2 = 按键与滚动 ui_key / ui_scroll）"
+        base_arr.len() + 42,
+        "主可见应为 28+3+4+2+1+1+3+1+13+3+2+1+1+1+1+1+1+3（末位 +13 里的 UI 六件套与归档/文件/提醒合算；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke；+3 = 按键 / 滚动 / 确定性动作批 ui_key / ui_scroll / ui_batch）"
     );
 }
 

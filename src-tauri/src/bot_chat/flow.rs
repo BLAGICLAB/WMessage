@@ -667,7 +667,19 @@ pub(super) async fn bot_chat_guarded(
     // 形态是「并进用户消息」而不是「另起 system 消息」：Anthropic 协议转换
     // 会把数组里所有 role=system 的消息提到顶层 system 字段，另起 system
     // 消息在 Anthropic 路径上等于没挪。
-    let injection = build_injection(summary.as_deref(), memory_block.as_deref());
+    // 语音操控：本轮屏幕上下文文本（内存直通，读后即焚）。只在本轮是用户
+    // 回合时取——汇报轮没有用户消息可并，也不该消费别的回合的槽。注入只
+    // 发生在请求装配时：不落库、不进 ChatMsg、不污染历史。
+    let vc_screen = if origin == TurnOrigin::User {
+        crate::vc::context::take_pending_context(session_id.as_deref().unwrap_or(""))
+    } else {
+        None
+    };
+    let injection = build_injection(
+        summary.as_deref(),
+        memory_block.as_deref(),
+        vc_screen.as_deref(),
+    );
     if dropped > 0 {
         crate::audit_event!(&app, crate::audit::AuditLevel::Info, "chat.history_truncated",
             "dropped" => dropped, "budget" => budget_used);

@@ -35,15 +35,13 @@ pub use crate::bot_chat::{BotChatResult, ChatMsg, TaskExecOrigin, TaskRef};
 pub(crate) use crate::bot_chat::{
     build_task_block, gen_dir_rule, set_bot_assigned, summarize_messages, ExecGuard,
 };
-// 语音操控一轮指令走聊天发送链：经门面转出，族外不直接摸 bot_chat。
-pub(crate) use crate::bot_chat::bot_chat_entry;
 // 屏幕上下文装配复用桌面工具同一套树深度 / 节点上限口径。
 pub use crate::bot_model_loop::{
     accumulate_tool_call_delta, catch_model_loop_panic, drain_sse_lines, noop_replan,
     parse_sse_chunk, run_model_loop, run_model_loop_core, shared_llm_client, LlmHttp, LoopTrace,
     ModelLoopDeps, ToolCallDelta, TurnStatus,
 };
-pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_DEPTH_LIMIT};
+pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT};
 // bot_slash 是私有模块，集成测试（tests/llm_integration.rs）驱动
 // run_model_loop_core 需要构造停止守卫，此处转出口径唯一公开。
 pub use crate::bot_slash::{StopGuard, StopToken};

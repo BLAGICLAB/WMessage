@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 401 个文件、约 17.7 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 403 个文件、约 17.9 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -135,17 +135,20 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (835)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (861)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+│                        （bot_chat 接收可选 voiceTurnId：会话守卫后先 begin_vc_turn、
+│                        绑定在途语音回合，再落用户行）
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
-│   ├── bot_chat/flow.rs (932)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
+│   ├── bot_chat/flow.rs (944)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
+│   │                         （请求装配时取语音屏幕上下文并注入，截图并进末条消息）
 │   ├── bot_chat/exec.rs (575)   任务执行面：批量执行 + ExecGuard + run_task_in_chat 全链路
 │   ├── bot_chat/media.rs (165)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引
 │   ├── bot_chat/summary.rs (326) 历史摘要面：截断点选择 + 摘要请求 + 压缩
-│   ├── bot_chat/inject.rs (108)  上下文注入面：摘要/记忆块并入末条消息（保缓存前缀稳定）
+│   ├── bot_chat/inject.rs (113)  上下文注入面：摘要/记忆/语音屏幕上下文并入末条消息（保缓存前缀稳定）
 │   ├── bot_chat/report.rs (182) 子任务汇报轮：回传结果 + 门控 + 历史映射
 │   ├── bot_chat/input.rs (118)  输入规范化面：不可见字符清洗 + 路由前判定 + 恢复提示
 │   ├── bot_chat/bot_chat_pure_helpers_tests.rs (754) 纯函数与接线守卫单测
-│   ├── bot_chat/inject_tests.rs (145)                 注入面单测（注入位置 + 前缀稳定性）
+│   ├── bot_chat/inject_tests.rs (162)                 注入面单测（注入位置 + 前缀稳定性 + 屏幕上下文）
 │   ├── bot_chat/image_attach_tests.rs (73)             图片附件单测
 │   ├── bot_chat/command_error_mapping_tests.rs (22)    命令错误映射单测
 │   └── bot_chat/chat_exec_guard_tests.rs (55)          ChatGuard / ExecGuard 语义单测
@@ -199,7 +202,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (198)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (196)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
@@ -220,16 +223,16 @@ src-tauri/src/
 ├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1364)  70 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
+│   ├── bot/registry/schemas.rs (1389)  73 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属工具见 SUBAGENT_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
-│   ├── bot/registry/handlers.rs (611)   70 个 call_* 一行转发（ToolCtx + args → 工具实现）
+│   ├── bot/registry/handlers.rs (620)   73 个 call_* 一行转发（ToolCtx + args → 工具实现）
 │   ├── bot/registry/claims.rs (816)     声明判据面：模型「声称做了」的提取与判定
 │   │                        （变更声称 / 执行声称 / 数值 / 文档路径 / 工具点名）
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1272)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1275)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
 ├── bot/dispatch.rs (1187)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
@@ -514,17 +517,27 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1485) 桌面 UI 自动化工具层（八件套）：list_windows / activate_window /
+├── bot_ui.rs (1215) + bot_ui/tests.rs (550) 桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行，
+│                        共 9 件）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
-│                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）。
+│                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）/ ui_batch。
 │                        四道闸——独立总开关（ui::ui_enabled，默认关闭）/ 窗口级授权
 │                        （动作必带 windowId 且窗口真实存在）/ 危险动作确认
 │                        （发送、提交、支付、删除类点击前弹窗，60s 无响应默认拒绝；
 │                        判不出的（无标题按钮）一律确认）/ 敏感控件禁打（密码、验证码类不代填）；
 │                        闸门与实际动作之间还夹两道——窗口身份（pid+标题）比对，
 │                        变了就不动；控件身份（NodeIdentity）比对，对不上就不动；
+│                        确认通过后先把目标窗口置回前台，再走注入前的前台闸（确认弹窗
+│                        挂在主窗口里，点「允许」会把前台抢走）；关键词匹配同一口径覆盖
+│                        标题 / 角色 / 标识 / 描述 / 当前值（网页静态文字文案在值里）；
 │                        注入全程持全局互斥；每次动作留审计 +
 │                        动作前后各一张截图（落 AI_Gen_Files）
+├── bot_ui/batch.rs (776) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
+│                        非白名单键任一即整批拒绝、零执行零步骤事件）→ 按顺序逐步调用单工具
+│                        （每步仍逐道过总开关 / 窗口 / 确认 / 前台 / 敏感控件 / 语音预算闸；
+│                        不是并发——注入持全局互斥）→ 首错或被拒即停、余步标 skipped；
+│                        每步广播 bot-ui-step（running/ok/warn/failed/denied/skipped），
+│                        仅保留最后执行步骤的 images
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
 │   ├── ui/mod.rs (1345) UiWindow / UiNode / NodeIdentity 数据模型 + 键名白名单（UiKey /
 │   │                 parse_ui_key，不接受任意组合键）+ 总开关（ui_get_enabled /
@@ -534,9 +547,13 @@ src-tauri/src/
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/macos.rs (876) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   ├── ui/macos.rs (1249) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
-│   │                 Cmd 组合键 / 窗口中心滚轮）；
+│   │                 Cmd 组合键 / 窗口中心滚轮）；Chromium 系应用读树前按需置
+│   │                 AXEnhancedUserInterface 并等 AXWebArea 出现；AXPress 不支持
+│   │                 （ActionUnsupported）的控件退回坐标兜底点击（要求窗口在前台、
+│   │                 落点在窗口范围内）；activate 不生效时回退 AXFrontmost + AXRaise
+│   │                 并复核 window_is_foreground；
 │   │                 需本进程获「辅助功能」权限（AXIsProcessTrusted）；
 │   │                 前台窗口按 NSWorkspace 实测（不恒为 false）
 │   └── ui/windows.rs (684) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
@@ -553,16 +570,20 @@ src-tauri/src/
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
 │   ├── vc/policy.rs (172) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
-│   ├── vc/scope.rs (79) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools
-│   ├── vc/context.rs (447) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
-│   │                 （容器裁剪 + 150 行 / 6000 字符显式截断；窗口截图待后续切片）
-│   └── vc/runner.rs (197) 一轮语音指令：prepare 内核（前置检查→装配→登记，Err 零副作用，
-│                     guard Drop 注销）+ run 薄壳（Wry，走 bot_chat_entry，busy 判定）
+│   ├── vc/scope.rs (80) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools
+│   ├── vc/context.rs (544) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
+│   │                 （容器裁剪 + 150 行 / 6000 字符显式截断）+ 前台窗口截图（内存、缩放）
+│   │                 + 树语义差分/settle 终帧 + 截图与上下文文本的内存槽（stage/take/discard，
+│   │                 读后即焚）+ format_screen_context（含 ui_batch 批处理指引）
+│   └── vc/runner.rs (221) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
+│                     装配屏幕上下文（树文本 + 尽力截图）→ 登记语音会话 → 清零动作预算 →
+│                     暂存截图与上下文文本；Err 零副作用，guard Drop 注销会话并清两槽
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (684) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (689) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
-│   │                 在途语音回合登记（同热键按下停止）+ 20Hz 电平广播 vc-level + vc_turn_bind/end
+│   │                 在途语音回合登记（同热键按下停止；后端 bind_tracked_turn 与
+│   │                 vc_turn_bind/end 双绑定）+ 20Hz 电平广播 vc-level
 │   ├── voice/hotkey.rs (1264) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、
@@ -1069,6 +1090,8 @@ flowchart TD
 - `bot_scheduler/sched_tests.rs`
 - `bot_slash.rs`
 - `bot_ui.rs`
+- `bot_ui/batch.rs`
+- `bot_ui/tests.rs`
 - `bot_web.rs`
 - `vc/config.rs`
 - `vc/mod.rs`

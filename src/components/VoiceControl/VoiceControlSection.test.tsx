@@ -157,6 +157,7 @@ describe("VoiceControlSection", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "下载中" })).toBeDisabled();
     });
+    expect(screen.getByText(/正在连接下载源/)).toBeInTheDocument();
     act(() => {
       onProgress?.({
         payload: { file: "silero", got: 512 * 1024, total: 1024 * 1024 },
@@ -172,6 +173,120 @@ describe("VoiceControlSection", () => {
     await waitFor(() => {
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     });
+  });
+
+  it("模型状态按 camelCase 读：三份全就绪时三行都显示已就绪且无下载按钮", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status")
+        return {
+          silero: true,
+          sensevoice: true,
+          sensevoiceTokens: true,
+          ready: true,
+        };
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByText("全部就绪")).toBeInTheDocument();
+    const readies = screen.getAllByText("已就绪");
+    expect(readies).toHaveLength(3);
+    // 就绪状态与下载按钮共用同一尺寸槽位类，字号不随状态切换跳动
+    for (const el of readies) expect(el).toHaveClass("btn-sm-action");
+    expect(screen.queryByRole("button", { name: "下载" })).not.toBeInTheDocument();
+    expect(screen.getByText(/模型就绪。/)).toBeInTheDocument();
+  });
+
+  it("下载最后一份词表：wire key 传 sensevoice_tokens，完成后该行切成已就绪", async () => {
+    let statusCalls = 0;
+    const partial: ModelStatus = {
+      silero: true,
+      sensevoice: true,
+      sensevoiceTokens: false,
+      ready: false,
+    };
+    const allReady: ModelStatus = {
+      silero: true,
+      sensevoice: true,
+      sensevoiceTokens: true,
+      ready: true,
+    };
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") {
+        statusCalls += 1;
+        return statusCalls === 1 ? partial : allReady;
+      }
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_model_download") {
+        expect(args).toEqual({ key: "sensevoice_tokens" });
+        return allReady;
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const downloads = await screen.findAllByRole("button", { name: "下载" });
+    expect(downloads).toHaveLength(1);
+    expect(screen.getAllByText("已就绪")).toHaveLength(2);
+    expect(screen.getByText("已就绪 2/3")).toBeInTheDocument();
+    fireEvent.click(downloads[0]);
+    expect(await screen.findByText("全部就绪")).toBeInTheDocument();
+    expect(screen.getAllByText("已就绪")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "下载" })).not.toBeInTheDocument();
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_model_download", {
+      key: "sensevoice_tokens",
+    });
+  });
+
+  it("模型状态读取失败：显示错误与重试，重试成功后恢复列表", async () => {
+    let fail = true;
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") {
+        if (fail) {
+          throw { code: "INTERNAL", message: "状态读取失败", recoverable: false };
+        }
+        return {
+          silero: true,
+          sensevoice: true,
+          sensevoiceTokens: true,
+          ready: true,
+        };
+      }
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("状态读取失败");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("全部就绪")).toBeInTheDocument();
+    expect(screen.getAllByText("已就绪")).toHaveLength(3);
   });
 
   it("麦克风未决定：点「授权麦克风」调用系统授权并更新状态", async () => {

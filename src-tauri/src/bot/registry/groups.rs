@@ -89,6 +89,7 @@ pub const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "wait_for_element",
             "ui_key",
             "ui_scroll",
+            "ui_batch",
         ],
     ),
     (
@@ -122,7 +123,7 @@ pub const TOOL_GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// 默认休眠组：桌面系统（11 工具，独立总开关默认关的 UI 自动化族为主）/
+/// 默认休眠组：桌面系统（14 工具，独立总开关默认关的 UI 自动化族为主）/
 /// 受管服务（3）/ 程序（4）。量化数字见本文件量化测试与方案 §4.5 回填。
 pub const DEFERRED_GROUPS: &[&str] = &["desktop", "services", "apps"];
 

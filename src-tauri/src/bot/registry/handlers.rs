@@ -447,6 +447,15 @@ pub(super) fn call_ui_scroll<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFut
     )
 }
 
+pub(super) fn call_ui_batch<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    let interactive = ctx.interactive;
+    let session_id = ctx.session_id;
+    let stop = ctx.stop;
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_batch(ctx.app, args, interactive, session_id, stop).await
+    })
+}
+
 pub(super) fn call_screenshot<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     Box::pin(async move { crate::bot_desktop::tool_screenshot(ctx.app, args).await })
 }

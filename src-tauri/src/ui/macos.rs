@@ -38,6 +38,10 @@ const AX_ACTIONS: &str = "AXActions";
 const AX_PRESS: &str = "AXPress";
 const AX_FOCUSED_WINDOW: &str = "AXFocusedWindow";
 const AX_FOCUSED: &str = "AXFocused";
+const AX_FRONT_MOST: &str = "AXFrontmost";
+const AX_ENHANCED_UI: &str = "AXEnhancedUserInterface";
+const AX_RAISE: &str = "AXRaise";
+const AX_WEB_AREA: &str = "AXWebArea";
 
 fn cfstr(s: &str) -> CFRetained<CFString> {
     CFString::from_str(s)
@@ -74,6 +78,24 @@ fn bool_attr(el: &AXUIElement, name: &str) -> Option<bool> {
     // CFBoolean 与 CFBoolean 的 type id 相同（kCFBooleanTrue/False 是同一类型）
     let b = ty.downcast_ref::<objc2_core_foundation::CFBoolean>()?;
     Some(b.as_bool())
+}
+
+/// 置布尔 AX 属性并回读确认是否生效
+///
+/// 返回值不可信：Chromium 对 AXEnhancedUserInterface 报 NotImplemented
+/// 却已经把值写进去——以回读为准，回读为 true 才算生效。
+fn set_bool_attr(el: &AXUIElement, name: &str) -> bool {
+    let Some(value) = (unsafe { objc2_core_foundation::kCFBooleanTrue }) else {
+        return false;
+    };
+    let attr = cfstr(name);
+    let val: &CFType = value.as_ref();
+    let err = unsafe { el.set_attribute_value(&attr, val) };
+    let applied = bool_attr(el, name) == Some(true);
+    if !applied && err != AXError::Success {
+        log::debug!("置 {name} 失败（AXError {err:?}）");
+    }
+    applied
 }
 
 /// 读子元素数组
@@ -152,6 +174,29 @@ fn can_press(el: &AXUIElement) -> bool {
     let arr: &CFArray<CFString> =
         unsafe { &*((&*ty as *const CFType) as *const CFArray<CFString>) };
     arr.iter().any(|a| a.to_string() == AX_PRESS)
+}
+
+/// 元素子树里是否出现某个角色（限深限量，避免在巨型页面上遍历太久）
+fn has_role(
+    el: &AXUIElement,
+    role: &str,
+    depth: usize,
+    max_depth: usize,
+    budget: &mut usize,
+) -> bool {
+    if *budget == 0 || depth > max_depth {
+        return false;
+    }
+    *budget -= 1;
+    for child in children(el) {
+        if string_attr(&child, AX_ROLE).as_deref() == Some(role) {
+            return true;
+        }
+        if depth < max_depth && has_role(&child, role, depth + 1, max_depth, budget) {
+            return true;
+        }
+    }
+    false
 }
 
 // ── 应用 / 窗口枚举 ────────────────────────────────────────────────────────
@@ -256,25 +301,47 @@ fn resolve(node_id: &str) -> Result<CFRetained<AXUIElement>, String> {
     Ok(cur)
 }
 
-/// 激活窗口（把应用置前）
+/// 激活窗口（把应用置前，并尽量把目标窗口抬到最前）
+///
+/// 后台线程调 `NSRunningApplication.activate` 在 macOS 上可能返回 false 或
+/// 不生效——回退 `AXFrontmost` 置前应用 + `AXRaise` 抬起目标窗口。两条路都
+/// 拿 `window_is_foreground` 复核：只看系统返回码会把没置前的窗口报成成功。
 pub fn activate_window(window_id: &str) -> Result<(), String> {
-    use objc2_app_kit::{NSApplicationActivationOptions, NSWorkspace};
-    let (pid, _win) = window_id
+    use objc2_app_kit::NSApplicationActivationOptions;
+    let (pid_str, _win) = window_id
         .split_once(':')
         .ok_or("窗口 id 格式应为 <pid>:<窗口序号>")?;
-    let pid: i32 = pid.parse().map_err(|_| "窗口 id 的 pid 段无法解析")?;
-    let ws = NSWorkspace::sharedWorkspace();
+    let pid: i32 = pid_str.parse().map_err(|_| "窗口 id 的 pid 段无法解析")?;
+    let mut found = false;
     for (p, _name, app) in running_apps() {
-        if p == pid {
-            let ok = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-            if ok {
-                return Ok(());
-            }
-            return Err("系统拒绝了激活请求".to_string());
+        if p != pid {
+            continue;
+        }
+        found = true;
+        let requested = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+        if requested && wait_window_foreground(window_id, 500) {
+            return Ok(());
+        }
+        break;
+    }
+    if !found {
+        return Err(format!("找不到 pid 为 {pid} 的应用（应用已退出？）"));
+    }
+    let app_el = unsafe { AXUIElement::new_application(pid as libc::pid_t) };
+    if !set_bool_attr(&app_el, AX_FRONT_MOST) {
+        log::debug!("AXFrontmost 未生效（pid {pid}）");
+    }
+    if let Ok(win) = resolve(window_id) {
+        let action = cfstr(AX_RAISE);
+        let err = unsafe { win.perform_action(&action) };
+        if err != AXError::Success {
+            log::debug!("AXRaise 失败（AXError {err:?}）");
         }
     }
-    let _ = ws;
-    Err(format!("找不到 pid 为 {pid} 的应用（应用已退出？）"))
+    if wait_window_foreground(window_id, 1_000) {
+        return Ok(());
+    }
+    Err("系统拒绝了激活请求".to_string())
 }
 
 /// 目标窗口是否在前台
@@ -291,6 +358,22 @@ pub fn window_is_foreground(window_id: &str) -> Result<bool, String> {
         .and_then(|el| string_attr(&el, AX_TITLE))
         .unwrap_or_default();
     Ok(is_foreground_window(pid, &target_title))
+}
+
+/// 轮询等目标窗口回到前台（不超过 timeout_ms；timeout_ms=0 只查一次）
+///
+/// 系统切换前台是异步的，调用完激活立刻查一次常常还没生效。
+fn wait_window_foreground(window_id: &str, timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if matches!(window_is_foreground(window_id), Ok(true)) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// 该窗口是不是前台窗口
@@ -348,6 +431,80 @@ fn same_window_by_title(target_title: &str, focused_title: Option<&str>) -> bool
 
 // ── 控件树 ─────────────────────────────────────────────────────────────────
 
+/// 框架条目名是否属于 Chromium 系（Chrome / Edge / Electron 等都带一个
+/// 「产品名 Framework.framework」；Safari / WebKit 不在其列）
+fn is_chromium_framework_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".framework") {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "chromium",
+        "chrome framework",
+        "electron framework",
+        "microsoft edge framework",
+        "brave",
+        "vivaldi",
+        "opera framework",
+        "arc framework",
+        "yandex",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// 该应用是不是 Chromium 系（看 bundle 的 Frameworks 目录里有没有 Chromium 框架）
+fn is_chromium_app(app: &objc2_app_kit::NSRunningApplication) -> bool {
+    let Some(bundle) = app.bundleURL() else {
+        return false;
+    };
+    let Some(bundle_path) = bundle.path() else {
+        return false;
+    };
+    let frameworks = std::path::PathBuf::from(bundle_path.to_string())
+        .join("Contents")
+        .join("Frameworks");
+    let Ok(entries) = std::fs::read_dir(frameworks) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        matches!(name.to_str(), Some(n) if is_chromium_framework_name(n))
+    })
+}
+
+/// Chromium 系应用默认不暴露网页无障碍树：不打开的话 inspect 只读到窗口壳，
+/// 网页里的链接 / 按钮一个都读不到。打开 `AXEnhancedUserInterface` 后 Chromium
+/// 才把网页内容曝进 AX 树（异步生成，实机约 2s，所以轮询等 AXWebArea 出现）。
+/// 开关是应用会话级的，浏览器退出即失效。
+fn ensure_chromium_web_ax(pid: i32, win: &AXUIElement) {
+    use objc2_app_kit::NSRunningApplication;
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+        return;
+    };
+    if !is_chromium_app(&app) {
+        return;
+    }
+    let app_el = unsafe { AXUIElement::new_application(pid as libc::pid_t) };
+    let already_on = bool_attr(&app_el, AX_ENHANCED_UI) == Some(true);
+    if !already_on && !set_bool_attr(&app_el, AX_ENHANCED_UI) {
+        log::debug!("该应用不接受 AXEnhancedUserInterface（pid {pid}）");
+        return;
+    }
+    // 刚打开时网页树要异步生成（实机约 2s）；已打开时通常立刻就有
+    let timeout_ms = if already_on { 300 } else { 3_000 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let mut budget = 600usize;
+        if has_role(win, AX_WEB_AREA, 0, 16, &mut budget) {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// 读窗口的控件树
 pub fn inspect_tree(
     window_id: &str,
@@ -358,6 +515,8 @@ pub fn inspect_tree(
         return Err(crate::bot::permission_gap_notice("「辅助功能」"));
     }
     let win = resolve(window_id)?;
+    let r = parse_node_id(window_id)?;
+    ensure_chromium_web_ax(r.pid, &win);
     let mut out = Vec::new();
     collect(
         &win,
@@ -428,22 +587,103 @@ fn verify_identity(node_id: &str, el: &AXUIElement, expect: &NodeIdentity) -> Re
     ))
 }
 
-/// 触发控件（AXPress）
-fn press(el: &AXUIElement) -> Result<(), String> {
+/// 触发控件（AXPress）；返回原始 AXError 供调用方区分「不支持按压」与其它失败
+fn press(el: &AXUIElement) -> Result<(), AXError> {
     let action = cfstr(AX_PRESS);
     let err = unsafe { el.perform_action(&action) };
     if err == AXError::Success {
         Ok(())
     } else {
-        Err(format!("控件不支持按压操作（AXError {:?}）", err))
+        Err(err)
     }
 }
 
-/// 按控件本身触发（AXPress）
+/// 按控件本身触发（AXPress）；不支持 AXPress 的控件（网页上的静态文字、文本框
+/// 之类）退回坐标点击
 pub fn press_node(node_id: &str, expect: &NodeIdentity) -> Result<(), String> {
     let el = resolve(node_id)?;
     verify_identity(node_id, &el, expect)?;
-    press(&el)
+    match press(&el) {
+        Ok(()) => Ok(()),
+        Err(AXError::ActionUnsupported) => click_node_fallback(node_id, &el),
+        Err(err) => Err(format!("控件不支持按压操作（AXError {:?}）", err)),
+    }
+}
+
+/// 坐标兜底点击：取控件中心发一组鼠标事件
+///
+/// 兜底点击打在屏幕坐标上：窗口被别的窗口盖住时，点到的不是目标控件——
+/// 与 Windows 后端同款前提，先要求目标窗口在前台。落点须在目标窗口范围内，
+/// 防止被滚动遮挡或隐藏的控件把点击打到窗口外。
+fn click_node_fallback(node_id: &str, el: &AXUIElement) -> Result<(), String> {
+    let r = parse_node_id(node_id)?;
+    let win_id = format!("{}:{}", r.pid, r.win_idx);
+    match window_is_foreground(&win_id) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(
+                "控件不支持 AXPress，且目标窗口不在前台：坐标兜底点击会打在盖住它的那个窗口上，先激活目标窗口"
+                    .to_string(),
+            )
+        }
+        Err(e) => {
+            return Err(format!(
+                "控件不支持 AXPress，且没法确认目标窗口是否在前台，已放弃坐标兜底点击：{e}"
+            ))
+        }
+    }
+    let (x, y) = point_attr(el, AX_POSITION)
+        .ok_or("控件不支持 AXPress，且读不到控件位置（AXPosition），无法坐标兜底点击")?;
+    let (w, h) = size_attr(el, AX_SIZE)
+        .ok_or("控件不支持 AXPress，且读不到控件尺寸（AXSize），无法坐标兜底点击")?;
+    if w <= 0.0 || h <= 0.0 {
+        return Err(
+            "控件不支持 AXPress，且控件尺寸为空（可能被隐藏），无法坐标兜底点击".to_string(),
+        );
+    }
+    let cx = x + w / 2.0;
+    let cy = y + h / 2.0;
+    let win = resolve(&win_id)?;
+    if let (Some((wx, wy)), Some((ww, wh))) =
+        (point_attr(&win, AX_POSITION), size_attr(&win, AX_SIZE))
+    {
+        if cx < wx || cy < wy || cx > wx + ww || cy > wy + wh {
+            return Err(format!(
+                "控件中心（{cx:.0}, {cy:.0}）不在目标窗口范围内（可能被滚动遮挡或隐藏），已放弃坐标兜底点击"
+            ));
+        }
+    }
+    click_at(cx, cy)
+}
+
+/// 坐标点击：光标移过去 → 按下 → 抬起
+///
+/// 鼠标事件发给 HID 事件流，普通应用按真实点击接收（网页里没有 AXPress 的
+/// 控件只能靠它）。
+fn click_at(x: f64, y: f64) -> Result<(), String> {
+    use objc2_core_graphics::{
+        CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+        CGMouseButton,
+    };
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let pt = objc2_core_foundation::CGPoint { x, y };
+    let source =
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("无法创建鼠标事件源")?;
+    for (ty, pause_ms) in [
+        (CGEventType::MouseMoved, 20u64),
+        (CGEventType::LeftMouseDown, 30u64),
+        (CGEventType::LeftMouseUp, 0u64),
+    ] {
+        let ev = CGEvent::new_mouse_event(Some(&source), ty, pt, CGMouseButton::Left)
+            .ok_or("无法创建鼠标点击事件")?;
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+        if pause_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+    }
+    Ok(())
 }
 
 /// 让控件获得焦点（输入前的准备）
@@ -853,6 +1093,139 @@ mod tests {
         assert!(
             !body.contains("press(&el)"),
             "文本框不支持 AXPress，按压当聚焦对所有文本框失效"
+        );
+    }
+
+    /// Chromium 框架识别：Chrome / Edge / Electron 等都要认出来，
+    /// Safari / AppKit / Knowledge（含 "edge" 子串）不能误伤
+    #[test]
+    fn chromium_framework_name_detection() {
+        for yes in [
+            "Google Chrome Framework.framework",
+            "Chromium Framework.framework",
+            "Chromium Embedded Framework.framework",
+            "Microsoft Edge Framework.framework",
+            "Brave Browser Framework.framework",
+            "Electron Framework.framework",
+            "Vivaldi Framework.framework",
+            "Opera Framework.framework",
+            "Arc Framework.framework",
+        ] {
+            assert!(
+                is_chromium_framework_name(yes),
+                "{yes} 属于 Chromium 系，必须识别"
+            );
+        }
+        for no in [
+            "AppKit.framework",
+            "WebKit.framework",
+            "Safari Framework.framework",
+            "Knowledge.framework",
+            "Mantle.framework",
+            "Squirrel.framework",
+            "Google Chrome Framework",
+        ] {
+            assert!(
+                !is_chromium_framework_name(no),
+                "{no} 不该被当成 Chromium 系"
+            );
+        }
+    }
+
+    /// Chromium 系应用读树前必须先打开网页无障碍树（否则只有窗口壳，网页里的
+    /// 链接 / 按钮一个都读不到）；置属性的返回值不可信，要回读确认
+    #[test]
+    fn chromium_apps_must_enable_the_web_accessibility_tree_before_reading() {
+        let src = include_str!("macos.rs");
+        let inspect = src
+            .split("pub fn inspect_tree(")
+            .nth(1)
+            .and_then(|s| s.split("fn collect(").next())
+            .expect("inspect_tree 必须存在");
+        let ensure_at = inspect
+            .find("ensure_chromium_web_ax(")
+            .expect("inspect_tree 读树前必须先确保网页无障碍树打开");
+        let collect_at = inspect
+            .find("collect(")
+            .expect("inspect_tree 必须调 collect 读树");
+        assert!(
+            ensure_at < collect_at,
+            "打开网页无障碍树必须在 collect 之前"
+        );
+        let ensure = src
+            .split("fn ensure_chromium_web_ax(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn inspect_tree(").next())
+            .expect("ensure_chromium_web_ax 必须存在");
+        assert!(
+            ensure.contains("is_chromium_app("),
+            "只对 Chromium 系应用开启"
+        );
+        assert!(
+            ensure.contains("AX_ENHANCED_UI"),
+            "必须置 AXEnhancedUserInterface"
+        );
+        assert!(
+            ensure.contains("AX_WEB_AREA"),
+            "必须等 AXWebArea 出现（网页树异步生成）"
+        );
+        let set = src
+            .split("fn set_bool_attr(")
+            .nth(1)
+            .and_then(|s| s.split("fn children(").next())
+            .expect("set_bool_attr 必须存在");
+        assert!(
+            set.contains("bool_attr("),
+            "置属性后必须回读确认（Chromium 报错但已写入）"
+        );
+    }
+
+    /// 不支持 AXPress 的控件（网页静态文字、文本框）必须退回坐标点击：
+    /// 只报「不支持按压操作」等于网页上的「加入购物车」和文本框永远点不了；
+    /// 且只对 ActionUnsupported 回退，其它错误照旧如实报错
+    #[test]
+    fn press_falls_back_to_coordinate_click_only_on_action_unsupported() {
+        let src = include_str!("macos.rs");
+        let body = src
+            .split("pub fn press_node(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn focus_node(").next())
+            .expect("press_node 必须存在");
+        assert!(
+            body.contains("Err(AXError::ActionUnsupported) => click_node_fallback("),
+            "只对「不支持按压」回退坐标点击"
+        );
+        assert!(
+            body.contains("window_is_foreground("),
+            "坐标兜底点击前必须确认目标窗口在前台"
+        );
+        assert!(
+            body.contains("CGMouseButton::Left") && body.contains("LeftMouseDown"),
+            "兜底点击必须发真实鼠标事件"
+        );
+    }
+
+    /// 激活窗口不能只信 NSRunningApplication 的返回码：后台线程调它可能返回
+    /// false 或不生效——必须回退 AXFrontmost + AXRaise，并复核真的回到前台
+    #[test]
+    fn activation_falls_back_to_ax_frontmost_and_verifies_foreground() {
+        let src = include_str!("macos.rs");
+        let body = src
+            .split("pub fn activate_window(")
+            .nth(1)
+            .and_then(|s| s.split("pub fn window_is_foreground(").next())
+            .expect("activate_window 必须存在");
+        assert!(
+            body.contains("AX_FRONT_MOST"),
+            "activate 不生效时必须回退 AXFrontmost"
+        );
+        assert!(
+            body.contains("AX_RAISE"),
+            "必须用 AXRaise 把目标窗口抬到最前"
+        );
+        assert!(
+            body.contains("wait_window_foreground("),
+            "必须复核目标窗口真的回到前台"
         );
     }
 

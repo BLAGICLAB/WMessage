@@ -5,7 +5,7 @@
 
 ## 0. 批次总览
 
-> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）。真机验证随真机批次。
+> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；Windows 实机未验证。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -60,13 +60,13 @@
 改动类动作预算（`VC_MAX_MUTATING_ACTIONS=12`，确认过了才计）、屏幕上下文装配
 （`vc/context.rs`，界面树文本 + 显式截断）、runner（`vc/runner.rs`，prepare 内核
 Err 零副作用 + guard Drop 注销 + run 薄壳）、`bot_chat_entry` 转 `pub(crate)`。
-**切片 2（待做）**：窗口截图（macOS CGWindowID 定位 / Windows PrintWindow +
+**切片 2（后已落地，见 §10）**：窗口截图（macOS CGWindowID 定位 / Windows PrintWindow +
 `Win32_Graphics_Gdi` 特性）、截图内存直通进消息（`media.rs` 加 PNG 字节编码 +
 发送链注入点）、桩转录集成测试（方案 §9.1）。
 **看屏方式已裁决**：录屏 vs 截图的对比见
 [VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md](./VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md)
 （S-1 推荐采纳「变化触发 + 动作后 settle 终帧」两个思想进窗口截图；S-2 推荐不做录屏，
-维持 D-1 A + 截图路线，realtime 视频流维持另立评估）。切片 2 实施前等这两项拍板。
+维持 D-1 A + 截图路线，realtime 视频流维持另立评估）。两项拍板后已按此实施（截图 / 树差分 / 内存槽注入与生产接入见 §10）。
 
 - `src-tauri/src/vc/context.rs`：前台窗口树文本装配（150 行 / 6000 字符裁剪）+ 窗口内存截图（macOS `screencapture -l`、Windows 进程内截图）+ 缩放（复用 `image`）。
 - `src-tauri/src/vc/runner.rs`：识别文本 → `VC_SESSIONS` 登记 → 组装内容部件 → 走 `bot_chat` 发送链；回合结束注销。
@@ -124,7 +124,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 7. 原生非激活/全屏覆盖、同热键停止、真实波形与自动收起（阶段 B，2026-12-24）
 
-> 状态：**已实施（核心 + 波形 + 自动收起）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。
+> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。
 
 **落地内容**：
 
@@ -135,16 +135,17 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - **同热键停止**：`voice/mod.rs` 增加在途语音回合登记 `TurnTracker`（`track` / `bind` / `end` / `terminal_status` / `decide_press`）与 `vc_turn_bind` / `vc_turn_end` 命令。识别成功先在 `release_sync` 登记 turn 再发 `vc-transcript-ready`（先登记再发事件，避免热键抢跑）；按下 PTT 时 `decide_press`：已绑定会话 → 发 `vc-stop-requested` 给 `vc-pill` 并调 `bot_stop(Some(session_id))` 后返回 idle、不开新录音；识别已出但主窗口未回执 accepted → 忽略按下，10 秒超时释放（防热键永久失效）；无在途回合 → 正常走前置检查开录音。终态清理双保险：模型循环 `bot-turn-status` 终态与 panic 兜底调 `note_bot_turn_status`；前端 `vc-turn-rejected` / `vc-turn-failed` 回执调 `vc_turn_end`；关闭语音操控开关 `clear_tracked_turn`。`bot_slash::bot_stop` 与 `exec_steps::clear_for` 泛型化到 `R: tauri::Runtime`，`bot_stop` 经 `bot.rs` 门面 re-export 供 `voice` 族引用（`audit_bot_namespace` 要求）。前端 `VcPillWindow` 的 `vcBridge` 回执补 `vc_turn_bind` / `vc_turn_end`，`useVcPillState` 订阅 `vc-stop-requested` 把处理中卡片切到「正在停止…」。
 - **真实音量波形**：`voice/audio.rs` 新增 `frame_level`（每帧 RMS × 4 夹到 0..1），cpal 回调把峰值写入 `Arc<AtomicU32>`（`fetch_max`，独立原子槽，不消费 PCM 帧通道）；`voice/mod.rs` 起独立线程每 50ms（约 20Hz）`swap(0)` 取峰值并广播 `vc-level { level }`，`release` / `cancel` 停掉该线程并补发 0。前端 `VcPill` 的 `RecordingBar` 在红点与计时之间显示 9 柱波形，每 80ms 采样最新电平滚动柱高（最低 15%），`vc-level` 非法载荷忽略；`.vc-pill-wave-bar` 高度过渡走 `--dur-chip` / `--ease-out` token，`prefers-reduced-motion` 下 `transition: none`。
 - **完成后自动收起开关**：`voice/hotkey.rs` 的 `vc-settings.json` 升到版本 2，新增 `autoCollapse` 字段（默认 `false`，旧配置缺字段/损坏按关闭解析，且不影响热键字段读写）；新增 `auto_collapse_enabled`、`set_auto_collapse_with`、命令 `vc_auto_collapse_get` / `vc_auto_collapse_set`；改开关走 `op_lock`、保留当前热键、同值幂等不写审计，翻转落盘后审计 `vc.auto_collapse_change | enabled=... | user=...`，功能开启时向 `vc-pill` 广播 `vc-auto-collapse { enabled }`。设置页「语音操控」新增「完成后自动收起」卡片（`aria-label` / `aria-pressed` / 错误 `role="alert"`）；`useVcPillState` 挂载读设置并订阅广播，开启时 `phase === "done"` 停留 3 秒自动 `dismiss` 回待命（新状态/新回合取消旧定时器），错误卡片不自动收起。
+- **录音条宽度修复（真机发现）**：真机从待命 52×52 窄窗展开录音条时，根容器 `inline-flex` 的 shrink-to-fit 受当前窗口宽度约束，内容先按 min-content 折行（「录音中 mm:ss」换行、「松开发送」竖排被裁切），`ResizeObserver` 又只上报折行后宽度形成局部稳定。修复：`VcPillWindow.tsx` 根容器加 `w-max`（按 max-content 量尺寸，不受当前窄窗口限制），`VcPill.tsx` 的 `RecordingBar` 根加 `whitespace-nowrap` 双保险；`VcPill.test.tsx` / `VcPillWindow.test.tsx` 各补一条回归断言。
 - **文档与审计**：`docs/rust-bot-architecture.md` 登记 `voice/pill_native.rs` 与各改动文件行数（401 文件）；`docs/acceptance/event-names.md` 增 `vc.auto_collapse_change`、`vc-level`、`vc-stop-requested`、`vc-auto-collapse`（共 301 条）；设计文档与改造方案文档补阶段 B 落地状态。
 
 **验收**：
 
 - `cargo fmt --all -- --check` ✅；`cargo clippy --offline --all-targets -- -D warnings` ✅。
 - `bash scripts/test-fast.sh` ✅。
-- `bash scripts/test-all.sh` ✅：cargo nextest 3044 passed / 14 skipped；vitest 150 文件 1542 passed；tests-audit 12 个 pytest（71 passed）+ 4 个独立守卫脚本全过。
+- `bash scripts/test-all.sh` ✅：cargo nextest 3044 passed / 14 skipped；vitest 150 文件 1544 passed（含录音条宽度 2 条新测试）；tests-audit 12 个 pytest（71 passed）+ 4 个独立守卫脚本全过。
 - Windows 交叉编译检查：`cargo check --offline --target x86_64-pc-windows-gnu` ✅（仅编译验证，Windows 实机行为无法在本机验证）。
 
-**实机 macOS 验证记录（2026-12-24，debug 构建 + Vite dev，隔离 `HOME=/tmp/wm-verify-home`，未改 live 数据）**：
+**实机 macOS 验证记录一（2026-12-24，debug 构建 + Vite dev，隔离 `HOME=/tmp/wm-verify-home`，未改 live 数据）**：
 
 - 环境：隔离 HOME 只读复制真实语音模型（VAD / SenseVoice / 词表）；因隔离 HOME 空白无默认钥匙串，新建隔离 `login.keychain-db`（未触碰真实钥匙串，事后 `security default-keychain` 复核）；临时隔离 keyring service 名验证「允许机器人操作桌面界面」开关（测后已还原补丁并清理隔离条目）；热键设为 `⌃J` 以便用合成按键驱动。
 - 原生面板：`CGWindowListCopyWindowInfo` 显示语音浮窗 `layer=25`（修复前为 3，层级被 `setFloatingPanel` 重置）；辅助功能子角色为 `AXSystemDialog`（主窗口为 `AXStandardWindow`）；`bot.log` 无「应用浮窗原生增强失败」告警。
@@ -153,4 +154,104 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 非激活点击（对照实验）：修复前点击浮窗透明边距 (1850,932) 后前台从 Safari 变 wmessage；补上 SPI 同步后同点连续采样 t0.4 / t1.2 / t2.2s 前台均保持 Safari；点击按钮中心 (1874,955) 正常送达并触发 `vc_pill_open_settings` 把主窗口带到前台。
 - 自动收起设置：设置页可见「完成后自动收起」卡片（默认「已关闭」）；点开启后 `vc-settings.json` 写入 `"autoCollapse": true`，`bot.log` 出现 `vc.auto_collapse_change | enabled=true | user=renshi`；重启应用后开关仍显示「已开启」（持久化）。
 - 前置全链：`⌃J` 热键注册成功，按下后通过 vc 开关、UI 自动化开关、模型就绪、麦克风权限四道前置，走到 `audio::start_capture()`。
-- **未实机覆盖（硬件限制，如实声明）**：本机 Mac mini 无任何音频输入设备（`AVCaptureDevice` 发现 0 个麦克风，`system_profiler SPAudioDataType` 仅列输出设备；cpal 报 `打开麦克风失败：读麦克风默认格式失败…coreaudio-rs`），因此「录音态波形随音量变化、录音中取消按钮点击、真实 ASR → 转录 → 同热键停止、`done` 3 秒自动收起」未能在本机实机走通；这些路径以 Rust 单测（电平归一/峰值槽不消费 PCM/回合状态机/接线守卫/自动收起配置）与前端 reducer/组件测试（`vc-level` 波形、`vc-stop-requested` 切停止、3 秒自动收起与默认关闭、设置页读取与失败提示）覆盖。多显示器/混合 DPI 仍仅单测（本机单屏）；Windows 全部实机行为未验证。
+- 本轮隔离 HOME 验证时本机尚未接入音频输入设备（`AVCaptureDevice` 发现 0 个麦克风，cpal 报 `打开麦克风失败：读麦克风默认格式失败…coreaudio-rs`），因此录音态路径当时未走通；随后用户接入麦克风，在真实 HOME 实例完成验证，见「实机 macOS 验证记录二」。
+
+**实机 macOS 验证记录二（2026-12-24 22:43–22:57，真实 HOME 当前 dev 实例，已接入麦克风；录屏 `/tmp/wm-watch/frames`（383 帧）与 `/tmp/wm-watch/video`（10 分钟滚动保留），热键 `⌃Q`、`autoCollapse=true`）**：
+
+- 原生浮窗：`CGWindowListCopyWindowInfo` 显示「语音操控」`layer=25`（主窗口 layer 0）；待命 52×52（X=1848 Y=927），工作卡片 372×276；覆盖 Chrome/JD、Safari 与 wmessage 之上。
+- 不抢前台：逐帧核对前台应用，22:44:29–22:45:29 为 MiniMax Code、22:52:10–22:52:30 为 Safari；热键触发、停止与自动收起期间前台不变，仅点「在主窗口查看」使主窗口到前台。
+- 同热键停止：22:44:55.791 `bot_stop | detail=session: 0daf17368549441db51586208a94c3f7` → 22:44:55.895 `trace.complete status=stopped`；浮窗 22:44:56/58 显示「已停止」卡片，22:45:00 回待命。**发起方式无法从录像排他区分**（按 `⌃Q` 或点浮窗「停止」按钮；该时段视频段已被滚动清理，帧上无鼠标指针），同热键停止逻辑由 Rust 单测与本次动作链日志共同佐证。
+- 真实语音与波形：三次真实录音（22:45:02–11、22:50:20–29、22:52:18–19）帧上均见红点 + 9 柱波形 + 计时 + 取消按钮，柱高随音量变化（22:50:27 与 22:50:29 对比）；三次转录均成功发出（`user.message` 22:45:12 / 22:50:32 / 22:52:20），无 PTT 错误。
+- 自动收起：`vc-settings.json` 为 `{"version":2,"hotkey":"control+KeyQ","autoCollapse":true}`（`bot.log.old` 22:29:00 `vc.auto_collapse_change | enabled=true | user=renshi`）；录屏约 3 秒消失——停止卡片 22:44:56/58 → 22:45:00；trace 903 完成 22:50:08.4（视频 t=8.3 卡片出现，t=11.0 仍在，t=11.3 已回待命）；trace 904 完成 22:52:11.9（t=10.8 出现，t=14.0 消失，前台 Safari 不变）；trace 905 完成 22:53:53.1（22:53:53/55 可见，22:53:57 消失）。
+- 真机发现缺陷：录音条从待命窄窗展开时宽度卡在约 150 逻辑像素，「录音中 mm:ss」折行、「松开发送」竖排被裁切（对应前文「录音条宽度修复」）。
+- 非阶段 B 观察：22:52–22:53 `error.log` 有 `ui_type` 目标不在前台、`activate_window` 被系统拒绝、用户拒绝确认等告警（机器人操作桌面界面被前景闸拦下，属既有安全设计）；22:54–22:57 用户切系统设置开权限，23:00 重启 dev 实例，23:01/23:02 发起 trace 907/908（未录制，日志记录 907 完成于 23:01:47、908 完成于 23:05:39）。
+
+**录音条折行修复与复验（2026-12-24 23:10–23:12，真实 HOME dev 实例 HMR 生效；录屏 `/tmp/wm-watch-fix/frames` 103 帧、`/tmp/wm-watch-fix/video` 6 段 20s mov；对比图 `/tmp/wm-watch-fix/before_after.png`）**：
+
+- 三次合成 `⌃Q` 长按触发录音（23:11:00、23:11:40、23:12:12）：`CGWindowList` 录音窗 `W=246 H=48 X=1654 Y=931 layer=25`（待命 52×52 X=1848 Y=927），截图为单行「红点 + 9 柱波形 + 录音中 0:0x + 松开发送 + ×」，无折行/裁切。
+- 后两次期间以 `say` 与 `afplay Glass.aiff` 播放系统声音，波形柱仍保持最小高度（系统外放未被麦克风拾取，合成音频未能驱动柱高变化）；柱高随音量变化由上述真实用户录音（22:50:27/29）与单测覆盖。
+- 取消按钮实机：点 × 后立即回待命 52×52 X=1848 Y=927；两次均确认前台保持 MiniMax Code（`lsappinfo info -only name $(lsappinfo front)`），未产生 `user.message`、无新增 `error.log` PTT 告警——同时实机验证了非激活面板上的按钮点击与录音取消。
+- 本轮复验后已停止录屏与抓帧进程（无残留 `screencapture`）；未提交用户真实会话消息。
+- **仍未实机覆盖（如实声明）**：同热键停止的发起方式未能从录像排他区分（见上）；多显示器/混合 DPI 定位（本机单屏，走单测）；Windows 全部实机行为。
+
+## 8. 浮窗提问卡（ask_user 选项投影，2026-12-24）
+
+> 状态：**已实施**；用户反馈语音操控时机器人 `ask_user` 提问的选项不在浮窗显示、无法在浮窗里选择。设计与事件契约见 [VOICE-CONTROL-DESIGN-2026-12-23.md](./VOICE-CONTROL-DESIGN-2026-12-23.md) §4.8 / §6.2。
+
+**根因**：`useVcPillState` 只订阅 `vc-*` 与 `bot-chat-delta` / `bot-tool*` / `bot-turn-status` / `bot-chat-report` / `bot-msg-upserted`，没有订阅 `bot-ask` / `bot-ask-resolved`；`VcPill` 的 working 卡片只显示「你说 + 动作字幕 + 回复区」；`VcPillWindow` 未接提问应答命令。后端 `bot-ask` / `bot-ask-resolved` 本来就经 `stream_log::emit_recorded` 全窗广播，浮窗只需消费。
+
+**落地内容**：
+
+- `src/components/VoiceControl/useVcPillState.ts`：`VcPillState.ask`（`questionId/question/why/options/assumption/source/resolved`）；reducer 新增 `ask_asked`（仅 `working` + 同会话；同 qid 幂等；选项 trim 去重；新提问替换旧卡）与 `ask_resolved`（按 qid 并入终态、已有终态不覆盖）；`turn_rejected` / `turn_failed` / `bot-turn-status` 终态清空 `ask`，`stop_requested` 保留到后端发 `expired`；订阅 `bot-ask` / `bot-ask-resolved` 并校验字段；`ask_user` 动作字幕改为「等待你回答」（原「需要你确认」与「正在…」连读不通）。
+- `src/components/VoiceControl/VcPill.tsx`：`AskPanel` 提问卡（问题/原因/假设区 `max-h-[100px]` 内部滚动 + 选项区 `max-h-[132px]` 内部滚动，操作行固定在底部；选项即点即答；「按假设继续」/「忽略」+「在主窗口查看」+「停止」；点「停止」后卡面切「正在停止…」并禁用选项/假设按钮；提交中禁用并显示加载态、失败 `role="alert"` 两行内联提示并恢复可点）；`ResolvedAskRow` 结论行（与主窗口 AskCard 同口径，MCP 应答不回显应答值）；无选项提问提示到主窗口输入。
+- `src/components/VoiceControl/VcPillWindow.tsx`：`onAskRespond` 统一调用命令——普通提问走 `respondTaskQuestion` → `ask_respond`（answer 带选项文本 / assume 传 `answer: null`），`source === "mcp_elicit"` 走 `elicit_respond`（选项文本 / 忽略传空串）。
+- 未纳入：`bot-confirm` 危险操作确认弹窗（确认/拒绝/文件授权三按钮）仍只在主窗口 ConfirmMap 弹出与回传，主窗口不可见即拒的兜底不变；语音应答确认按设计文档 §12 后续评估。
+- 文档：`docs/VOICE-CONTROL-DESIGN-2026-12-23.md` §4.2 / §4.3 / §4.8 / §6.2 补浮窗提问卡落地口径。
+
+**验收**：
+
+- `npx tsc --noEmit` ✅；`npx oxlint src` ✅（仅仓库既有 warning，改动文件无新增）。
+- `npm test` ✅：150 文件 1557 passed（新增 13 条：reducer 3、`VcPill` 7、`VcPillWindow` 3；覆盖点选项/按假设继续/MCP 忽略/错误恢复/无选项/expired/错会话与未知终态/停止禁用，以及 `ask_respond` 与 `elicit_respond` 的入参）。
+- `python3 -m pytest` 12 个 tests-audit 用例 71 passed + 4 个独立守卫脚本全过（含 `audit_tauri_bridge` / `audit_file_size` / `audit_doc_claims`）。
+- 视觉验证（临时 Vite 预览页 + 无头 Chrome，模拟 Tauri IPC 事件，测后已删除临时入口、进程与 profile）：420×420 窗口上限下，典型 4 选项提问 root 高 371、最坏长度（200 字问题 / 4×40 字选项）371、最坏 + 两行错误 411（≤ 420）、MCP 输入请求 245、已答结论行 + 回复区 332；题目区与选项区各自限高滚动，四选项在典型长度下全部可见。
+- **未实机覆盖（如实声明）**：当前没有运行中的 Tauri dev 实例，未在真实浮窗窗口里点选项走 `ask_respond` / `elicit_respond` 端到端并观察主窗口 AskCard 同步收口与真实 Tauri 事件广播（`vc-pill` 窗口 invoke 权限与命令接线由单测锁定，主窗口 AskCard 事件消费为既有逻辑）；需重启 `npm run tauri dev` 后实测确认。Windows 未验证。
+
+## 9. 设置页语音操控分区打磨（2026-12-24）
+
+> 状态：**已实施**；用户反馈设置页语音操控里模型状态「下载 / 就绪」字号不一致，且最后一个模型下载完成后没有变成「已就绪」；顺带打磨该分区。
+
+**根因**：
+
+- 字号不一致：模型行「下载」用 `.btn-sm-action`（`text-sm` 14px），「已就绪」用继承行 `text-xs`（12px）的 `.nm-tag`；状态切换时字号与盒尺寸一起跳。
+- 第三行不就绪：`MODEL_ROWS` 的 `key` 写成后端下载 wire key `"sensevoice_tokens"`，状态读取 `status[key as keyof ModelStatus]` 取的是 `status["sensevoice_tokens"]`，而后端 `VoiceModelStatus` 序列化为 camelCase 的 `sensevoiceTokens` → 第三行永远 `undefined`（词表已在本机仍显示「下载」，`status.ready` 为真但行未就绪）。
+
+**落地内容**（`src/components/VoiceControl/VoiceControlSection.tsx`）：
+
+- `MODEL_ROWS` 拆 `key`（camelCase 状态字段，类型 `Exclude<keyof ModelStatus, "ready">`）与 `downloadKey`（后端 wire key，词表仍传 `sensevoice_tokens`）；第三行状态读到 `sensevoiceTokens`，下载完成后按响应/刷新切换为已就绪。
+- 状态槽位统一为 `btn-sm-action nm-inset`（与下载/修改/授权等按钮同为 14px / 76×34），就绪用 `--success` 绿；「已开启 / 已授权 / 已就绪」共用同一槽位类，行标签统一 `text-sm`，尺寸注记 `text-xs`。下载中当前行保持不透明、其余行禁用变淡；进度条在首个进度事件前显示「正在连接下载源…」。
+- 卡片对齐其他设置分区：各卡 `nm-card p-5` + `h2 text-lg font-semibold`；前置状态改用 Monitor 图标、未开启指引下沉为说明行；错误文案统一 `--danger`（原为弱化灰）并保留 `role="alert"` + 兜底文案；新增模型状态读取失败的「重试」入口与卡片汇总（`已就绪 n/3` / `全部就绪`、`模型就绪` 勾选行）；主开关/预设补 `aria-pressed`、按钮补 `type="button"`。
+- 保留既有文案契约：`下载` / `下载中` / `已就绪` / `已授权` / `未授权` / `去系统设置` 等测试依赖文案不变。
+
+**验收**：
+
+- `VoiceControlSection.test.tsx` 19 passed（+3：三份就绪按 camelCase 渲染且就绪槽位带 `btn-sm-action`、下载词表 wire key 为 `sensevoice_tokens` 且完成后第三行就绪、状态读取失败重试恢复；下载中补连接中文案断言）。
+- 临时 Vite 预览 + 无头 Chrome（mock Tauri IPC；测后已删临时文件/进程/profile）：五状态（partial / ready / downloading / off / errors）与深色逐张截图核对；采集计算样式：`下载`、`下载中`、`已就绪`、`已开启`、`已授权` 全部 `14px / 20px`、`76×34`，就绪/授权/已开启颜色为 `--success`（浅色 `rgb(22,163,74)`），`nm-tag`（未授权/已拒绝）为 12px 标签。
+- `npx tsc --noEmit`、`npx oxlint src`、`npx knip`、`npm test`、`scripts/test-fast.sh` 与 tests-audit 对拍全部通过。
+- **未实机覆盖（如实声明）**：截图来自带 mock IPC 的 Vite 预览而非 Tauri 实机设置页；本机已有三份模型文件，打开真实设置页应显示三行「已就绪」与「全部就绪」，待用户重启 `npm run tauri dev` 后目视确认。Windows 未验证。
+
+## 10. 确定性动作批次（ui_batch）与生产语音回合接入（2026-12-24）
+
+> 状态：**已实施**。用户要求语音操控模仿 Skydive「把确定性动作与推理分开」：主规划模型把已看清目标的连续确定性动作拆成步骤一次下发、直接执行。经用户确认落地口径为「动作批直执行」——执行器按顺序逐步直接执行、首错即停、每步状态可见；**不是并发执行**（同一时刻只有一个前台窗口，`INJECT_LOCK` 串行化注入；实质是「一次规划、按顺序逐步直跑」，省掉步骤间的模型往返，不承诺 Skydive 式实时录屏/并行操作）。
+
+**根因**：
+
+- 连续桌面动作此前每步一次模型往返（调一个工具 → 看结果 → 模型再决策）；`bot_chat` 未接入 `vc/runner.rs`，生产语音回合没有登记 `VC_SESSIONS`，屏幕上下文与截图也没有进入模型请求（阶段 A 只做了文字入口与浮窗投影）。
+- 做法：新增 `ui_batch` 批次工具（把确定性动作组合进一次工具调用）+ 生产语音回合真正走 VC 会话（登记、屏幕上下文读后即焚注入、guard 兜底清理）。
+
+**落地内容**：
+
+- **批次执行器**（`src-tauri/src/bot_ui/batch.rs`，776 行；`bot_ui.rs` 单工具/批次函数泛型化到 `R: tauri::Runtime` 以便 `mock_app` 测试）：
+  - `MAX_STEPS = 12`；六种动作 `activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `wait_for_element`，观察类动作拒绝；顶层 `windowId` 可被步骤覆盖。
+  - 全量预检（缺 `steps` / 空 / 超 12 / 非对象 / 未知 action / 缺 windowId / 缺 target / 缺 text / `ui_type` 带换行 / `ui_key` 非白名单 / `ui_scroll` 方向非法 / `wait_for_element` 缺 query）任一失败整批 Err、零执行、零步骤事件。
+  - 每步重新调用既有单工具并逐道过总开关 / 窗口闸 / 危险确认 / 前台闸 / 敏感控件闸 / 语音预算 / 树差分反馈；首错或被拒即停、余步标 `skipped`；仅保留最后执行步骤的 `images`。
+  - 每步先发 `running` 再发终态；`bot-ui-step` 载荷 `{ index, total, action, status, detail }`（`index` 从 1 起、`detail` 截 80 字，`sessionId` 由 `emit_recorded` 盖信封）；整批状态：零成功且仅被拒 → `Denied`、零成功有失败 → `Error`、零成功无失败 → `Denied`、有成功且有失败 → `Error`、含告警或跳过 → `Warn`、否则 `Ok`。结果文本头「批量操作（按顺序逐步直接执行，首错 / 被拒即停）：共 N 步，已执行 M 步[，已停止]。」。
+- **注册簿与提示词**：`bot/registry/schemas.rs` 新增 `SCHEMA_UI_BATCH`（顶层 `windowId` 可选 + `steps` 1..12，`required: ["steps"]`、item required `["action"]`），`BUILTIN_TOOL_COUNT` 70 → 73，`TOOLS_TABLE` 尾追加 `ui_batch`（mutating，`claims_patterns` `已点击`/`已输入`/`已按下`，`max_output_bytes` 32768）；`handlers.rs` 增 `call_ui_batch`；`groups.rs` desktop 组 13 → 14；`registry_tests.rs` 主可见序 +1、基线 +39 → +42、mutating 基线加 `ui_batch`；`vc/scope.rs` 与 `bot_ui/tests.rs` 名单；`prompts/system.rs` 规则 25 增 `ui_batch` 使用口径；`bot.rs` 门面转出 `MAX_BATCH_STEPS` 供 `vc/context.rs` 引用（`audit_bot_namespace` 跨族路径约束）。
+- **生产语音回合接线**：
+  - `bot_chat` 命令与 `bot_chat_entry` 新增可选 `voice_turn_id: Option<String>`；在 `ChatGuard::acquire` 之后、`user_turn_context` 之前：非空 turnId 时调 `vc::runner::begin_vc_turn(app, sid, &content)` 并 `voice::bind_tracked_turn(turn_id, sid)`；无会话返回 Internal；Err 路径零落库。
+  - `vc/runner.rs` 重写为 `begin_vc_turn` + `VcTurnGuard`：前置检查（非空转录、UI 自动化总开关）→ `context::assemble()` → 登记语音会话 → 重置动作预算 → 暂存截图（无截图时审计 `vc.capture_skipped`）→ 暂存 `format_screen_context` 文本 → 审计 `vc.turn_start`；检查全过才登记，Err 零副作用；guard Drop 注销会话并清掉发送链没取走的截图/上下文槽。
+  - `vc/context.rs` 增会话级内存槽 `PENDING_CONTEXTS`（`stage / take / discard`）与纯函数 `format_screen_context`（前台应用 / 标题 / 窗口 / 截断树 + 安全提醒 + `ui_batch` 最多 12 步与观察类留批次外的指引）；`bot_chat/flow.rs` 仅在 `TurnOrigin::User` 回合取槽并传入三参 `build_injection(summary, memory, screen)`（顺序：摘要 → 记忆 → 屏幕上下文），截图仍由既有 `take_pending_shot` 合并为末条图片块；两者读后即焚、不落库；`inject.rs` 与 `inject_tests.rs` 同步三参并新增末尾追加断言；`vc/runner.rs` 测试断言生产入口顺序与 guard 清理。
+  - `voice/mod.rs` 抽出 `bind_tracked_turn`，`vc_turn_bind` 命令与 `bot_chat` 共用。
+- **前端**：`useChatSessionActions.ts` 的 `invoke("bot_chat")` 传 `voiceTurnId: voiceTurn?.turnId ?? null`；`useVcPillState.ts` 增 `ui_batch: "批量操作界面"`、`VcPillAction` 增 `bot_ui_step` 与 reducer（仅 `working` + 同会话 + 1 ≤ index ≤ total 生效；running / ok / warn / failed / denied / skipped 各状态字幕，未知状态回落；`bot-tool-done` 清空）；`useTauriListen("bot-ui-step", ...)` 校验字段；`ChatPanel.voice.test.tsx` 补 `voiceTurnId` 断言、`useVcPillState.test.ts` 补批量步骤字幕测试。
+- **文档同步**：`docs/rust-bot-architecture.md`（403 文件 / 17.9 万行，补 `bot_ui/batch.rs` 与行数）、`docs/agent-audit-sop-zcode.md`（工具总数 73、schemas 1389 / 73 个工具）、`docs/TOOL-EXECUTION-FACT-SHEET-2026-10-30.md`（73 个工具与 `ui_batch` 行）、`docs/acceptance/event-names.md`（302 条，增 `bot-ui-step`）、`SPEC.md`（73 个工具、桌面九件与批次口径）、`docs/acceptance/cards-04-guard.md`（ACC-E-22 改为 73/70 并注明 L2 未重跑）、`docs/acceptance/matrix.csv`（3-78 说明）；设计文档 §4.2 / §4.4 / §4.5 / §4.6 / §4.8 / §6.2 / §6.3 / §7.1 / §9.1 / §12 / §14 与浮窗重设计 §3.1 / §3.4 补落地口径。
+
+**验收**：
+
+- `cargo fmt --all -- --check` ✅；`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` ✅。
+- `bash scripts/test-fast.sh` ✅（22s；vitest --changed 27 文件 339 passed）。
+- `bash scripts/test-all.sh` ✅（116s）；单独复跑 `cargo nextest run --manifest-path src-tauri/Cargo.toml`：3065 passed / 14 skipped（其中 `--lib` 2849 passed / 12 skipped）；vitest 150 文件 1561 passed；tests-audit 12 个 pytest 71 passed + 4 个独立守卫脚本全过。
+- 说明：裸 `cargo test --lib` 并行时撞到既有共享测试库用例——`db::tests::backup::run_json_export_writes_json_and_audits_success` 读到同进程 `bot_chat::user_turn_tests` 写入共享测试库的 5 条 `bot_messages`（两处测试在 HEAD `ed41d3d2` 已存在；单独跑通过；nextest 每测试独立进程、数据目录按 pid 隔离，不受影响）；另一次并行运行 `api_handlers::tests::rotated_token_rejects_previous_token_immediately` 单独跑通过。正式全量门禁以 nextest / `test-all.sh` 为准。
+- **未实机覆盖（如实声明）**：
+  - `ui_batch` 真实桌面动作与连续直跑、真实 `bot-ui-step` 浮窗字幕未在运行中的 Tauri 实机验证（本轮只有 Rust 单测、前端 reducer/组件测试）；需重启 `npm run tauri dev` 后在真实窗口里用语音指令触发一批动作确认。
+  - 生产语音全链路（真实麦克风识别 → `bot_chat(voiceTurnId)` → `begin_vc_turn` 屏幕上下文/截图注入 → 模型看到上下文并调用 `ui_batch` → 浮窗逐步字幕 → guard 清理）尚未实机走通；`begin_vc_turn` 的前置 / 装配 / 槽位由单测与源码锚点锁定。
+  - `ui_batch` 是顺序批执行不是并发：同一时刻只有一个前台窗口，`INJECT_LOCK` 串行化注入。
+  - Windows 未验证。

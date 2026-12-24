@@ -37,6 +37,11 @@ function emit(event: string, payload: unknown) {
   if (h) h(payload);
 }
 
+function enterWorking(sessionId = "s1", text = "帮我选一个方案") {
+  emit("vc-transcript-ready", { turnId: "t1", text });
+  emit("vc-turn-accepted", { turnId: "t1", sessionId, text });
+}
+
 describe("VcPill", () => {
   beforeEach(() => {
     mocks.eventHandlers.clear();
@@ -85,6 +90,18 @@ describe("VcPill", () => {
     expect(
       await screen.findByRole("button", { name: "语音操控：待命中" }),
     ).toBeInTheDocument();
+  });
+
+  it("录音条单行不折行：窗口从待命宽度展开前不被挤压换行", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emitState({ phase: "recording" });
+    const bar = await screen.findByRole("status", {
+      name: "语音操控：录音中，松开热键结束",
+    });
+    expect(bar).toHaveClass("whitespace-nowrap");
+    expect(bar.textContent).toContain("录音中 0:00");
+    expect(bar.textContent).toContain("松开发送");
   });
 
   it("点按胶囊深链设置页", async () => {
@@ -399,5 +416,294 @@ describe("VcPill", () => {
     });
     expect(idle.getAttribute("title")).toContain("⌘V");
     expect(idle.getAttribute("title")).toContain("快捷键已被占用");
+  });
+
+  it("bot-ask 在浮窗显示问题与选项，点选项直接提交；resolved 后收成结论行", async () => {
+    const onAskRespond = vi.fn().mockResolvedValue(undefined);
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={onAskRespond} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "用哪个方案？\n第二行补充",
+      why: "需要你定方向",
+      options: ["甲方案", "乙方案"],
+      assumption: "甲方案",
+      source: null,
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    expect(within(card).getByText(/用哪个方案？/)).toBeInTheDocument();
+    expect(within(card).getByText("问这个：需要你定方向")).toBeInTheDocument();
+    expect(within(card).getByText("未回答时按：甲方案 继续")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "甲方案" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "乙方案" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "按假设继续" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "在主窗口查看" })).toBeInTheDocument();
+
+    await user.click(within(card).getByRole("button", { name: "乙方案" }));
+    expect(onAskRespond).toHaveBeenCalledTimes(1);
+    expect(onAskRespond).toHaveBeenCalledWith(
+      expect.objectContaining({
+        questionId: "q1",
+        source: null,
+        options: ["甲方案", "乙方案"],
+      }),
+      "answer",
+      "乙方案",
+    );
+
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "q1",
+      action: "answer",
+      answer: "乙方案",
+    });
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(within(working).getByText("→ 乙方案")).toBeInTheDocument();
+    expect(within(working).queryByRole("button", { name: "乙方案" })).toBeNull();
+    expect(within(working).getByLabelText("机器人回复")).toBeInTheDocument();
+  });
+
+  it("按假设继续提交 assume 动作，resolved 后显示已按假设继续", async () => {
+    const onAskRespond = vi.fn().mockResolvedValue(undefined);
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={onAskRespond} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "选哪个？",
+      options: ["甲", "乙"],
+      assumption: "甲",
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    await user.click(within(card).getByRole("button", { name: "按假设继续" }));
+    expect(onAskRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ questionId: "q1" }),
+      "assume",
+      undefined,
+    );
+
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "q1",
+      action: "assume",
+      answer: null,
+    });
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(within(working).getByText("→ 已按假设继续：甲")).toBeInTheDocument();
+  });
+
+  it("MCP 输入请求显示选项与忽略按钮，应答后不回显应答值", async () => {
+    const onAskRespond = vi.fn().mockResolvedValue(undefined);
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={onAskRespond} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "elicit:1",
+      question: "[MCP 服务器「日历」请求输入] 允许访问吗？",
+      why: "",
+      options: ["允许", "不允许"],
+      assumption: "",
+      source: "mcp_elicit",
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：MCP 输入请求",
+    });
+    expect(within(card).queryByText(/未回答时按/)).toBeNull();
+    const ignore = within(card).getByRole("button", { name: "忽略" });
+    expect(ignore).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "允许" }));
+    expect(onAskRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ questionId: "elicit:1", source: "mcp_elicit" }),
+      "answer",
+      "允许",
+    );
+
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "elicit:1",
+      action: "answer",
+      answer: "[MCP 应答，值不落日志]",
+    });
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(
+      within(working).getByText("→ 已提交（应答值不回显）"),
+    ).toBeInTheDocument();
+    expect(within(working).queryByText(/值不落日志/)).toBeNull();
+
+    // 第二问：忽略（dismiss）→ 已拒绝该输入请求
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "elicit:2",
+      question: "[MCP 服务器「日历」请求输入] 填写备注",
+      options: [],
+      source: "mcp_elicit",
+    });
+    const second = await screen.findByRole("region", {
+      name: "语音操控：MCP 输入请求",
+    });
+    expect(within(second).getByText(/需要填写文字/)).toBeInTheDocument();
+    await user.click(within(second).getByRole("button", { name: "忽略" }));
+    expect(onAskRespond).toHaveBeenLastCalledWith(
+      expect.objectContaining({ questionId: "elicit:2" }),
+      "assume",
+      undefined,
+    );
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "elicit:2",
+      action: "dismiss",
+      answer: null,
+    });
+    const settled = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(within(settled).getByText("→ 已拒绝该输入请求")).toBeInTheDocument();
+  });
+
+  it("回答提交失败时卡片内提示错误并恢复可点", async () => {
+    const onAskRespond = vi.fn().mockRejectedValue(new Error("应答失败：网络断开"));
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={onAskRespond} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "选哪个？",
+      options: ["甲方案"],
+      assumption: "甲方案",
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    const option = within(card).getByRole("button", { name: "甲方案" });
+    await user.click(option);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("应答失败：网络断开")).toBeInTheDocument();
+    expect(option).toBeEnabled();
+    await user.click(option);
+    expect(onAskRespond).toHaveBeenCalledTimes(2);
+  });
+
+  it("无选项提问提示到主窗口输入；expired 终态展示未获回答已按假设继续", async () => {
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={vi.fn()} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q2",
+      question: "叫什么名字？",
+      options: [],
+      assumption: "叫小助手",
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    expect(within(card).getByText(/这道题没有选项/)).toBeInTheDocument();
+    expect(within(card).queryByRole("group", { name: "回答选项" })).toBeNull();
+    expect(
+      within(card).getByRole("button", { name: "按假设继续" }),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: "在主窗口查看" }),
+    ).toBeInTheDocument();
+
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "q2",
+      action: "expired",
+      answer: null,
+    });
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(
+      within(working).getByText("→ 未获回答，已按假设继续：叫小助手"),
+    ).toBeInTheDocument();
+  });
+
+  it("提问卡上点停止：显示正在停止并禁用选项，避免停止竞态下误答", async () => {
+    const onStop = vi.fn();
+    const onAskRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onStop={onStop}
+        onAskRespond={onAskRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "s1",
+      questionId: "q1",
+      question: "选哪个？",
+      options: ["甲方案", "乙方案"],
+      assumption: "甲方案",
+    });
+    const card = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    await user.click(within(card).getByRole("button", { name: "停止生成" }));
+    expect(onStop).toHaveBeenCalledWith("s1");
+    expect(within(card).getByText("正在停止…")).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: "甲方案" }),
+    ).toBeDisabled();
+    expect(
+      within(card).getByRole("button", { name: "按假设继续" }),
+    ).toBeDisabled();
+    await user.click(within(card).getByRole("button", { name: "甲方案" }));
+    expect(onAskRespond).not.toHaveBeenCalled();
+  });
+
+  it("错会话 / 缺字段的 bot-ask 与未知终态不影响浮窗", async () => {
+    render(<VcPill onOpenSettings={() => {}} onAskRespond={vi.fn()} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+
+    emit("bot-ask", {
+      sessionId: "other",
+      questionId: "q1",
+      question: "别的会话的提问",
+      options: ["甲"],
+    });
+    emit("bot-ask", { sessionId: "s1", questionId: "q2" });
+    emit("bot-ask-resolved", {
+      sessionId: "s1",
+      questionId: "q1",
+      action: "bogus",
+    });
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(within(working).getByText("正在思考…")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "语音操控：需要你决定" }),
+    ).toBeNull();
   });
 });

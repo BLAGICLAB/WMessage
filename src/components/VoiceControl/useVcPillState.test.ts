@@ -145,6 +145,64 @@ describe("vcPillReducer", () => {
     expect(toolActionLabel("mystery_tool")).toBe("执行操作");
   });
 
+  it("批量动作步骤事件映射字幕：按序号/状态显示，错会话与非 working 忽略，工具完成清空", () => {
+    expect(toolActionLabel("ui_batch")).toBe("批量操作界面");
+    let s = run([transcript(), accepted()]);
+    s = vcPillReducer(s, {
+      type: "bot_tool",
+      sessionId: "s1",
+      id: "call-batch",
+      name: "ui_batch",
+    });
+    expect(s.caption).toBe("正在批量操作界面");
+
+    const step = (
+      over: Partial<Extract<VcPillAction, { type: "bot_ui_step" }>> = {},
+    ): VcPillAction => ({
+      type: "bot_ui_step",
+      sessionId: "s1",
+      index: 1,
+      total: 3,
+      action: "ui_click",
+      status: "running",
+      ...over,
+    });
+
+    s = vcPillReducer(s, step());
+    expect(s.caption).toBe("批量操作 1/3：点击控件");
+    s = vcPillReducer(s, step({ status: "ok" }));
+    expect(s.caption).toBe("批量操作 1/3 完成：点击控件");
+    s = vcPillReducer(s, step({ index: 2, action: "ui_type", status: "warn" }));
+    expect(s.caption).toBe("批量操作 2/3 完成（有提示）：输入文字");
+    s = vcPillReducer(s, step({ index: 2, action: "ui_key", status: "failed" }));
+    expect(s.caption).toBe("批量操作 2/3 失败：按键");
+    s = vcPillReducer(s, step({ index: 2, status: "denied" }));
+    expect(s.caption).toBe("批量操作 2/3 被拒绝：点击控件");
+    s = vcPillReducer(s, step({ index: 3, status: "skipped" }));
+    expect(s.caption).toBe("批量操作 3/3 已跳过：点击控件");
+    s = vcPillReducer(s, step({ status: "unknown" }));
+    expect(s.caption).toBe("批量操作 1/3：点击控件");
+
+    // 错会话 / 非法序号不改字幕
+    const before = s.caption;
+    s = vcPillReducer(s, step({ sessionId: "other", status: "failed" }));
+    s = vcPillReducer(s, step({ index: 4, status: "failed" }));
+    s = vcPillReducer(s, step({ index: 0, status: "failed" }));
+    expect(s.caption).toBe(before);
+
+    // 非 working 阶段（尚未绑定会话）忽略
+    const sending = vcPillReducer(run([transcript()]), step());
+    expect(sending.caption).toBeNull();
+
+    // 工具完成后清空字幕
+    s = vcPillReducer(s, {
+      type: "bot_tool_done",
+      sessionId: "s1",
+      id: "call-batch",
+    });
+    expect(s.caption).toBeNull();
+  });
+
   it("迟到 / 旧 turn 事件按 turnId 丢弃，不污染当前轮", () => {
     let s = run([
       transcript("t2", "新指令"),
@@ -352,5 +410,170 @@ describe("vcPillReducer", () => {
     );
     expect(done.phase).toBe("idle");
     expect(done.turnId).toBeNull();
+  });
+
+  it("bot-ask 只在 working 且同会话生效：记录问题/选项/假设，重复 qid 幂等", () => {
+    type AskAction = Extract<VcPillAction, { type: "ask_asked" }>;
+    const ask = (over: Partial<AskAction> = {}): VcPillAction => ({
+      type: "ask_asked",
+      sessionId: "s1",
+      questionId: "q1",
+      question: "用哪个方案？",
+      why: "需要你定方向",
+      options: [" 甲方案 ", "甲方案", " ", "乙方案"],
+      assumption: "甲方案",
+      ...over,
+    });
+
+    // 非 working 阶段忽略（还没绑定会话）
+    const sending = run([transcript()]);
+    expect(vcPillReducer(sending, ask()).ask).toBeNull();
+
+    let s = run([transcript(), accepted()]);
+    s = vcPillReducer(s, ask({ sessionId: "other" }));
+    expect(s.ask).toBeNull();
+
+    s = vcPillReducer(s, ask());
+    expect(s.ask).toEqual({
+      questionId: "q1",
+      question: "用哪个方案？",
+      why: "需要你定方向",
+      options: ["甲方案", "乙方案"],
+      assumption: "甲方案",
+      source: null,
+      resolved: null,
+    });
+
+    // 并入终态后同 qid 重放不得复活
+    s = vcPillReducer(s, {
+      type: "ask_resolved",
+      sessionId: "s1",
+      questionId: "q1",
+      action: "answer",
+      answer: "乙方案",
+    });
+    const replayed = vcPillReducer(s, ask());
+    expect(replayed.ask?.resolved).toEqual({
+      action: "answer",
+      answer: "乙方案",
+    });
+  });
+
+  it("ask_resolved 按 qid 并入终态：错会话/未知 qid/重复终态忽略；新提问替换旧卡", () => {
+    const asked = run([
+      transcript(),
+      accepted(),
+      {
+        type: "ask_asked",
+        sessionId: "s1",
+        questionId: "q1",
+        question: "去哪？",
+        options: ["北京"],
+        assumption: "北京",
+      },
+    ]);
+    let s = vcPillReducer(asked, {
+      type: "ask_resolved",
+      sessionId: "s2",
+      questionId: "q1",
+      action: "answer",
+      answer: "上海",
+    });
+    expect(s.ask?.resolved).toBeNull();
+
+    s = vcPillReducer(s, {
+      type: "ask_resolved",
+      sessionId: "s1",
+      questionId: "q9",
+      action: "expired",
+    });
+    expect(s.ask?.resolved).toBeNull();
+
+    s = vcPillReducer(s, {
+      type: "ask_resolved",
+      sessionId: "s1",
+      questionId: "q1",
+      action: "assume",
+      answer: "忽略非 answer 动作的文本",
+    });
+    expect(s.ask?.resolved).toEqual({ action: "assume", answer: null });
+
+    // 已有终态不被后到事件覆盖
+    s = vcPillReducer(s, {
+      type: "ask_resolved",
+      sessionId: "s1",
+      questionId: "q1",
+      action: "expired",
+    });
+    expect(s.ask?.resolved?.action).toBe("assume");
+
+    // 新一轮提问替换旧卡（旧终态不带过来）
+    s = vcPillReducer(s, {
+      type: "ask_asked",
+      sessionId: "s1",
+      questionId: "q2",
+      question: "几个人？",
+      options: [],
+      assumption: "两人",
+      source: "mcp_elicit",
+    });
+    expect(s.ask).toEqual({
+      questionId: "q2",
+      question: "几个人？",
+      why: null,
+      options: [],
+      assumption: "两人",
+      source: "mcp_elicit",
+      resolved: null,
+    });
+  });
+
+  it("回合终态清空 ask；stop_requested 先保留等后端发 resolved 终态", () => {
+    const base = run([
+      transcript(),
+      accepted(),
+      {
+        type: "ask_asked",
+        sessionId: "s1",
+        questionId: "q1",
+        question: "继续吗？",
+        options: ["继续"],
+        assumption: "继续",
+      },
+    ]);
+    const stopping = vcPillReducer(base, { type: "stop_requested" });
+    expect(stopping.ask?.questionId).toBe("q1");
+
+    const failed = vcPillReducer(base, {
+      type: "turn_failed",
+      turnId: "t1",
+      message: "网络断开",
+    });
+    expect(failed.phase).toBe("done");
+    expect(failed.ask).toBeNull();
+
+    const rejected = vcPillReducer(base, {
+      type: "turn_rejected",
+      turnId: "t1",
+      reason: "busy",
+      message: "当前对话正在回复中",
+      sessionId: "s1",
+    });
+    expect(rejected.ask).toBeNull();
+
+    const finished = vcPillReducer(base, {
+      type: "bot_turn_status",
+      sessionId: "s1",
+      status: "completed",
+      detail: "",
+    });
+    expect(finished.phase).toBe("done");
+    expect(finished.ask).toBeNull();
+
+    const recording = vcPillReducer(base, {
+      type: "vc_phase",
+      payload: { phase: "recording" },
+    });
+    expect(recording.ask).toBeNull();
   });
 });

@@ -87,6 +87,7 @@ describe("ChatPanel 语音转录发送", () => {
         expect.objectContaining({
           sessionId: "s1",
           content: "帮我打开计算器",
+          voiceTurnId: "t1",
         }),
       );
     });

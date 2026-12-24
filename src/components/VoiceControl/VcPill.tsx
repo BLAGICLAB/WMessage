@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Mic, TriangleAlert } from "lucide-react";
-import { useVcPillState } from "./useVcPillState";
+import {
+  Check,
+  ChevronRight,
+  Clock,
+  Loader2,
+  MessageCircleQuestionMark,
+  Mic,
+  Plug,
+  SkipForward,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { formatCommandError } from "../../lib/errorHandler";
+import { useVcPillState, type VcPillAsk } from "./useVcPillState";
 
 export type VcPillProps = {
   onOpenSettings: () => void;
@@ -10,6 +23,12 @@ export type VcPillProps = {
   onCancel?: () => void;
   /** 回复中停止（bot_stop） */
   onStop?: (sessionId: string) => void;
+  /** 回答浮窗里的提问：answer 带选项文本，assume 按假设继续（MCP 输入请求走拒绝） */
+  onAskRespond?: (
+    ask: VcPillAsk,
+    action: "answer" | "assume",
+    answer?: string,
+  ) => Promise<void>;
 };
 
 const SHELL = "nm-card flex items-center rounded-full text-[var(--t2)]";
@@ -54,7 +73,7 @@ function RecordingBar({
       role="status"
       aria-label="语音操控：录音中，松开热键结束"
       title="录音中——松开热键结束"
-      className={`${SHELL} h-9 gap-2 rounded-full px-3 text-xs`}
+      className={`${SHELL} h-9 gap-2 whitespace-nowrap rounded-full px-3 text-xs`}
     >
       <span
         aria-hidden
@@ -114,14 +133,259 @@ function ReplyArea({
   );
 }
 
+const ASK_OPTION_BTN =
+  "nm-outset flex w-full items-start gap-2 rounded-[var(--r-sm)] px-3 py-1.5 text-left text-xs text-[var(--t2)] disabled:opacity-50";
+
+/** 提问终态结论行：与主窗口 AskCard 同一套文案口径（MCP 应答不回显应答值） */
+function resolvedAskView(ask: VcPillAsk): {
+  Icon: LucideIcon;
+  tone: string;
+  text: string;
+} {
+  const r = ask.resolved;
+  const isElicit = ask.source === "mcp_elicit";
+  const assumed = ask.assumption ? `：${ask.assumption}` : "";
+  if (r?.action === "answer") {
+    return {
+      Icon: Check,
+      tone: "text-[var(--success)]",
+      text: isElicit ? "已提交（应答值不回显）" : r.answer || "已回答",
+    };
+  }
+  if (r?.action === "expired") {
+    return {
+      Icon: Clock,
+      tone: "text-[var(--t4)]",
+      text: isElicit
+        ? "未获应答，已按拒绝处理"
+        : `未获回答，已按假设继续${assumed}`,
+    };
+  }
+  if (isElicit) {
+    return { Icon: X, tone: "text-[var(--t4)]", text: "已拒绝该输入请求" };
+  }
+  return {
+    Icon: SkipForward,
+    tone: "text-[var(--t4)]",
+    text: `已按假设继续${assumed}`,
+  };
+}
+
+function ResolvedAskRow({ ask }: { ask: VcPillAsk }) {
+  const { Icon, tone, text } = resolvedAskView(ask);
+  return (
+    <div className="rounded-[var(--r-md)] px-2.5 py-1.5 nm-inset">
+      <p className="flex items-start gap-1.5 text-[11px] leading-4 text-[var(--t4)]">
+        <Icon size={12} aria-hidden className={`mt-0.5 shrink-0 ${tone}`} />
+        <span className="line-clamp-2 min-w-0 break-words" title={ask.question}>
+          {ask.question}
+        </span>
+      </p>
+      <p
+        className="mt-0.5 line-clamp-2 break-words pl-[18px] text-[11px] leading-4 text-[var(--t2)]"
+        title={text}
+      >
+        → {text}
+      </p>
+    </div>
+  );
+}
+
+/** 浮窗提问卡：题目与选项放在可滚动区（窗口上限 420×420），操作行固定在底部；
+ *  浮窗不可聚焦输入文字，选项点按即提交，自定义回答走「在主窗口查看」。 */
+function AskPanel({
+  ask,
+  transcript,
+  sessionId,
+  stopping,
+  onRespond,
+  onStop,
+  onOpenMain,
+}: {
+  ask: VcPillAsk;
+  transcript: string;
+  sessionId: string | null;
+  stopping: boolean;
+  onRespond?: VcPillProps["onAskRespond"];
+  onStop: () => void;
+  onOpenMain: () => void;
+}) {
+  const [pending, setPending] = useState<{
+    action: "answer" | "assume";
+    answer?: string;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const busy = pending !== null;
+  const locked = busy || stopping;
+  const isElicit = ask.source === "mcp_elicit";
+  const SourceIcon = isElicit ? Plug : MessageCircleQuestionMark;
+  const respond = async (action: "answer" | "assume", answer?: string) => {
+    if (locked || !onRespond) return;
+    setError(null);
+    setPending({ action, answer });
+    try {
+      await onRespond(ask, action, answer);
+    } catch (e) {
+      setError(formatCommandError(e) || "提交失败，请重试");
+    } finally {
+      setPending(null);
+    }
+  };
+  return (
+    <div
+      role="region"
+      aria-label={
+        isElicit ? "语音操控：MCP 输入请求" : "语音操控：需要你决定"
+      }
+      className="nm-card vc-pill-anim w-[360px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-[var(--t5)]">
+          <SourceIcon
+            size={12}
+            aria-hidden
+            className="shrink-0 text-[var(--brand)]"
+          />
+          <span className="shrink-0">
+            {isElicit ? "MCP 输入请求" : "需要你决定"}
+          </span>
+          {stopping ? (
+            <span className="min-w-0 truncate text-[var(--t4)]">正在停止…</span>
+          ) : (
+            transcript && (
+              <span
+                className="min-w-0 truncate text-[var(--t4)]"
+                title={transcript}
+              >
+                {transcript}
+              </span>
+            )
+          )}
+        </div>
+        <button
+          type="button"
+          aria-label="停止生成"
+          title="停止生成"
+          className="btn-sm-action nm-outset shrink-0"
+          onClick={onStop}
+          disabled={!sessionId || stopping}
+        >
+          停止
+        </button>
+      </div>
+      <div className="vc-pill-scroll max-h-[100px] space-y-1.5 overflow-y-auto pr-0.5">
+        <p className="whitespace-pre-line break-words text-sm font-medium leading-5 text-[var(--t1)]">
+          {ask.question}
+        </p>
+        {ask.why && (
+          <p className="break-words text-[11px] leading-4 text-[var(--t5)]">
+            问这个：{ask.why}
+          </p>
+        )}
+        {ask.assumption && !isElicit && (
+          <p className="break-words text-[11px] leading-4 text-[var(--t5)]">
+            未回答时按：{ask.assumption} 继续
+          </p>
+        )}
+      </div>
+      {ask.options.length > 0 ? (
+        <div
+          role="group"
+          aria-label="回答选项"
+          className="vc-pill-scroll flex max-h-[132px] flex-col gap-1.5 overflow-y-auto pr-0.5"
+        >
+          {ask.options.map((opt) => {
+            const submitting =
+              pending?.action === "answer" && pending.answer === opt;
+            return (
+              <button
+                key={opt}
+                type="button"
+                className={ASK_OPTION_BTN}
+                disabled={locked || !onRespond}
+                onClick={() => void respond("answer", opt)}
+              >
+                {submitting ? (
+                  <Loader2
+                    size={12}
+                    aria-hidden
+                    className="mt-0.5 wmsg-activity shrink-0"
+                  />
+                ) : (
+                  <ChevronRight
+                    size={12}
+                    aria-hidden
+                    className="mt-0.5 shrink-0 text-[var(--t5)]"
+                  />
+                )}
+                <span className="min-w-0 flex-1 break-words">{opt}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="break-words text-[11px] leading-4 text-[var(--t4)]">
+          {isElicit
+            ? "这项输入需要填写文字，请点「在主窗口查看」回答。"
+            : "这道题没有选项，请点「在主窗口查看」输入回答。"}
+        </p>
+      )}
+      {error && (
+        <p
+          role="alert"
+          title={error}
+          className="line-clamp-2 break-words text-[11px] leading-4 text-[var(--danger)]"
+        >
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--edge)] pt-2">
+        <button
+          type="button"
+          className="btn-sm-action nm-outset"
+          disabled={locked || !onRespond}
+          title={
+            isElicit
+              ? "忽略（拒绝该输入请求）"
+              : ask.assumption
+                ? `不回答，按 AI 假设继续：${ask.assumption}`
+                : "不回答，按继续处理"
+          }
+          onClick={() => void respond("assume")}
+        >
+          {pending?.action === "assume" ? (
+            <span className="flex items-center gap-1">
+              <Loader2 size={12} aria-hidden className="wmsg-activity" />
+              提交中…
+            </span>
+          ) : isElicit ? (
+            "忽略"
+          ) : (
+            "按假设继续"
+          )}
+        </button>
+        <button
+          type="button"
+          className="btn-sm-action nm-outset"
+          title="在主窗口查看并可自定义回答"
+          onClick={onOpenMain}
+        >
+          在主窗口查看
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** 语音操控状态浮窗本体（渲染在桌面独立浮窗里）。
- *  待命圆钮 → 录音条 → 识别中 → 识别文字卡片 → 执行/流式回复卡片 → 完成/错误卡片；
+ *  待命圆钮 → 录音条 → 识别中 → 识别文字卡片 → 执行/流式回复卡片（含提问卡）→ 完成/错误卡片；
  *  浮窗创建/销毁由后端按开关管理（voice/pill.rs），事件投影见 useVcPillState。 */
 export function VcPill({
   onOpenSettings,
   onOpenMain,
   onCancel,
   onStop,
+  onAskRespond,
 }: VcPillProps) {
   const { state, dispatch, hotkey, level } = useVcPillState();
 
@@ -248,6 +512,20 @@ export function VcPill({
   }
 
   if (state.phase === "working") {
+    if (state.ask && !state.ask.resolved) {
+      return (
+        <AskPanel
+          key={state.ask.questionId}
+          ask={state.ask}
+          transcript={state.transcript}
+          sessionId={state.sessionId}
+          stopping={state.statusDetail === "正在停止…"}
+          onRespond={onAskRespond}
+          onStop={stop}
+          onOpenMain={openMain}
+        />
+      );
+    }
     const statusLine =
       state.caption ?? state.statusDetail ?? "正在思考…";
     const shown = statusLine.endsWith("…") ? statusLine : `${statusLine}…`;
@@ -287,6 +565,7 @@ export function VcPill({
             {shown}
           </span>
         </div>
+        {state.ask?.resolved && <ResolvedAskRow ask={state.ask} />}
         <ReplyArea text={state.reply} placeholder="等待回复…" follow />
         <div className="flex items-center justify-end border-t border-[var(--edge)] pt-2">
           <button

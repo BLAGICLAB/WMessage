@@ -19,16 +19,33 @@ fn text(s: &str) -> Value {
 /// 头锚是出处池剥离注入段的依据（模型自产内容不得给自己作证）。
 #[test]
 fn build_injection_joins_summary_then_memory() {
-    let j = build_injection(Some("[早前对话摘要] S"), Some("## 记忆\n- 甲")).unwrap();
+    let j = build_injection(Some("[早前对话摘要] S"), Some("## 记忆\n- 甲"), None).unwrap();
     assert_eq!(j, "【系统背景】\n[早前对话摘要] S\n\n## 记忆\n- 甲");
     assert!(j.starts_with(super::inject::MERGED_INJECTION_HEAD));
+}
+
+/// 语音屏幕上下文排在摘要与记忆之后，同一个注入头里进末条用户消息
+#[test]
+fn build_injection_appends_screen_context_last() {
+    let j = build_injection(
+        Some("[早前对话摘要] S"),
+        Some("## 记忆\n- 甲"),
+        Some("〔屏幕上下文〕前台应用：Finder「下载」"),
+    )
+    .unwrap();
+    assert_eq!(
+        j,
+        "【系统背景】\n[早前对话摘要] S\n\n## 记忆\n- 甲\n\n〔屏幕上下文〕前台应用：Finder「下载」"
+    );
+    let only_screen = build_injection(None, None, Some("〔屏幕上下文〕测试")).unwrap();
+    assert_eq!(only_screen, "【系统背景】\n〔屏幕上下文〕测试");
 }
 
 /// 空块不算内容：全空 → None（不注入），不产出空字符串
 #[test]
 fn build_injection_none_when_all_empty() {
-    assert!(build_injection(None, None).is_none());
-    assert!(build_injection(Some("  "), Some("")).is_none());
+    assert!(build_injection(None, None, None).is_none());
+    assert!(build_injection(Some("  "), Some(""), Some(" ")).is_none());
 }
 
 /// 注入块并进纯文本消息：拼在**前面**，用户原话留在最后

@@ -332,6 +332,7 @@ export function useChatSessionActions(params: ChatSessionActionsParams) {
         clientMsgId: lastUser?.id ?? newMsgId(),
         refsJson: lastUser?.refs?.length ? JSON.stringify(lastUser.refs) : null,
         reasoningEffort: effort,
+        voiceTurnId: voiceTurn?.turnId ?? null,
       });
       // 会话锁被占（别的回合在跑）：本轮压根没跑，full.text 是拒答文案。
       // 当成模型答复落库 = 给用户发了一条假答复，还进了下一轮上下文。

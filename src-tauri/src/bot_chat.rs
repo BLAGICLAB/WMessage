@@ -196,6 +196,9 @@ pub async fn bot_chat(
     // 由前端解析「会话覆盖 ?? 后台默认」后传入具体值；None = 按后台默认。
     // 只影响本次聊天调用，不回写 bot-config.json。
     reasoning_effort: Option<String>,
+    // 语音回合标识：非空 = 本轮按语音会话口径执行（登记语音会话、注入屏幕
+    // 上下文与截图、动作确认与预算收紧）；普通打字聊天为 None。
+    voice_turn_id: Option<String>,
 ) -> CommandResult<BotChatResult> {
     bot_chat_entry(
         &app,
@@ -204,11 +207,12 @@ pub async fn bot_chat(
         client_msg_id,
         refs_json,
         reasoning_effort,
+        voice_turn_id,
     )
     .await
 }
 
-/// bot_chat 命令的实体（命令薄壳直通，测试可达；语音 runner 也走这里发起）。
+/// bot_chat 命令的实体（命令薄壳直通，测试可达；语音回合也走这里发起）。
 pub(crate) async fn bot_chat_entry(
     app: &AppHandle,
     session_id: Option<String>,
@@ -216,6 +220,7 @@ pub(crate) async fn bot_chat_entry(
     client_msg_id: String,
     refs_json: Option<String>,
     reasoning_effort: Option<String>,
+    voice_turn_id: Option<String>,
 ) -> CommandResult<BotChatResult> {
     require_bot_enabled(bot_get_enabled(app.clone()))?;
     let _chat_guard = match ChatGuard::acquire(app, session_id.as_deref()) {
@@ -230,6 +235,27 @@ pub(crate) async fn bot_chat_entry(
             );
             return Ok(busy_chat_result());
         }
+    };
+    // 语音回合：在会话守卫之后、用户行落库之前登记语音会话并装配屏幕上下文
+    // （空转录 / UI 自动化总开关未开 / 看不到前台窗口都直接拒绝，零落库）。
+    // guard 持有到函数末尾：Drop 注销会话并清掉发送链没取走的上下文与截图。
+    let _vc_turn_guard = if let Some(turn_id) = voice_turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        let Some(sid) = session_id.as_deref() else {
+            return Err(CommandError::Internal(
+                "语音操控需要一个聊天会话：当前没有选中会话。".into(),
+            ));
+        };
+        let guard = crate::vc::runner::begin_vc_turn(app, sid, &content)
+            .await
+            .map_err(CommandError::Internal)?;
+        crate::voice::bind_tracked_turn(turn_id, sid);
+        Some(guard)
+    } else {
+        None
     };
     // 用户行先落库再重建上下文（§5.2 ①→②）：末条 = 刚落的用户行
     let messages = user_turn_context(

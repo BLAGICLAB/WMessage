@@ -21,7 +21,7 @@ pub(crate) fn tool_allowed_in_vc(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// 桌面组十三件 + 三件辅助工具放行
+    /// 桌面组十四件 + 三件辅助工具放行
     #[test]
     fn desktop_group_and_helpers_are_allowed() {
         for name in [
@@ -32,6 +32,7 @@ mod tests {
             "ui_type",
             "ui_key",
             "ui_scroll",
+            "ui_batch",
             "wait_for_element",
             "screenshot",
             "reveal_path",
