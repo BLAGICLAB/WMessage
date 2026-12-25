@@ -596,7 +596,7 @@ export function VoiceControlSection({
             <div className="mt-3 space-y-1 text-xs leading-5">
               {vcEnabled && hotkey.registered && !hotkey.error && (
                 <p className="text-[var(--t5)]">
-                  状态：已注册（按住说话、松开识别并发送到当前会话）
+                  状态：已注册（按住说话、松开识别并在独立语音会话里执行）
                 </p>
               )}
               {!vcEnabled && (

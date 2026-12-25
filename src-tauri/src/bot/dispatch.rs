@@ -659,8 +659,8 @@ async fn execute_tool_impl(
         }
     }
     // 0.58 语音会话范围闸（VOICE-CONTROL D-7）：语音会话里只放行桌面组 + 提问 /
-    // 时间 / 组挂载三件辅助——联网、执行代码、写文件不在语音会话出现（语音多
-    // 一层识别误差，能力面必须更窄）。普通聊天 / 任务执行未登记，恒不触发。
+    // 时间 / 组挂载 / 转交聊天四件辅助——联网、执行代码、写文件不在语音会话出现
+    // （语音多一层识别误差，能力面必须更窄）。普通聊天 / 任务执行未登记，恒不触发。
     // activate_tools 只解决「看见」，激活其它组后本闸仍拒范围外工具（两层正交）。
     if crate::vc::is_vc_session(session_id) && !crate::vc::scope::tool_allowed_in_vc(name) {
         for (level, event, kv) in early_return_events(
@@ -680,7 +680,7 @@ async fn execute_tool_impl(
             &[("tool", name.to_string())],
         );
         return crate::bot::registry::ToolResult::denied(format!(
-            "⚠️ 语音操控会话里只可用桌面工具与提问工具，「{name}」不在范围内。"
+            "⚠️ 语音操控会话里只可用桌面工具、提问与转交聊天工具，「{name}」不在范围内。"
         ));
     }
     // 2. Skill 调度器步骤钩子：活动技能时计数/熔断/动作记录（use_skill 自身跳过）

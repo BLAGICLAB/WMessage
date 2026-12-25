@@ -292,6 +292,7 @@ pub(crate) fn session_tools_json(session_id: Option<&str>) -> std::borrow::Cow<'
     let body = crate::bot::registry::assemble_tools_json_body(|t| {
         (!deferred_tool_set().contains(t.name) || deferred.contains(&t.name))
             && !crate::bot::registry::SUBAGENT_ONLY_TOOLS.contains(&t.name)
+            && crate::bot::agent_profile::AgentProfile::Chat.allows_tool(t.name)
     });
     std::borrow::Cow::Owned(format!("[\n{body}\n]"))
 }
@@ -311,6 +312,7 @@ fn default_tools_json() -> &'static str {
         let body = crate::bot::registry::assemble_tools_json_body(|t| {
             !deferred_tool_set().contains(t.name)
                 && !crate::bot::registry::SUBAGENT_ONLY_TOOLS.contains(&t.name)
+                && crate::bot::agent_profile::AgentProfile::Chat.allows_tool(t.name)
         });
         format!("[\n{body}\n]")
     })
@@ -357,24 +359,29 @@ mod tests {
     use super::*;
 
     /// 组清单覆盖完整性：TOOL_GROUPS 并集 == TOOLS_TABLE 全集（新增工具忘入组
-    /// 会在这红）。例外四个：submit_result（子 agent 终局提交，运行时契约）与
+    /// 会在这红）。例外：submit_result（子 agent 终局提交，运行时契约）与
     /// resume_subagent（主 agent 专属续跑入口）不属于任何可挂载/可休眠组；
-    /// write_artifact_file / read_own_card 是子 agent 专属工具，组挂载拼装会
-    /// 把 SUBAGENT_ONLY_TOOLS 二次剔除，进组等于「永远被过滤的死项」。
+    /// write_artifact_file / read_own_card 是子 agent 专属工具、hand_off_to_chat
+    /// 是语音档专属工具，组挂载拼装会把非聊天档工具二次剔除，进组等于
+    /// 「永远被过滤的死项」。
     #[test]
     fn groups_cover_every_builtin_tool() {
-        const NOT_GROUPED: [&str; 4] = [
+        const NOT_GROUPED: [&str; 5] = [
             crate::bot::registry::SUBMIT_RESULT_TOOL,
             "resume_subagent",
             "write_artifact_file",
             "read_own_card",
+            "hand_off_to_chat",
         ];
-        // 子 agent 专属工具永不进组：新增 SUBAGENT_ONLY_TOOLS 成员时必须同步登记
+        // 子 agent 专属 / 语音专属工具永不进组：新增成员时必须同步登记
         for t in crate::bot::registry::SUBAGENT_ONLY_TOOLS {
             assert!(
                 NOT_GROUPED.contains(t),
                 "子 agent 专属工具 {t} 不得进任何组"
             );
+        }
+        for t in crate::bot::registry::VOICE_ONLY_TOOLS {
+            assert!(NOT_GROUPED.contains(t), "语音专属工具 {t} 不得进任何组");
         }
         let table: HashSet<&str> = crate::bot::registry::TOOLS_TABLE
             .iter()
@@ -384,7 +391,7 @@ mod tests {
         assert_eq!(
             &table,
             all_grouped_names(),
-            "组清单与 TOOLS_TABLE 必须一一对应（子 agent 专属与主 agent 专属四个除外）"
+            "组清单与 TOOLS_TABLE 必须一一对应（子 agent 专属、主 agent 专属与语音专属除外）"
         );
     }
 

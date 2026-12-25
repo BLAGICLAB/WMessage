@@ -641,6 +641,29 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
       unlistenSafe(un);
     };
   }, [sessionIdRef, setSessions]);
+  // 语音转交新建的聊天会话：只入列，不切视图/当前会话（用户可能正在别处）
+  useTauriListen<{
+    sessionId?: string;
+    title?: string;
+    createdAt?: number;
+    updatedAt?: number;
+  }>("chat-session-added", (payload) => {
+    const sid = payload?.sessionId;
+    if (!sid) return;
+    setSessions((prev) =>
+      prev.some((s) => s.id === sid)
+        ? prev
+        : [
+            {
+              id: sid,
+              title: payload.title ?? "新对话",
+              createdAt: payload.createdAt,
+              updatedAt: payload.updatedAt,
+            },
+            ...prev,
+          ],
+    );
+  });
   useLayoutEffect(() => {
     const el = scrollRef.current;
     // 可选链只挡 ref 为空，挡不住方法缺失——缺 scrollTo 的环境里这行会抛，

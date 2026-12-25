@@ -110,8 +110,8 @@ const installChatInvoke = () => {
 
 describe("App 聊天入口与常挂载", () => {
   // 左导航分组：任务卡组（六项）在上，Agent能力组（聊天首位）在下，设置常驻底部。
-  // 聊天与定时/程序/活动/通知同级，不再挂在顶部工具条或独立挂件里。
-  it("左导航分组：Agent能力组首项是聊天，与定时/程序/活动/通知同级", async () => {
+  // 聊天与语音记录/定时/程序/活动/通知同级，不再挂在顶部工具条或独立挂件里。
+  it("左导航分组：Agent能力组首项是聊天，与语音记录/定时/程序/活动/通知同级", async () => {
     render(<App />);
     await waitFor(() => {
       expect(mocks.invokeMock).toHaveBeenCalledWith("db_load");
@@ -131,6 +131,7 @@ describe("App 聊天入口与常挂载", () => {
       "工作区",
       "回收站",
       "聊天",
+      "语音记录",
       "定时",
       "程序",
       "活动",
@@ -154,9 +155,9 @@ describe("App 聊天入口与常挂载", () => {
     expect(chatBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
       "message-square",
     );
-    // Agent能力组五项同级且以聊天为首
-    expect(labels.slice(labels.indexOf("聊天"), labels.indexOf("聊天") + 5)).toEqual(
-      ["聊天", "定时", "程序", "活动", "通知"],
+    // Agent能力组六项同级且以聊天为首
+    expect(labels.slice(labels.indexOf("聊天"), labels.indexOf("聊天") + 6)).toEqual(
+      ["聊天", "语音记录", "定时", "程序", "活动", "通知"],
     );
   });
 

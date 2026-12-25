@@ -336,8 +336,9 @@ pub async fn vc_pill_open_settings<R: tauri::Runtime>(app: AppHandle<R>) -> Comm
     Ok(())
 }
 
-/// 点按浮窗「在主窗口查看」：把主窗口带到前台；带 sessionId 时同时让聊天
-/// 面板切到该会话（回答属于哪条会话就回到哪条会话）。
+/// 点按浮窗「在主窗口查看」：把主窗口带到前台；带 sessionId 时同时通知主窗口
+/// 打开语音记录页并定位该语音会话（语音会话是独立会话行，不进聊天列表，
+/// 不能走聊天面板的切会话路径）。
 #[tauri::command]
 pub async fn vc_pill_open_main<R: tauri::Runtime>(
     app: AppHandle<R>,
@@ -349,10 +350,10 @@ pub async fn vc_pill_open_main<R: tauri::Runtime>(
     if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
         app.emit_to(
             "main",
-            "chat-focus-session",
+            "vc-open-record",
             serde_json::json!({ "sessionId": sid }),
         )
-        .map_err(|e| CommandError::Internal(format!("通知主窗口切换会话失败：{e}")))?;
+        .map_err(|e| CommandError::Internal(format!("通知主窗口打开语音记录失败：{e}")))?;
     }
     Ok(())
 }
@@ -387,6 +388,26 @@ mod tests {
         ] {
             assert!(src.contains(name), "{name} 必须注册进 invoke_handler");
         }
+    }
+
+    /// 「在主窗口查看」带会话号时发 vc-open-record（语音记录页按会话定位）：
+    /// 语音会话是独立会话行、不进聊天列表，不能走 chat-focus-session
+    #[test]
+    fn open_main_routes_voice_session_to_records() {
+        let src = include_str!("pill.rs");
+        let body = src
+            .split("pub async fn vc_pill_open_main")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("vc_pill_open_main 必须存在");
+        assert!(
+            body.contains("vc-open-record"),
+            "主窗口查看必须发 vc-open-record"
+        );
+        assert!(
+            !body.contains("chat-focus-session"),
+            "语音会话不能发 chat-focus-session（聊天面板切不到隐藏会话）"
+        );
     }
 
     /// 胶囊必须是独立透明置顶小窗（不装饰、不占任务栏、不抢焦点）

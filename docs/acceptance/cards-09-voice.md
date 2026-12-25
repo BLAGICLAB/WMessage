@@ -1,6 +1,6 @@
 # ACC-P · 语音操控（L2 实机卡）
 
-> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 5 条功能（6-142 ~ 6-146），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-40）。
+> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 6 条功能（6-142 ~ 6-147），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-41）。
 > 判据写法与证据规范见 `docs/ACCEPTANCE-PLAN-2026-10-30.md`；审计事件名取自 `docs/acceptance/event-names.md` 白名单。
 > 数据目录（macOS）：`~/Library/Application Support/com.renshi.wmessage/`。下文的 `<data_dir>` 指该目录；模型目录也可用环境变量 `WMESSAGE_VOICE_MODEL_DIR` 覆盖。
 > 日志检索统一写法：`grep -F "<事件名>" "<data_dir>/bot.log" | tail -20`。
@@ -96,7 +96,7 @@
 - **前置**：语音操控与 UI 自动化总开关已开、语音模型就绪；准备模型库条目与一份可写 `voiceModelId` 的 `bot-config.json`
 - **步骤**：
   1. 只开语音操控（不打开任何聊天会话），按热键说一条桌面指令：确认识别后自动创建或复用独立语音会话（标题「语音操控」，库中 `bot_sessions.session_kind='voice'`），聊天列表不出现该会话，当前聊天会话不被占用或污染；10 分钟空闲内重复语音复用同一会话，超时或会话行被删后下一次语音新建。
-  2. 语音回合观察模型可用工具：只有桌面组 + `ask_user` / `get_current_time` / `activate_tools`；文件/网络/任务/子 agent 类工具与 MCP 工具不在 schema 里，强行下发也被范围闸拒绝（`vc.scope_denied`）。打开聊天工具休眠组开关时，语音桌面工具仍可直接调用。
+  2. 语音回合观察模型可用工具：只有桌面组 + `ask_user` / `get_current_time` / `activate_tools` / `hand_off_to_chat`；文件/网络/任务/子 agent 类工具与 MCP 工具不在 schema 里，强行下发也被范围闸拒绝（`vc.scope_denied`）。打开聊天工具休眠组开关时，语音桌面工具仍可直接调用。
   3. 让语音会话执行两步桌面操作：确认模型按「看后动、一步一动作」走（多步用 `ui_batch`）、回复简短纯文本；语音请求里不出现聊天记忆/摘要/技能清单/计划/子 agent 摘要；历史只带最近 10 条且以用户消息开头。
   4. 在 `bot-config.json` 设置 `voiceModelId` 为模型库中已验证可用的条目并发起一次语音：`bot.log` 出现 `voice.model_override`，请求改走该模型；再改成不存在的 id 或未验证厂商条目：`bot.log` 分别出现 `voice.model_resolve_failed` / `voice.model_vendor_not_verified`，语音回退主模型仍能完成；设置页保存一次配置后磁盘 `voiceModelId` 不被清掉。
   5. 普通聊天会话发消息：仍走聊天档（`SYSTEM_PROMPT`、记忆/摘要/技能/计划照旧），且不会因为存在语音会话而串历史。
@@ -108,3 +108,23 @@
 - **证据**：`bot.log` 事件 grep（`voice.model_override` 等）+ 语音会话行（`session_kind='voice'`）与聊天列表对比截图 + 语音/聊天请求日志对比 + `bot-config.json` 保留 `voiceModelId` 片段
 - **失败处置**：语音工具面没收窄先看 `bot/registry/schemas.rs` 的 `tools_json_for` 与 `agent_profile.rs`；语音串到聊天会话先查前端是否走 `useVcVoiceSend.ts` 的 `vc_voice_session`；模型覆盖没生效先看 `bot.log` 三条 `voice.model_*` 事件与模型库条目厂商是否已验证
 - **缺口补验**：**L1 已过**（`bot::agent_profile`、`prompts::voice`、`bot::registry::registry_tests`、`bot::registry::groups`、`bot_model_loop::shell::voice_model_tests`、`db::bot_sessions`、`db::tests::pragmas`、`vc::runner`、`ChatPanel.voice.test.tsx`）；缺实机：真实语音轮走独立会话与 `voiceModelId` 覆盖、聊天列表隐藏与 10 分钟轮换观察
+
+### ACC-P-41 · 语音操控任务转交与语音记录
+
+- **SPEC**：6-147
+- **层级**：L1+L2（L1 自动化 + L2 实机）
+- **前置**：语音操控与 UI 自动化总开关已开、语音模型就绪、聊天模型配置可用；可观察 `bot.log` 与主窗口界面
+- **步骤**：
+  1. 检查工具面：语音会话 schema 含 `hand_off_to_chat`，聊天会话 schema、组挂载与子 agent 白名单不含该工具；普通聊天会话里强制下发 `hand_off_to_chat` 应被拒并落 `voice.handoff_denied`。
+  2. 语音会话里说一件桌面做不了的复杂任务（如查网上资料整理成文档 / 建任务卡）：确认模型调用 `hand_off_to_chat`，`bot.log` 出现 `voice.handoff_to_chat`（带源语音会话与目标聊天会话 id），主窗口聊天列表出现新会话「语音转交：…」但不自动切走当前视图/会话；语音回合立即回复「已交给聊天助手，完成后可在聊天里查看」。
+  3. 打开该新聊天会话（或等其后台完成）：确认任务正文与补充背景已写入首条用户消息，聊天助手按聊天档（完整提示与工具面）继续执行并落库；若后台回合失败或 busy，`bot.log` 出现 `voice.handoff_failed`。
+  4. 主窗口左侧导航进入「语音记录」：确认列出 `session_kind='voice'` 会话（倒序、不混入聊天会话），点选可看该会话的用户指令与助手回复；新消息到达时列表与当前详情自动刷新；无语音记录时显示「暂无语音记录」空态，加载失败显示错误提示。
+  5. 语音胶囊执行中/完成态点「在主窗口查看」：确认主窗口被唤回并切到「语音记录」页且自动选中该语音会话（`vc-open-record` 事件带 `sessionId`）；从其他视图再次点胶囊可重复定位。
+- **判据**：
+  1. 【可核对】`cargo test --lib bot::tools::handoff`、`cargo test --lib bot::agent_profile`、`cargo test --lib bot::registry::registry_tests`、`cargo test --lib bot::registry::groups` 通过；`grep -n "hand_off_to_chat" src-tauri/src/bot/registry/schemas.rs src-tauri/src/bot/registry/handlers.rs src-tauri/src/prompts/voice.rs src-tauri/src/vc/scope.rs` 命中且 `grep -n "VOICE_ONLY_TOOLS" src-tauri/src/bot/registry/schemas.rs src-tauri/src/bot/agent_profile.rs` 命中。
+  2. 【可审计】转交成功落 `voice.handoff_to_chat`、建会话/后台失败落 `voice.handoff_failed`、非语音强调用落 `voice.handoff_denied`（`grep -n "voice.handoff_to_chat\|voice.handoff_failed\|voice.handoff_denied" src-tauri/src/bot/tools/handoff.rs` 命中）；新聊天会话广播 `chat-session-added` 且前端只入列（`grep -n "chat-session-added" src-tauri/src/bot/tools/handoff.rs src/components/ChatPanel/ChatPanel.tsx` 命中）。
+  3. 【可核对】语音记录后端命令与前端页：`cargo test --lib db::bot_sessions`、`npx vitest run src/components/VoiceControl/VoiceRecordsPage.test.tsx` 通过；`grep -n "vc_voice_sessions_load" src-tauri/src/startup/commands.rs src-tauri/src/db/bot_sessions.rs src/components/VoiceControl/VoiceRecordsPage.tsx` 命中。
+  4. 【可核对】胶囊「在主窗口查看」发 `vc-open-record` 打开语音记录并定位：`cargo test --lib voice::pill`、`npx vitest run src/App.navigation.test.tsx` 通过；`grep -n "vc-open-record" src-tauri/src/voice/pill.rs src/App.tsx` 命中。
+- **证据**：语音转交轮 `bot.log` 事件 grep + 新聊天会话首条消息与聊天列表截图 + 语音记录页列表/详情截图（含胶囊定位后）+ 非语音强调用被拒日志/单测输出
+- **失败处置**：转交不生效先确认当前回合是语音会话（`is_vc_session` 在册）与模型工具 schema 是否含 `hand_off_to_chat`；新会话未入列查 `chat-session-added` 广播与 ChatPanel 订阅；语音记录页空白先看 `vc_voice_sessions_load` 是否注册与返回；胶囊点按未定位先查 `vc_pill_open_main` 是否发 `vc-open-record` 与 App 监听
+- **缺口补验**：**L1 已过**（`bot::tools::handoff` 7 例、`prompts::voice`、`bot::agent_profile`、`bot::registry::registry_tests`、`bot::registry::groups`、`db::bot_sessions`、`voice::pill`、`VoiceRecordsPage.test.tsx`、`ChatPanel.voice.test.tsx`、`App.navigation.test.tsx`）；缺实机：真实语音轮调用 `hand_off_to_chat` 转交并在聊天后台完成、聊天列表入列与后台失败 `voice.handoff_failed` 观察、语音记录页与胶囊定位实机验证、非语音强调用拒绝实机复验

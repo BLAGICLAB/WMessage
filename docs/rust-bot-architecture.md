@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 407 个文件、约 18.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 408 个文件、约 18.4 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (233) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (234) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (328)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -210,7 +210,7 @@ src-tauri/src/
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
 │                        守卫，族内互引豁免）
-├── bot/agent_profile.rs (210) Agent 身份档（Chat / Voice）：提示词选择、聊天上下文开关、
+├── bot/agent_profile.rs (217) Agent 身份档（Chat / Voice）：提示词选择、聊天上下文开关、
 │                        工具放行范围、历史窗口裁剪；语音会话由 vc::is_vc_session 判档
 ├── bot/params.rs        参数表（缩表版）：只剩仍有卡外消费者的三行（Python 超时 /
 │                        痕迹保留期 / 记忆抽取限频），bot_effective_params 命令供
@@ -228,17 +228,17 @@ src-tauri/src/
 ├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1409)  73 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
+│   ├── bot/registry/schemas.rs (1432)  74 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
 │   │                                    语音档按 AgentProfile 收窄工具清单且不挂 MCP，
-│   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属工具见 SUBAGENT_ONLY_TOOLS）→
+│   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属/语音专属工具见 SUBAGENT_ONLY_TOOLS / VOICE_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
-│   ├── bot/registry/handlers.rs (620)   73 个 call_* 一行转发（ToolCtx + args → 工具实现）
+│   ├── bot/registry/handlers.rs (627)   74 个 call_* 一行转发（ToolCtx + args → 工具实现）
 │   ├── bot/registry/claims.rs (816)     声明判据面：模型「声称做了」的提取与判定
 │   │                        （变更声称 / 执行声称 / 数值 / 文档路径 / 工具点名）
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1329)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1348)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
 ├── bot/dispatch.rs (1187)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
@@ -417,11 +417,12 @@ src-tauri/src/
 │   │                     按模型族/协议的 ReasoningWire（OpenAI effort/GLM thinking/
 │   │                     Anthropic budget），resolve 装配 + describe 审计展示
 │   └── audit.rs         audit_log
-├── bot/tools.rs (102)      工具实现门面：26 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
+├── bot/tools.rs (104)      工具实现门面：27 个 tool_* 逐项转出（crate::bot::tools::X 旧路径 1:1 保持）
 │   ├── bot/tools/task.rs (1238)   任务面：查询族（view/过滤/渲染/query）+ 管理族（增删改/子任务/绑文件）
 │   ├── bot/tools/doc.rs (901)     文档面：提取文档 / Word·Excel·PPT·PDF 生成 / 联网搜索 / 抓页 / 自由 Python
 │   ├── bot/tools/service.rs (270) 受管服务面：start/stop/list 长驻进程 + 集成测试钩子
 │   ├── bot/tools/common.rs (154)  公共杂项面：时间工具 / files 参数解析与安全校验 / 审计补充 kv / 改库广播
+│   ├── bot/tools/handoff.rs (336) 语音转交面：hand_off_to_chat（仅语音档；新建聊天会话并后台起聊天回合）
 │   ├── bot/tools/trace.rs (246)    凭证召回面：按 tool_call_id/span_id/trace_id 调回历史工具结果（只读、零新表）
 │   ├── bot/tools/trace_detail_tests.rs  凭证回显上限跟存档字节上限对齐 + 字符边界截断单测
 │   ├── bot/tools/http.rs (669)     专用 HTTP 工具面：http_request（方法/请求体/自定义头/下载落产物目录；
@@ -576,7 +577,7 @@ src-tauri/src/
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
 │   ├── vc/policy.rs (293) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
-│   ├── vc/scope.rs (80) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools
+│   ├── vc/scope.rs (87) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
 │   ├── vc/context.rs (714) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
 │   │                 （容器裁剪 + 150 行 / 6000 字符显式截断）+ 前台窗口截图（内存、缩放）
 │   │                 + 树语义差分/settle 终帧 + 截图与上下文文本的内存槽（stage/take/discard，
@@ -604,10 +605,10 @@ src-tauri/src/
 │   │                 vc.hotkey_change / vc.auto_collapse_change 审计
 │   ├── voice/permission.rs (249) 麦克风 TCC 授权：AVCaptureDevice 查询/请求 + 系统设置跳转
 │   │                 （vc_mic_permission / vc_request_mic_permission / vc_open_mic_settings）
-│   ├── voice/pill.rs (563) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
+│   ├── voice/pill.rs (584) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
 │   │                 MAX 420×420；按锚定显示器工作区右下角定位（按下热键取鼠标所在屏，
 │   │                 换屏强制重定位）；vc_pill_resize 收拢 + vc_pill_open_settings /
-│   │                 vc_pill_open_main（带 sessionId 切回对应会话）；先隐藏完成原生改造再显示
+│   │                 vc_pill_open_main（带 sessionId 发 vc-open-record 打开语音记录并定位该会话）；先隐藏完成原生改造再显示
 │   ├── voice/pill_native.rs (308) 浮窗原生增强：macOS 改 NSPanel 子类（NonactivatingPanel +
 │   │                 全屏附属 + 不抢键盘焦点 + SPI _setPreventsActivation 同步 WindowServer
 │   │                 非激活标记）、Windows WS_EX_NOACTIVATE/TOOLWINDOW + TOPMOST；
@@ -1009,7 +1010,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 407 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 408 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1273,6 +1274,7 @@ flowchart TD
 - `bot/tools/background_dialog_tests.rs`
 - `bot/tools/common.rs`
 - `bot/tools/doc.rs`
+- `bot/tools/handoff.rs`
 - `bot/tools/edit_task_plan_tests.rs`
 - `bot/tools/http.rs`
 - `bot/tools/n3_toolpolish_tests.rs`

@@ -17,7 +17,7 @@ import { useVcPillState, type VcPillAsk } from "./useVcPillState";
 
 export type VcPillProps = {
   onOpenSettings: () => void;
-  /** 「在主窗口查看」：聚焦主窗口；带 sessionId 时切到该会话 */
+  /** 「在主窗口查看」：聚焦主窗口并打开语音记录页；带 sessionId 时定位到该语音会话 */
   onOpenMain?: (sessionId?: string | null) => void;
   /** 录音中取消（vc_cancel） */
   onCancel?: () => void;

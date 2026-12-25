@@ -86,6 +86,37 @@ pub async fn bot_sessions_load(app: AppHandle) -> CommandResult<Vec<BotSession>>
     .map_err(|e| CommandError::from(format!("会话列表读取线程 join 失败：{e}")))?
 }
 
+/// 语音会话列表（语音记录页）：只列独立语音会话行（session_kind='voice'），
+/// 按最近更新倒序；聊天会话与子 agent 会话都不出现（bot_sessions_load 反之只列
+/// 聊天会话，两侧共用同一张表与同一份 BotSession 形状）。
+#[tauri::command]
+pub async fn vc_voice_sessions_load(app: AppHandle) -> CommandResult<Vec<BotSession>> {
+    async_runtime::spawn_blocking(move || {
+        let conn = super::open_db(&app)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, created_at, updated_at, is_subagent FROM bot_sessions \
+                 WHERE is_subagent = 0 AND session_kind = 'voice' ORDER BY updated_at DESC",
+            )
+            .map_err(|e| CommandError::DbError(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(BotSession {
+                    id: r.get::<_, String>(0)?,
+                    title: r.get::<_, String>(1)?,
+                    created_at: r.get::<_, i64>(2)?,
+                    updated_at: r.get::<_, i64>(3)?,
+                    is_subagent: r.get::<_, i64>(4)? != 0,
+                })
+            })
+            .map_err(|e| CommandError::DbError(e.to_string()))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CommandError::DbError(e.to_string()))
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("语音记录读取线程 join 失败：{e}")))?
+}
+
 //
 pub fn bot_session_create_inner(
     conn: &rusqlite::Connection,
@@ -401,9 +432,38 @@ mod tests {
             listed.contains(&chat.id) && !listed.contains(&voice.id),
             "聊天会话列表只列 chat 会话，语音会话不出现：{listed:?}"
         );
+        // 语音记录页的对偶查询：只列 voice 会话，聊天会话不出现
+        let voice_listed: Vec<String> = conn
+            .prepare(
+                "SELECT id FROM bot_sessions \
+                 WHERE is_subagent = 0 AND session_kind = 'voice' ORDER BY updated_at DESC",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            voice_listed,
+            vec![voice.id.clone()],
+            "语音记录查询只列 voice 会话：{voice_listed:?}"
+        );
     }
 
-    /// 接线守卫：这三个会话命令不得是同步命令。
+    /// 语音记录页查询与聊天列表的口径互斥：源内查询条件锁死（防写错成
+    /// session_kind='chat' 或漏过滤子 agent）
+    #[test]
+    fn voice_sessions_query_lists_only_voice_sessions() {
+        let src = include_str!("bot_sessions.rs");
+        let at = src
+            .find("pub async fn vc_voice_sessions_load(")
+            .expect("语音记录查询命令");
+        let body: String = src[at..].chars().take(900).collect();
+        assert!(body.contains("is_subagent = 0 AND session_kind = 'voice'"));
+        assert!(body.contains("ORDER BY updated_at DESC"));
+    }
+
+    /// 接线守卫：这四个会话命令不得是同步命令。
     ///
     /// Tauri v2 的同步命令在主线程执行，而 `open_db` 每次都跑全套 DDL + 迁移
     /// （实打实的同步磁盘 I/O）——聊天页一挂载就拉一次会话列表，界面会被冻住。
@@ -412,6 +472,7 @@ mod tests {
         let src = include_str!("bot_sessions.rs");
         for name in [
             "bot_sessions_load",
+            "vc_voice_sessions_load",
             "bot_session_create",
             "bot_session_rename",
         ] {

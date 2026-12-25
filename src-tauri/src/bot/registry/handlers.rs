@@ -456,6 +456,13 @@ pub(super) fn call_ui_batch<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFutu
     })
 }
 
+pub(super) fn call_hand_off_to_chat<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    let session_id = ctx.session_id;
+    Box::pin(
+        async move { crate::bot::tools::tool_hand_off_to_chat(ctx.app, args, session_id).await },
+    )
+}
+
 pub(super) fn call_screenshot<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     Box::pin(async move { crate::bot_desktop::tool_screenshot(ctx.app, args).await })
 }

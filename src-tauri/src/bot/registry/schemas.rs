@@ -385,6 +385,9 @@ pub const SCHEMA_UPDATE_PLAN: &str = r##"{"type":"function","function":{"name":"
       "status":{"type":"string","enum":["pending","in_progress","completed"],"description":"该步状态：pending 未开始 / in_progress 正在做 / completed 已完成"}
     },"required":["step","status"]}}
   },"required":["plan"]}}}"##;
+
+/// 语音操控转交聊天助手（仅语音档可见）：语音做不了的复杂任务交给聊天档后台执行
+pub const SCHEMA_HAND_OFF_TO_CHAT: &str = r##"{"type":"function","function":{"name":"hand_off_to_chat","description":"把当前语音指令交给聊天助手在后台完成（联网查资料、写文件、生成文档、写代码、建任务卡、派子任务等语音操控做不了的复杂任务）。调用成功即已转交：请用一句话回复用户「已交给聊天助手，完成后可在聊天里查看」，不要再用桌面工具自己做；只有转交失败才告诉用户到聊天里说。request 写清用户要做的事与关键条件（完整到聊天助手不必再问）；context 可选，补充当前屏幕或对话里已知的背景","parameters":{"type":"object","properties":{"request":{"type":"string","description":"要转交的完整任务（一两句话写清对象、范围与要求）"},"context":{"type":"string","description":"可选补充背景（当前应用/页面、用户已给出的条件等）"}},"required":["request"]}}}"##;
 use std::collections::HashMap;
 
 /// TOOLS_TABLE 的 O(1) HashMap 索引。
@@ -399,10 +402,10 @@ pub fn tools_index() -> &'static HashMap<&'static str, &'static ToolDef> {
 /// 内置工具总数（= TOOLS_TABLE 条目数 = SCHEMA_* 常量数）。
 /// 注释与文档一律引用本常量而不另写数字；增删工具时只改这里一处，
 /// `builtin_tool_count_matches_table` 单测负责在数目对不上时红灯。
-pub const BUILTIN_TOOL_COUNT: usize = 73;
+pub const BUILTIN_TOOL_COUNT: usize = 74;
 
 // TOOLS_TABLE（内置工具单源真相：BUILTIN_TOOL_COUNT 个，其中 SUBAGENT_ONLY_TOOLS
-// 那几个仅子 agent 可见，主 agent 少这么多）
+// 仅子 agent 可见、VOICE_ONLY_TOOLS 仅语音档可见，聊天主清单都少这么多）
 pub static TOOLS_TABLE: &[ToolDef] = &[
     ToolDef {
         name: "query_tasks",
@@ -1116,6 +1119,16 @@ pub static TOOLS_TABLE: &[ToolDef] = &[
         max_output_bytes: 32768,
         call: call_ui_batch,
     },
+    // 语音转交聊天助手（仅语音档可见；不进聊天默认清单、不进子 agent 白名单、
+    // 不进休眠工具组）。只建会话并起后台回合，不改桌面状态，非变更类。
+    ToolDef {
+        name: "hand_off_to_chat",
+        schema: SCHEMA_HAND_OFF_TO_CHAT,
+        mutating: false,
+        claims_patterns: &[],
+        max_output_bytes: 4096,
+        call: call_hand_off_to_chat,
+    },
 ];
 /// TOOLS JSON 由 TOOLS_TABLE 顺序拼装（schema 常量原文直拼，不做 parse + re-serialize）。
 /// 少一次运行期解析，也不给「schema 非法 → expect panic 杀聊天」留路径
@@ -1155,11 +1168,17 @@ pub(crate) fn assemble_tools_json_body(keep: impl Fn(&ToolDef) -> bool) -> Strin
     s
 }
 
-/// 仅子 agent 可见的工具（write_artifact_file / read_own_card / submit_result）
-/// 不出现在主 agent 的默认清单里——主可见数 = BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len()。
+/// 仅子 agent 可见的工具（write_artifact_file / read_own_card / submit_result）与
+/// 仅语音档可见的工具（VOICE_ONLY_TOOLS）不出现在主 agent 的默认清单里——
+/// 主可见数 = BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len() - VOICE_ONLY_TOOLS.len()。
 pub fn tools_json() -> &'static str {
     static CACHE: OnceLock<String> = OnceLock::new();
-    CACHE.get_or_init(|| assemble_tools_json(|t| !SUBAGENT_ONLY_TOOLS.contains(&t.name)))
+    CACHE.get_or_init(|| {
+        assemble_tools_json(|t| {
+            !SUBAGENT_ONLY_TOOLS.contains(&t.name)
+                && crate::bot::agent_profile::AgentProfile::Chat.allows_tool(t.name)
+        })
+    })
 }
 
 /// 语音档工具清单：桌面组 + 语音辅助工具（`vc::scope` 允许清单），
@@ -1177,6 +1196,10 @@ fn voice_tools_json() -> &'static str {
 
 /// 仅子 agent 白名单可见的工具（主 agent 默认 schema 不含）。
 pub const SUBAGENT_ONLY_TOOLS: &[&str] = &["write_artifact_file", "read_own_card", "submit_result"];
+
+/// 仅语音操控档可见的工具（聊天档与子 agent 白名单都不含；dispatch 之外的
+/// 执行入口在工具本体再按语音会话在册判定拒绝）。
+pub const VOICE_ONLY_TOOLS: &[&str] = &["hand_off_to_chat"];
 
 /// 子 agent 工具白名单（设计 §5.1 → 本仓工具映射）。
 /// 禁止（所有 profile）：spawn_subagent / check_subagent / cancel_subagent /

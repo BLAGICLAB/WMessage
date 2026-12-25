@@ -9,7 +9,7 @@
 //! 全部 tool_* / files_audit_kv 均为 pub(crate) fn（跨子模块可见，dispatch.rs 经 use 调）；
 //! 外部入口为 bot::dispatch::execute_tool（pub）。
 //!
-//! 本文件是门面：实现按面拆到 `tools/` 子模块（common / task / doc / service），
+//! 本文件是门面：实现按面拆到 `tools/` 子模块（common / task / doc / service 等），
 //! 测试段拆成 `tools/<name>.rs`；这里只留类型、use 与逐项转出，
 //! `crate::bot::tools::X` 旧路径与旧可见性保持不变。
 
@@ -27,6 +27,7 @@ use crate::error::CommandError;
 
 mod common;
 mod doc;
+mod handoff;
 mod http;
 mod plan;
 mod service;
@@ -42,6 +43,7 @@ pub(crate) use doc::{
     tool_create_word_revisions, tool_extract_document, tool_fetch_url, tool_run_python,
     tool_web_search,
 };
+pub(crate) use handoff::tool_hand_off_to_chat;
 pub(crate) use http::{
     preview_args as preview_http_request_args, preview_fetch_url_args, redact_fetch_result_text,
     redact_result_text as redact_http_result_text, strip_url_secrets, tool_http_request,

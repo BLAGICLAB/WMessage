@@ -126,6 +126,30 @@ describe("ChatPanel 语音转录发送（独立语音会话）", () => {
     expect(screen.queryByText("帮我打开计算器")).toBeNull();
   });
 
+  it("chat-session-added：语音转交新建的会话只入列，不切走当前会话", async () => {
+    defaultWithVoice();
+    render(<ChatPanel enabled tasks={[]} onUpdateTask={() => {}} />);
+    await screen.findAllByText("默认会话");
+    const handler = mocks.handlers.get("chat-session-added");
+    expect(handler, "必须订阅 chat-session-added").toBeDefined();
+    handler!({
+      payload: {
+        sessionId: "hs1",
+        title: "语音转交：整理周报",
+        createdAt: 10,
+        updatedAt: 20,
+      },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("语音转交：整理周报").length,
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      screen.getByRole("heading", { level: 2, name: /默认会话/ }),
+    ).toBeInTheDocument();
+  });
+
   it("没有聊天会话时也能语音发送（不要求先打开会话）", async () => {
     defaultWithVoice();
     render(<ChatPanel enabled={false} tasks={[]} onUpdateTask={() => {}} />);

@@ -142,7 +142,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 <!-- sop-counts:start -->
 
 ```
-工具总数 = 73
+工具总数 = 74
 调度早退点数 = 9
 子 agent profile 档数 = 3
 内置 onion 配置档数 = 3
@@ -150,10 +150,10 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 <!-- sop-counts:end -->
 
-- **工具总数 73**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
-  （= `SCHEMA_*` 常量数；含组挂载元工具 `activate_tools`）。`read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
+- **工具总数 74**（2026-11-11 +2：submit_result 子 agent 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组；2026-12-25 +1：hand_off_to_chat 语音转交聊天助手，仅语音档可见） = `src-tauri/src/bot/registry/schemas.rs` 的 `TOOLS_TABLE` 条目数
+  （= `SCHEMA_*` 常量数；含组挂载元工具 `activate_tools`）。`read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单；`hand_off_to_chat` 仅语音档可见（`VOICE_ONLY_TOOLS`），不进主 agent / 组挂载 / 子 agent 清单。
 - **调度早退点数 9** = `src-tauri/src/bot/dispatch.rs` 生产段 `ToolResult::denied(` 的出现次数（2026-12-24 +1：语音会话范围闸 `vc_scope`）。
-  由 `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` 的计数断言锁住（断言值 8）。
+  由 `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` 的计数断言锁住（断言值 9）。
 - **子 agent profile 档数 3** = `research` / `coder` / `general`（`bot/registry/schemas.rs`）。
 - **内置 onion 配置档数 3** = `probe` / `validator` / `writereditor`
   （`src-tauri/resources/onions/*.yaml`）。
@@ -178,7 +178,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
 | 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1187 | 9 级闸序、10 条早退路径（dispatch 内 9 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
-| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1409 | 73 个工具（含 activate_tools）、profile 白名单、claims_patterns；语音档工具清单按 AgentProfile 收窄 |
+| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1432 | 74 个工具（含 activate_tools）、profile 白名单、claims_patterns；语音档工具清单按 AgentProfile 收窄，语音专属工具见 `VOICE_ONLY_TOOLS` |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1097 | `effective_tools` 交集收窄；配置档落盘 |
@@ -532,7 +532,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
       这两种「看起来一样」的形态在代码里分得开吗？
 - [ ] 内置 onion 档新增内置工具时不同步核对 `allowed`，
       工具会被**交集悄悄收掉**——这是「配置看着生效、实际落空」最常见的一种。
-      查当前 73 个工具 vs 三份 yaml 的 `allowed` 是否有已知的静默收窄。
+      查当前 74 个工具 vs 三份 yaml 的 `allowed` 是否有已知的静默收窄。
 
 ---
 

@@ -191,15 +191,16 @@ fn tools_table_count_matches_constant() {
         BUILTIN_TOOL_COUNT,
         "TOOLS_TABLE 全量与 BUILTIN_TOOL_COUNT 不符：增删工具后请改该常量"
     );
+    let main_visible = BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len() - VOICE_ONLY_TOOLS.len();
     assert_eq!(
         arr.len(),
-        BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len(),
-        "主 agent 可见工具数（表全量减去 subagent-only）与常量不符"
+        main_visible,
+        "主 agent 可见工具数（表全量减去 subagent-only 与 voice-only）与常量不符"
     );
-    for name in SUBAGENT_ONLY_TOOLS {
+    for name in SUBAGENT_ONLY_TOOLS.iter().chain(VOICE_ONLY_TOOLS.iter()) {
         assert!(
             tools_index().contains_key(*name),
-            "subagent-only 工具不在表里：{name}"
+            "专属工具不在表里：{name}"
         );
     }
 
@@ -804,7 +805,7 @@ fn tools_json_for_plain_session_is_default() {
     assert_eq!(tools_json_for(None).as_ref(), tools_json());
 }
 
-/// 语音会话 schema 收窄：只留桌面组 + 三件辅助工具，且不挂 MCP 工具。
+/// 语音会话 schema 收窄：只留桌面组 + 四件辅助工具（含转交聊天助手），且不挂 MCP 工具。
 /// 与 dispatch 的 vc::scope 同源——schema 先藏、dispatch 再拒。
 #[test]
 fn tools_json_for_voice_session_is_desktop_scope_only() {
@@ -830,6 +831,7 @@ fn tools_json_for_voice_session_is_desktop_scope_only() {
         "ask_user",
         "get_current_time",
         "activate_tools",
+        "hand_off_to_chat",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
@@ -856,6 +858,23 @@ fn tools_json_for_voice_session_is_desktop_scope_only() {
     crate::vc::unregister_vc_session(&sid);
     // 注销后回到默认全量（登记表是唯一档位来源）
     assert_eq!(names_of(Some(&sid)).len(), tools_json_names().len());
+    // 语音专属工具不进普通聊天默认清单；子 agent 三档白名单也没有它
+    assert!(
+        !tools_json_names().iter().any(|n| n == "hand_off_to_chat"),
+        "hand_off_to_chat 只能在语音档 schema 出现"
+    );
+    for p in [
+        crate::db::SubagentProfile::Research,
+        crate::db::SubagentProfile::Coder,
+        crate::db::SubagentProfile::General,
+    ] {
+        let schema = profile_tools_json(p);
+        assert!(
+            !schema.contains("\"name\":\"hand_off_to_chat\""),
+            "{} 子 agent 白名单不得含 hand_off_to_chat",
+            p.as_str()
+        );
+    }
 }
 
 /// per-onion 收窄的**接线**守卫：绑了配置的会话，`tools_json_for` 真得少几个。
@@ -1119,7 +1138,7 @@ fn tools_json_with_mcp_assembly_contract() {
     let v: serde_json::Value = serde_json::from_str(&s).expect("拼装结果必须合法");
     let arr = v.as_array().unwrap();
     // 数目从常量推导而非写死：增删内置工具时这里跟着走，不会再漂
-    let main_visible = BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len();
+    let main_visible = BUILTIN_TOOL_COUNT - SUBAGENT_ONLY_TOOLS.len() - VOICE_ONLY_TOOLS.len();
     assert_eq!(
         arr.len(),
         main_visible + 1,

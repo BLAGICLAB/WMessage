@@ -6,7 +6,7 @@
 //! - 历史窗口：语音只带最近 N 条（短上下文），聊天走字符预算截断 + 摘要；
 //! - 上下文装配：语音不注入长期记忆 / 摘要 / 技能清单 / 计划 / 子 agent 回报，
 //!   也不走技能路由、批量任务执行、纠正学习与记忆抽取；
-//! - 工具面：语音只放行 `vc::scope` 的范围（桌面组 + 三件辅助工具），并且
+//! - 工具面：语音只放行 `vc::scope` 的范围（桌面组 + 四件辅助工具），并且
 //!   在 schema 层就收窄，不让模型看见它用不了的工具；
 //! - 模型：语音可选独立的操控模型（`voiceModelId`），未配置时跟随主模型。
 //!
@@ -70,7 +70,8 @@ impl AgentProfile {
     /// 工具范围（与 dispatch 层的范围闸同源；schema 过滤与执行闸都调它）
     pub(crate) fn allows_tool(self, name: &str) -> bool {
         match self {
-            Self::Chat => true,
+            // 聊天档放行除语音专属之外的全部内置工具（子 agent 白名单另算）
+            Self::Chat => !crate::bot::registry::VOICE_ONLY_TOOLS.contains(&name),
             Self::Voice => crate::vc::scope::tool_allowed_in_vc(name),
         }
     }
@@ -133,7 +134,8 @@ mod tests {
         assert_ne!(voice, chat);
     }
 
-    /// 语音档只放行桌面组 + 三件辅助；聊天档全放行（范围由既有 dispatch 闸管）
+    /// 语音档只放行桌面组 + 四件辅助（含转交聊天助手）；聊天档放行其余全部
+    /// （范围由既有 dispatch 闸管），语音专属工具不进聊天档
     #[test]
     fn tool_scope_is_profile_scoped() {
         for name in [
@@ -142,6 +144,7 @@ mod tests {
             "ui_key",
             "ask_user",
             "activate_tools",
+            "hand_off_to_chat",
         ] {
             assert!(
                 AgentProfile::Voice.allows_tool(name),
@@ -155,6 +158,10 @@ mod tests {
             );
             assert!(AgentProfile::Chat.allows_tool(name), "{name} 在聊天档照旧");
         }
+        assert!(
+            !AgentProfile::Chat.allows_tool("hand_off_to_chat"),
+            "语音专属工具不得进聊天档"
+        );
     }
 
     /// 语音历史窗口：超窗口裁到最近 10 条，且保留段必须以用户消息开头

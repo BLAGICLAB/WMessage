@@ -42,7 +42,7 @@
 | 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
 | 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 分组挂载时休眠工具（桌面系统 / 受管服务 / 程序）未激活即拒；开关关 / 已激活 / 非休眠工具直通，`use_skill` 豁免 | 硬拒（`denied` 构造在 `bot/registry/groups.rs:238`，dispatch 侧只 `return denied`；文案带 `activate_tools` 自愈指引） | `pre_execute.deny` + `tool.return`（reason=`deferred_group`） |
 | 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
-| 0.58 | 语音会话范围闸 | `dispatch.rs` `vc::scope::tool_allowed_in_vc`（2026-12-24） | 语音会话（`VC_SESSIONS` 在册）里只放行桌面组 + ask_user / get_current_time / activate_tools；范围外硬拒（⚠️ 前缀，配平 tool.return + `vc.scope_denied` 审计）。普通聊天 / 任务执行未登记恒不触发；activate_tools 激活其它组后本闸仍拒（两层正交）。改动类动作另有预算（`VC_MAX_MUTATING_ACTIONS`，确认过了才计） |
+| 0.58 | 语音会话范围闸 | `dispatch.rs` `vc::scope::tool_allowed_in_vc`（2026-12-24） | 语音会话（`VC_SESSIONS` 在册）里只放行桌面组 + ask_user / get_current_time / activate_tools / hand_off_to_chat；范围外硬拒（⚠️ 前缀，配平 tool.return + `vc.scope_denied` 审计）。普通聊天 / 任务执行未登记恒不触发；activate_tools 激活其它组后本闸仍拒（两层正交）。改动类动作另有预算（`VC_MAX_MUTATING_ACTIONS`，确认过了才计） |
 | 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
 | 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
 | 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 参数合法 | 硬拒 | — |
@@ -72,10 +72,10 @@
    新增能带外部内容进上下文的工具/旁路时，先核它落在漏斗内（自动包裹）还是旁路
    （要单独处理，见 SOP K 维度）。
 
-## 三、事实表 A：73 个工具逐条
+## 三、事实表 A：74 个工具逐条
 
-> 工具数 73 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组）；
-> `read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单。
+> 工具数 74 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组；2026-12-25 +1：hand_off_to_chat 语音转交聊天助手，仅语音档可见、不进工具组）；
+> `read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单；`hand_off_to_chat` 仅语音档可见（`VOICE_ONLY_TOOLS`），不进聊天/组挂载/子 agent 清单。
 
 ### G1 任务卡（10 个）
 
@@ -183,6 +183,12 @@
 | `apps_create` / `apps_update_files` | 宿主进程内（写脚本） | 写程序目录 | 写路径无 Python 开关闸（写 .py 不执行）；开关闸挂执行面 `apps_run`（`apps/commands.rs:64`） | 无 |
 | `apps_invoke` | 宿主进程内（程序 runner，无网沙箱同 apps） | 运行已登记程序，产物写 `output/<run_id>/` | `ensure_py_enabled` 执行闸（与 `apps_run` 同口径）；仅受理一次性 batch 程序（归档与 `session` 常驻会话程序拒，后者指引去工作台）；停止令牌取自 `ctx.stop`，`/stop` 可中断在途程序 | 结果附结构化 `app-result` 卡片随 `bot-tool-done` 与回合落库；无网络 |
 
+### 语音专属（1 个，不进工具组）
+
+| 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
+|---|---|---|---|---|
+| `hand_off_to_chat` | 宿主进程内（新建聊天会话并后台起聊天回合） | 写本机 DB（新建 `session_kind='chat'` 会话）+ 后台调聊天模型（模型可见完整聊天工具面） | 仅语音档 schema 可见（`VOICE_ONLY_TOOLS`，聊天/组挂载/子 agent 清单不露）；工具本体守卫要求调用会话是 `VC_SESSIONS` 在册语音会话，非语音硬拒并记 `voice.handoff_denied`；`request` 必填（4000 字符上限）、`context` 可选（2000 字符上限）按字符裁剪；建会话/后台失败（含 busy）记 `voice.handoff_failed` | 无（后台聊天回合走聊天档自身安全闸与确认） |
+
 ## 四、事实表 B：py 沙箱的能力矩阵
 
 | 维度 | 管不管 | 实现 | 备注 |
@@ -232,7 +238,7 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 
 ## 七、核查口径与已知空白
 
-- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（73 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类，组内同名工具
+- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（74 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类（另列语音专属 1 个），组内同名工具
   共用一行闸与边界。
 - 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退**构造处 8**（dispatch 生产段
   `ToolResult::denied(`）由 `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住，早退**路径

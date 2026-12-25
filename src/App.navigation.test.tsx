@@ -1,7 +1,8 @@
-// 主窗口导航与命令面板的 App 级集成：11 个入口逐个切换（整页替换不残页）
-// 与 ⌘K 过滤后回车跳转目标页。组件级细节分别在 CommandPalette.test 与各页测试里。
+// 主窗口导航与命令面板的 App 级集成：12 个入口逐个切换（整页替换不残页）、
+// ⌘K 过滤后回车跳转目标页、胶囊 vc-open-record 定位语音记录。组件级细节分别在
+// CommandPalette.test 与各页测试里。
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { stubScrollNoop } from "./test/scrollNoop";
@@ -59,6 +60,7 @@ const defaultInvoke = async (cmd: string) => {
   if (cmd === "workspace_upsert") return null;
   if (cmd === "workspace_delete") return null;
   if (cmd === "tasks_export") return 3;
+  if (cmd === "vc_voice_sessions_load") return [];
   return null;
 };
 
@@ -74,7 +76,7 @@ beforeEach(() => {
 });
 
 describe("主窗口导航", () => {
-  it("十一个导航入口逐个可切：主内容区整体换成该页，无半屏残留或两页叠放", async () => {
+  it("十二个导航入口逐个可切：主内容区整体换成该页，无半屏残留或两页叠放", async () => {
     const user = userEvent.setup();
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "trace_list") return [];
@@ -98,6 +100,7 @@ describe("主窗口导航", () => {
       if (cmd === "bot_get_enabled") return true;
       if (cmd === "bot_get_config")
         return { baseUrl: "", model: "", hasApiKey: false };
+      if (cmd === "vc_voice_sessions_load") return [];
       return defaultInvoke(cmd);
     });
     render(<App />);
@@ -119,6 +122,7 @@ describe("主窗口导航", () => {
       schedule: screen.queryByRole("heading", { name: "定时" }),
       apps: screen.queryByRole("heading", { name: "程序" }),
       activity: screen.queryByRole("heading", { name: "执行活动" }),
+      voiceRecords: screen.queryByRole("heading", { name: "语音记录" }),
       notifications: screen.queryByRole("heading", { level: 1, name: "通知" }),
     });
     type Key = keyof ReturnType<typeof markers>;
@@ -130,6 +134,7 @@ describe("主窗口导航", () => {
       { label: "工作区", key: "workspace" },
       { label: "回收站", key: "trash" },
       { label: "聊天", key: "chat" },
+      { label: "语音记录", key: "voiceRecords" },
       { label: "定时", key: "schedule" },
       { label: "程序", key: "apps" },
       { label: "活动", key: "activity" },
@@ -204,5 +209,68 @@ describe("主窗口导航", () => {
     expect(mocks.emitMock).toHaveBeenCalledWith("chat-focus-session", {
       sessionId: "s1",
     });
+  });
+
+  it("vc-open-record 事件：切到语音记录页并定位到目标语音会话", async () => {
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    mocks.listenMock.mockImplementation(
+      async (event: string, cb: (e: { payload: unknown }) => void) => {
+        handlers[event] = cb;
+        return () => {};
+      },
+    );
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_voice_sessions_load")
+        return [
+          { id: "v1", title: "语音操控", updatedAt: 1000 },
+          { id: "v2", title: "语音转交测试", updatedAt: 2000 },
+        ];
+      if (cmd === "bot_history_load")
+        return (args as { sessionId?: string } | undefined)?.sessionId === "v2"
+          ? [
+              { msgId: "m1", role: "user", content: "把报告转给聊天助手" },
+              {
+                msgId: "m2",
+                role: "assistant",
+                content: "已交给聊天助手，完成后可在聊天里查看",
+              },
+            ]
+          : [];
+      if (cmd === "bot_sessions_load")
+        return [{ id: "s1", title: "默认会话" }];
+      if (cmd === "bot_history_load_page")
+        return { rows: [], hasMore: false, oldestOrd: null };
+      if (cmd === "bot_stream_replay")
+        return { events: [], lastSeq: 0, truncated: false, inflight: false };
+      if (cmd === "bot_inflight_list") return [];
+      if (cmd === "bot_get_enabled") return true;
+      if (cmd === "bot_get_config")
+        return { baseUrl: "", model: "", hasApiKey: false };
+      return defaultInvoke(cmd);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(mocks.invokeMock).toHaveBeenCalledWith("db_load");
+      expect(handlers["vc-open-record"]).toBeDefined();
+    });
+    await act(async () => {
+      handlers["vc-open-record"]({ payload: { sessionId: "v2" } });
+    });
+    expect(
+      await screen.findByRole("heading", { name: "语音记录" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "语音记录" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    const list = await screen.findByRole("complementary", {
+      name: "语音会话列表",
+    });
+    await waitFor(() => {
+      expect(
+        within(list).getByRole("button", { name: /语音转交测试/ }),
+      ).toHaveAttribute("aria-current", "true");
+    });
+    expect(await screen.findByText("把报告转给聊天助手")).toBeInTheDocument();
   });
 });
