@@ -6,6 +6,29 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-25（周五）v0.8.1 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `ddb5d113`）：
+- `wmessage_0.8.1_x64-setup.exe` 92,715,405 B，SHA256
+  `743cb6c32dc5f158af806616460713480c1d475ad16b7d13e6e8a267a6cd98e9`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.8.1 → 固定资产 URL）；Release v0.8.1
+  已建并标 Latest（v0.8.0 用户应用内检查更新可达）
+
+**覆盖范围**：v0.8.0 之后 2 个提交（1 feat / 1 test）+ 版本 bump 的确认体验改进——
+UI 确认窗按触发原因分级（需确认 / 高危）、「始终信任此应用」写信任名单与设置页
+信任应用候选 / 未匹配一键纠正；语音操控确认改为只在语音浮窗内呈现并可操作
+（拒绝 / 确认 / 始终信任 / 文件三选一），不置前主窗口、不广播 `bot-confirm`，在途
+确认按宿主分流（`vc_pending_confirms` / `bot_pending_confirms`）并支持浮窗重查还原，
+`ui_type` 原文只进确认卡而审计/通知/留痕脱敏；补齐确认相关 L1 测试并修复归档边界
+用例时钟偶发失败；同步 SPEC / 验收卡 / 矩阵 / 队列 / 设计 / 开发计划 / 架构 / 台账。
+
+**校验**：`stage-windows-bundle.sh` 一次过（staging 191 文件 + Windows 目标类型检查
+通过，`cargo check --bins --target x86_64-pc-windows-gnu`）；带签名密钥构建一次过
+（前端 + Rust + NSIS + `.sig`）；7z 清单 206 条，`wmessage.exe` / bge / pp-ocr-v6 /
+dotnet 侧车 / onnx 双 dll 均在，无 `_up_`、无 `.DS_Store`；全量门禁通过
+（`bash scripts/test-all.sh`）；GitHub 资产回下载对拍逐字一致。
+
 ## 2026-12-25（周五）v0.8.0 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `ba8f76c5`）：
