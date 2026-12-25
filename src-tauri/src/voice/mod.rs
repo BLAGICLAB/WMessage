@@ -820,6 +820,30 @@ impl<R: tauri::Runtime> VoiceTurnGuard<R> {
         self.finish("completed", None);
     }
 
+    /// 无模型循环终态出口的语音回合（本地命令快车道）：无条件广播一次 completed
+    pub(crate) fn finish_completed_unconditional(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        turn_tracker().end(&self.turn_id);
+        crate::bot::clear_pending_stop(&self.app, &self.session_id);
+        self.emit_terminal("completed", None);
+    }
+
+    fn emit_terminal(&self, status: &str, detail: Option<&str>) {
+        crate::bot::stream_log::emit_recorded(
+            &self.app,
+            Some(&self.session_id),
+            "bot-turn-status",
+            serde_json::json!({
+                "status": status,
+                "detail": detail,
+                "startedAt": crate::bot::stream_log::run_started_at(&self.session_id),
+            }),
+        );
+    }
+
     fn finish(&mut self, status: &str, detail: Option<&str>) {
         if self.finished {
             return;
@@ -828,16 +852,7 @@ impl<R: tauri::Runtime> VoiceTurnGuard<R> {
         let removed = turn_tracker().end(&self.turn_id);
         crate::bot::clear_pending_stop(&self.app, &self.session_id);
         if removed.is_some() {
-            crate::bot::stream_log::emit_recorded(
-                &self.app,
-                Some(&self.session_id),
-                "bot-turn-status",
-                serde_json::json!({
-                    "status": status,
-                    "detail": detail,
-                    "startedAt": crate::bot::stream_log::run_started_at(&self.session_id),
-                }),
-            );
+            self.emit_terminal(status, detail);
         }
     }
 }

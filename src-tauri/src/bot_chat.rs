@@ -239,6 +239,22 @@ pub(crate) async fn bot_chat_entry(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string);
+    // 本地命令快车道：整句命中「切换窗口 / 滚动」时直接走桌面工具，不调模型、
+    // 不读屏；未命中/目标不唯一回落正常语音回合（零副作用）。
+    if let (Some(turn_id), Some(sid)) = (voice_turn_id.as_deref(), session_id.as_deref()) {
+        if let Some(result) = crate::vc::fastpath::try_voice_fast_path(
+            app,
+            sid,
+            turn_id,
+            &content,
+            &client_msg_id,
+            refs_json.as_deref(),
+        )
+        .await?
+        {
+            return Ok(result);
+        }
+    }
     // 执行停止守卫提前到会话守卫之后、语音上下文装配之前创建：同热键停止
     // 从这一刻起就能生效，不再等屏幕上下文装配与主链路（语音回合另起超时看门狗）
     let stop = StopGuard::new(app, true, session_id.clone());

@@ -22,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 pub mod blocklist;
 pub mod config;
 pub mod context;
+pub mod fastpath;
 pub mod policy;
 pub mod runner;
 pub mod scope;

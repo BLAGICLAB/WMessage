@@ -246,6 +246,13 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 - **已对齐（2026-10-31）**：MCP http 端点 host 与 provider base_url 已并入目的地闸的
   统一判定源（`bot_web/destination.rs::user_configured_hosts`）——用户配的出口天然属
   信任域，不再另立第二套账。
+- **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
+  整句命中「切窗口 / 滚动」时，不调模型直接调用工具本体（`bot_ui::tool_activate_window` /
+  `tool_ui_scroll`）。仍过工具本体的总开关 / 窗口闸 / 遮蔽名单 / 确认闸 / 语音预算 / 动作
+  留痕审计，并先查 per-tool 规则表（`tool_rule_for`：`deny` / `ask` 回落正常模型回合，由
+  dispatch 0.6 规则闸拒绝或弹确认）；但不在 dispatch 链上，因此不触发 L4 `pre_tool` 钩子与
+  技能 `allowed-tools`，也不落 `tool.call` / `tool.return` 配对审计（只记 `vc.turn_start`
+  带 `fast=true` 与 `vc.fast_path`）。这是「不调模型」的直接代价，如实登记。
 - `src-tauri/src/.mimosa/` 是钩子基线快照（已 gitignore），里面留着旧文案属正常，核查时
   要排除。
 

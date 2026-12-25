@@ -1,6 +1,6 @@
 # ACC-P · 语音操控（L2 实机卡）
 
-> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 6 条功能（6-142 ~ 6-147），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-41）。
+> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 7 条功能（6-142 ~ 6-148），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-42）。
 > 判据写法与证据规范见 `docs/ACCEPTANCE-PLAN-2026-10-30.md`；审计事件名取自 `docs/acceptance/event-names.md` 白名单。
 > 数据目录（macOS）：`~/Library/Application Support/com.renshi.wmessage/`。下文的 `<data_dir>` 指该目录；模型目录也可用环境变量 `WMESSAGE_VOICE_MODEL_DIR` 覆盖。
 > 日志检索统一写法：`grep -F "<事件名>" "<data_dir>/bot.log" | tail -20`。
@@ -128,3 +128,23 @@
 - **证据**：语音转交轮 `bot.log` 事件 grep + 新聊天会话首条消息与聊天列表截图 + 语音记录页列表/详情截图（含胶囊定位后）+ 非语音强调用被拒日志/单测输出
 - **失败处置**：转交不生效先确认当前回合是语音会话（`is_vc_session` 在册）与模型工具 schema 是否含 `hand_off_to_chat`；新会话未入列查 `chat-session-added` 广播与 ChatPanel 订阅；语音记录页空白先看 `vc_voice_sessions_load` 是否注册与返回；胶囊点按未定位先查 `vc_pill_open_main` 是否发 `vc-open-record` 与 App 监听
 - **缺口补验**：**L1 已过**（`bot::tools::handoff` 7 例、`prompts::voice`、`bot::agent_profile`、`bot::registry::registry_tests`、`bot::registry::groups`、`db::bot_sessions`、`voice::pill`、`VoiceRecordsPage.test.tsx`、`ChatPanel.voice.test.tsx`、`App.navigation.test.tsx`）；缺实机：真实语音轮调用 `hand_off_to_chat` 转交并在聊天后台完成、聊天列表入列与后台失败 `voice.handoff_failed` 观察、语音记录页与胶囊定位实机验证、非语音强调用拒绝实机复验
+
+### ACC-P-42 · 语音操控本地命令快车道
+
+- **SPEC**：6-148
+- **层级**：L1+L2（L1 自动化 + L2 实机）
+- **前置**：语音操控与 UI 自动化总开关已开、语音模型与聊天模型可用；至少有一个外部应用窗口；可观察 `bot.log`、浮窗与语音记录页
+- **步骤**：
+  1. 语音说一句整句切换窗口（如「切到 Chrome」「回到 Finder」「切换到微信窗口」）：确认浮窗直接给出「已切换到…」完成态，不出现模型请求/思考过程；`bot.log` 出现 `vc.turn_start`（带 `fast=true`）与 `vc.fast_path`（`command=switch_window`），当前语音会话出现用户行与助手行，语音记录页可见。
+  2. 语音说滚动指令（「往下滚」「往下滚动 10 行」「上一页」「滚到底」）：确认前台外部窗口中心按对应行数滚动（默认 5 行、一页 20 行、到底/到顶 30 行、单次上限 30 行），`bot.log` 出现 `vc.fast_path`（`command=scroll`）；无前台外部窗口时回落模型回合。
+  3. 语音说一句不命中整句的指令（如「帮我打开计算器」「往下滚然后点击确定」）：确认走正常语音模型回合（不出现 `fast=true`，有模型请求与工具调用路径）。
+  4. 制造两扇同名应用窗口且都不在前台，语音说「切到该应用」：确认快车道不执行、回落模型回合；关闭 UI 自动化总开关后说「往下滚」：确认按错误码 `VC_UI_AUTOMATION_OFF` 拒绝且不登记语音会话；在设置页把 `ui_scroll` 的 per-tool 规则设为 `deny` 后说「往下滚」：确认快车道回落模型并由正常工具闸按规则拒绝（`tool_rule.hit`）。
+  5. 前台窗口在遮蔽名单内时说「往下滚」：确认仍按工具层遮蔽拦截并审计 `vc.blocked_app_skip`，不绕过遮蔽名单。
+- **判据**：
+  1. 【可核对】`cargo test --lib vc::fastpath` 通过（切窗口/滚动中英文与中文数字解析、默认 5 行/一页 20 行/上限 30 行、完全相等 > 应用包含 > 标题包含、平票唯一前台破平局、滚动取前台窗口、规则 deny/ask 回落、未命中与 UI 总开关未开分支、接线 8 例）；`grep -n "parse_fast_command\|try_voice_fast_path" src-tauri/src/vc/fastpath.rs src-tauri/src/bot_chat.rs` 命中。
+  2. 【可核对】快车道不读屏不调模型：`cargo test --lib vc::runner` 通过；`grep -n "begin_vc_fast_turn" src-tauri/src/vc/runner.rs src-tauri/src/vc/fastpath.rs` 命中，且 `grep -n "try_voice_fast_path\|begin_vc_turn" src-tauri/src/bot_chat.rs` 可见快车道排在正常语音回合装配之前。
+  3. 【可核对】复用既有工具闸：`grep -n "tool_activate_window\|tool_ui_scroll" src-tauri/src/vc/fastpath.rs` 命中；`grep -n "VcUiAutomationOff" src-tauri/src/vc/fastpath.rs` 命中；per-tool 规则预检 `grep -n "tool_rule_for\|rule_permits_fast_path" src-tauri/src/vc/fastpath.rs` 命中且 deny/ask 回落由 `cargo test --lib vc::fastpath` 覆盖；未命中/找不到/有歧义返回 `None` 且不登记会话由同组测试覆盖。
+  4. 【可审计】命中执行落 `vc.fast_path`（`grep -n "vc.fast_path" src-tauri/src/vc/fastpath.rs` 命中）；回合终态与落行同正常回合同序（`grep -n "finish_completed_unconditional\|emit_row_upserted" src-tauri/src/vc/fastpath.rs src-tauri/src/voice/mod.rs` 命中）。
+- **证据**：浮窗与语音记录页截图 + `bot.log` 中 `vc.turn_start`/`vc.fast_path` grep + 未命中回落模型回合日志 + 关闭 UI 总开关错误码
+- **失败处置**：说了指令仍进模型先查整句是否命中（长句、带宾语「把页面往下滚」或多步指令当前回落模型）与 `bot_chat` 是否带 `voiceTurnId`；命中但窗口没动看 `vc.fast_path` 的 `result` 与工具层拒绝/遮蔽原因；滚动找不到目标确认有前台外部窗口（不含 wmessage 自身窗口）
+- **缺口补验**：**L1 已过**（`vc::fastpath` 8 例、`vc::runner` 7 例、`voice::tests::voice_turn_guard`）；缺实机：真实语音走快车道切窗口/滚动不调模型、未命中与窗口歧义回落模型、UI 总开关未开 `VC_UI_AUTOMATION_OFF` 拒绝

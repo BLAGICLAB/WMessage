@@ -197,7 +197,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | 子 agent 修复 | `src-tauri/src/bot/subagent_repair.rs` | 1011 | 失败重试路径 |
 | 子 agent 工具面 | `src-tauri/src/bot/subagent_tools.rs` | 619 | 递归禁用、工具白名单、stage 自动挂载配置档 |
 | 工具级闸 | `src-tauri/src/tool_guard.rs` | — | 任务卡执行流、子 agent 会话上下文 |
-| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 576 | 路径闸、读写上限、变更凭证 |
+| 文件工具 | `src-tauri/src/bot_fs.rs` + `bot_fs/{read,edit,receipt}.rs` | 579 | 路径闸、读写上限、变更凭证 |
 | 联网工具 | `src-tauri/src/bot_web/{destination,http,fetch,search}.rs` | — | 公网闸、目的地闸、SSRF 防护 |
 | Python 沙箱 | `src-tauri/src/py/runtime.rs` | 1284 | rlimit、探测、进程组连坐杀 |
 | Python 出网闸 | `src-tauri/src/py/seatbelt.rs` | 271 | macOS `deny network*`、自证探测、fail-closed |

@@ -89,7 +89,10 @@ pub(crate) fn outside_allowlist_action(
 }
 
 /// 读配置并查当前工具的规则（含审计 KV 用；无规则返回 None）
-pub(crate) fn tool_rule_for(app: &AppHandle, tool: &str) -> Option<ToolRuleAction> {
+pub(crate) fn tool_rule_for<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    tool: &str,
+) -> Option<ToolRuleAction> {
     let cfg = crate::bot::load_config(app);
     lookup_tool_rule(cfg.tool_rules.as_deref(), tool)
 }

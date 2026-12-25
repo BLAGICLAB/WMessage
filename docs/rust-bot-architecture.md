@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 408 个文件、约 18.4 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 409 个文件、约 18.5 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -135,7 +135,7 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (886)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (902)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （bot_chat 接收可选 voiceTurnId：会话守卫后先 begin_vc_turn、
 │                        绑定在途语音回合，再落用户行）
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
@@ -572,7 +572,7 @@ src-tauri/src/
 │   ├── vc/config.rs (239) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
 │   │                 开启先注册 PTT 再落 flag / 关闭先删 flag 再注销的热键事务 +
 │   │                 vc.enable_toggle 审计 + 桌面浮窗 pill::sync 同步——胶囊即时显隐）
-│   ├── vc/mod.rs (193) 语音会话进程级登记（VC_SESSIONS：register / unregister /
+│   ├── vc/mod.rs (194) 语音会话进程级登记（VC_SESSIONS：register / unregister /
 │   │                 is_vc_session）+ 改动类动作预算（reset / consume，
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
 │   ├── vc/policy.rs (293) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
@@ -587,13 +587,19 @@ src-tauri/src/
 │   │                 （voice-blocklist.json；vc_blocklist_get / vc_blocklist_set）
 │   ├── vc/trace_shots.rs (202) 动作留痕截图（AI_Gen_Files/wm-ui-*.png）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear）
-│   └── vc/runner.rs (387) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
+│   ├── vc/fastpath.rs (841) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
+│   │                 与滚动（上/下滚可选行数与单位，中文数字，默认 5 行 / 一页 20 行 / 上限 30 行）→
+│   │                 对应工具规则 deny/ask 回落模型 → 解析窗口目标（应用/标题精确 > 应用包含 >
+│   │                 标题包含，平票仅唯一前台可破局）→ 复用 activate_window / ui_scroll 同一套闸
+│   │                 直接执行（不读屏不截图、不调模型）→ 落行与广播事件同正常回合同序、审计
+│   │                 vc.fast_path；未命中/枚举失败/窗口歧义返回 None 零副作用回落模型
+│   └── vc/runner.rs (444) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
 │                     装配屏幕上下文（树文本 + 尽力截图）→ 登记语音会话 → 清零动作预算 →
 │                     暂存截图与上下文文本（无外部前台窗口跳过上下文并说明）；Err 零副作用，
 │                     guard Drop 注销会话并清两槽；vc_voice_session 独立语音会话（10 分钟空闲
 │                     复用/轮换，session_kind='voice'，不进聊天列表）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1396) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1411) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
 │   │                 在途语音回合登记（同热键按下停止；后端 bind_tracked_turn 与
@@ -633,7 +639,7 @@ src-tauri/src/
 │                        原.workflow_questions，随画布退役中立化保留（手动执行任务卡共用）
 │
 │─ Bot 工具实现（被 bot.rs 分发调用）
-├── bot_fs.rs (576)       路径白名单 + perm_mode(ask/yolo) 两档授权闸；
+├── bot_fs.rs (579)       路径白名单 + perm_mode(ask/yolo) 两档授权闸；
 │                        per-tool 规则表（lookup_tool_rule / tool_rule_for）+ 读闸
 │                        （resolve_with_perm / allowed_dirs）；子模块转出（旧路径 1:1 保持）
 │   ├── bot_fs/edit.rs (672)      文件编辑面：写闸 + 三级匹配内核 + edit_file/write_file
@@ -1010,7 +1016,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 408 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 409 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1115,6 +1121,7 @@ flowchart TD
 - `vc/policy.rs`
 - `vc/scope.rs`
 - `vc/context.rs`
+- `vc/fastpath.rs`
 - `vc/runner.rs`
 - `voice/asr.rs`
 - `voice/audio.rs`

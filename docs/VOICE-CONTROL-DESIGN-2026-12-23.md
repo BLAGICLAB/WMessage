@@ -1,6 +1,6 @@
 # 语音操控电脑实施方案：按住说话 / 免提会话两档，按本仓信任模型做减法的 Skydive（2026-12-23）
 
-> 状态：**方案（分批实施中）**。截至 2026-12-24 已落地语音输入内核、按住说话主链、桌面浮窗、设置分区、屏幕上下文生产接入与 `ui_batch` 批次执行；2026-12-25 方案 A 起语音操控为独立 Agent 执行档 + 独立语音会话（专用提示/桌面工具面/短历史/可选 `voiceModelId`，会话 `session_kind='voice'` 不进聊天列表，见 `SPEC.md` 6-146），不再借用当前聊天会话；同日起语音档可经 `hand_off_to_chat` 把复杂任务转交新聊天会话后台执行，主窗口新增「语音记录」页并承接胶囊「在主窗口查看」（`vc-open-record`），见 `SPEC.md` 6-147；原代码现状按 2026-12-23 工作区（v0.6.5，头部 `455a8896`）核对。结论依据见调研文档 [VOICE-CONTROL-RESEARCH-2026-12-23.md](./VOICE-CONTROL-RESEARCH-2026-12-23.md)。
+> 状态：**方案（分批实施中）**。截至 2026-12-24 已落地语音输入内核、按住说话主链、桌面浮窗、设置分区、屏幕上下文生产接入与 `ui_batch` 批次执行；2026-12-25 方案 A 起语音操控为独立 Agent 执行档 + 独立语音会话（专用提示/桌面工具面/短历史/可选 `voiceModelId`，会话 `session_kind='voice'` 不进聊天列表，见 `SPEC.md` 6-146），不再借用当前聊天会话；同日起语音档可经 `hand_off_to_chat` 把复杂任务转交新聊天会话后台执行，主窗口新增「语音记录」页并承接胶囊「在主窗口查看」（`vc-open-record`），见 `SPEC.md` 6-147；同日起语音回合在模型前先做整句命令快车道（切窗口/滚动命中即复用桌面工具直接执行，不读屏不调模型，歧义回落模型，见 `SPEC.md` 6-148）；原代码现状按 2026-12-23 工作区（v0.6.5，头部 `455a8896`）核对。结论依据见调研文档 [VOICE-CONTROL-RESEARCH-2026-12-23.md](./VOICE-CONTROL-RESEARCH-2026-12-23.md)。
 > 一句话：新增一个**默认关闭**的「语音操控」模式——用户按住热键说话（第二期再加免提会话），本机识别出文字后，把**前台应用窗口**的无障碍树与一张缩放截图交给**现有的**机器人循环，机器人用**已有的**桌面 UI 工具操作、过**已有的**确认闸；全程有一枚常驻状态胶囊、一条停止热键、一套会话预算；不常听、不直播屏幕、不碰没授权的应用、不放宽任何现有闸。
 > 前置依赖：语音输入方案的采集与本地识别内核（[VOICE-INPUT-DESIGN-2026-12-17.md](./VOICE-INPUT-DESIGN-2026-12-17.md) 的 `voice/audio.rs`、`vad.rs`、`sensevoice.rs`）。本方案复用它，不重复实现。
 > 对标说明：对标的是 OpenAI 2026-12 发布的 Skydive（语音操控电脑）。开源网络拓扑分析器 skydive-project/skydive 是另一个同名产品，不在本文范围。
@@ -237,6 +237,7 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 - **阶段 B 真实波形与自动收起（2026-12-24）**：录音态浮窗在红点与计时之间显示 9 柱实时波形——`voice/audio.rs` 在 cpal 回调里算每帧 RMS × 4 并夹到 0..1，写入独立 `AtomicU32` 峰值槽（`fetch_max`，不消费 PCM 帧通道）；`voice/mod.rs` 独立线程约 20Hz 取峰值清零并向后端广播 `vc-level { level }`，`release` / `cancel` 停止该线程并补发 0；前端 `RecordingBar` 每 80ms 采样最新电平滚动柱高（最低 15%），`prefers-reduced-motion` 下关闭高度过渡。设置页新增「完成后自动收起」开关（默认关；`vc-settings.json` 的 `autoCollapse` 字段，审计 `vc.auto_collapse_change`，开启状态变更时广播 `vc-auto-collapse`）；开启后 `done` 卡片停留 3 秒自动回待命，错误卡片不自动收起。
 - **浮窗提问卡（2026-12-24）**：复用既有 `bot-ask` / `bot-ask-resolved` 全窗广播，后端不新增事件。`useVcPillState` 的 `ask` 仅在 `working` 且信封 `sessionId` 与当前语音回合一致时接收 `bot-ask`（同 `questionId` 重放幂等、不复活已并入的终态；新提问替换旧卡；选项去空白去重），`bot-ask-resolved` 按 `questionId` 并入终态且已有终态不被覆盖，回合终态（`turn_rejected` / `turn_failed` / `bot-turn-status` 非 running/settling）与新录音清空；`stop_requested` 先保留提问，等后端 `expired` 终态。`VcPill` 的 `AskPanel` 在未答时显示问题、`why`、假设与选项：题目/说明区 `max-h-[100px]`、选项区 `max-h-[132px]` 各自内部滚动，操作行固定在底部（窗口仍不超过 420×420）；点选项即提交 `ask_respond { questionId, action: "answer", answer: 选项文本 }`，`source: "mcp_elicit"` 改调 `elicit_respond`（「忽略」传空串 = 拒绝），「按假设继续」调 `ask_respond { action: "assume", answer: null }`；点「停止」后卡面切「正在停止…」并禁用选项/假设按钮（避免停止轮询间隙误作答）；浮窗非激活不可聚焦输入文字，无选项或需自定义回答引导走「在主窗口查看」（`vc_pill_open_main`）；提交失败在卡片内 `role="alert"` 展示 `formatCommandError` 文案并恢复可点（错误最多两行，`title` 看全文）。终态行与主窗口 AskCard 同口径（answer/assume/dismiss/expired；MCP 应答不回显应答值）。危险操作确认弹窗（`bot-confirm` 确认/拒绝）仍只在主窗口 ConfirmMap 呈现，语音应答确认留后续评估。
 - **任务转交与语音记录（2026-12-25）**：语音档工具面增加 `hand_off_to_chat`（`VOICE_ONLY_TOOLS`，聊天/组挂载/子 agent 清单不露，非语音调用被拒并审计 `voice.handoff_denied`）：语音模型遇到桌面做不了的复杂任务时写入 `request`（必填，4000 字符上限）与可选 `context`（2000 字符上限），工具新建 `session_kind='chat'` 会话（标题「语音转交：」+ 任务首行 20 字）、审计 `voice.handoff_to_chat`、向主窗口广播 `chat-session-added`（只入列不切视图）并在后台以聊天档运行聊天回合，语音回合立即以「已交给聊天助手，完成后可在聊天里查看」收尾；建会话或后台回合失败（含 busy）审计 `voice.handoff_failed`。主窗口新增「语音记录」导航页：`vc_voice_sessions_load` 倒序列出 `session_kind='voice'` 会话、`bot_history_load` 查看历史、`bot-msg-upserted` 驱动刷新，含空态与错误提示；胶囊「在主窗口查看」改发 `vc-open-record { sessionId }` 打开语音记录页并定位该语音会话（不再切入聊天面板）。
+- **本地命令快车道（2026-12-25）**：语音回合进入模型循环前先做整句命令匹配（`vc::fastpath::parse_fast_command`：切窗口与滚动，剥客套前后缀与标点，支持中文数字/行/页/到底到顶）；命中且 UI 自动化总开关已开、对应工具（`activate_window` / `ui_scroll`）per-tool 规则未配为 deny/ask 时读取窗口列表解析目标（切窗口完全相等 > 应用包含 > 标题包含，同分并列仅唯一前台窗口破平局；滚动取前台外部窗口），直接复用 `activate_window` / `ui_scroll` 同一套闸执行，不读屏不截图、不调模型，经 `begin_vc_fast_turn` 登记会话与清零预算，落行与广播同正常回合同序并审计 `vc.fast_path`；整句不中、枚举失败、目标不存在、平票歧义或规则为 deny/ask 一律返回 `None` 零副作用回落模型，不猜着执行；停止仍走同热键/浮窗停止（原本不调模型）。
 
 ### 4.9 延迟与成本预算
 
@@ -434,7 +435,7 @@ vc_clear_shots(sessionId) -> n                      // 删除该会话的留痕�
 | **Phase 1 按住说话** | `voice/` 内核（语音输入方案 Phase 1 的采集、VAD、识别部分）→ `vc/` 骨架、状态胶囊、上下文装配、视觉探针、`ui_key` / `ui_scroll`、范围闸 / 预算闸 / 不可逆确认、设置分区、停止键与停止热键、留痕清除 | §9.3 卡 1–4、7–13 |
 | **Phase 2 免提会话** | 自动断句、插话改需求、鼠标抢占暂停、遮蔽名单前台切换暂停（工具层拦截已落地：按下热键/装配上下文/窗口工具/截图/动作反馈/窗口列表逐次复检并 fail-closed；前台切换自动暂停仍待 Phase 2）、静置自动结束、托盘执行中态 | 卡 5–6、14 |
 | **Phase 3 体验** | 系统级悬浮窗（含 macOS 原生补丁）、清除与诊断完善 | 悬浮窗在全屏应用之上可见、不抢焦点、点击穿透 |
-| **后续评估** | 本地命令词快车道（切应用、滚动、关窗口不经过模型）、语音应答确认、语音播报、屏上标注、坐标点击、端到端实时语音接口（D-1 的 B 路线） | 另立方案 |
+| **后续评估** | 本地命令词快车道余项（关窗口不经过模型；切应用与滚动已于 2026-12-25 落地）、语音应答确认、语音播报、屏上标注、坐标点击、端到端实时语音接口（D-1 的 B 路线） | 另立方案 |
 
 ---
 

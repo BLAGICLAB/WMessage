@@ -172,6 +172,29 @@ pub async fn vc_voice_session(app: AppHandle) -> CommandResult<String> {
     .map_err(|e| CommandError::Internal(format!("语音会话线程 join 失败：{e}")))?
 }
 
+/// 本地命令快车道的会话登记（不装配屏幕上下文）：调用方已通过 UI 总开关
+/// 闸并解析出唯一可执行动作——这里只登记语音会话、清零动作预算并记
+/// `vc.turn_start`（带 fast 标记），返回的 guard Drop 时注销会话。
+pub(crate) fn begin_vc_fast_turn<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    transcript: &str,
+) -> VcTurnGuard {
+    crate::vc::register_vc_session(session_id);
+    crate::vc::reset_turn_budget(session_id);
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.turn_start",
+        &[
+            ("session", session_id.to_string()),
+            ("chars", transcript.chars().count().to_string()),
+            ("fast", "true".to_string()),
+        ],
+    );
+    VcTurnGuard(session_id.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +316,40 @@ mod tests {
         assert!(
             inject_call.contains("vc_screen.as_deref()"),
             "build_injection 必须接收屏幕上下文"
+        );
+    }
+
+    /// 快车道登记：只登记会话 / 清零预算 / 记 turn_start，不读屏不起截图；
+    /// guard Drop 必须注销会话
+    #[test]
+    fn begin_vc_fast_turn_registers_without_screen_context() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let sid = format!("vc-fast-begin-{}", std::process::id());
+        {
+            let _guard = begin_vc_fast_turn(&handle, &sid, "往下滚");
+            assert!(crate::vc::is_vc_session(Some(&sid)));
+            assert!(
+                crate::vc::consume_mutating(Some(&sid)).is_ok(),
+                "预算清零后第一个动作应放行"
+            );
+        }
+        assert!(!crate::vc::is_vc_session(Some(&sid)));
+
+        let prod = include_str!("runner.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("生产段");
+        let body = prod
+            .split("pub(crate) fn begin_vc_fast_turn")
+            .nth(1)
+            .expect("begin_vc_fast_turn 必须存在");
+        for needle in ["register_vc_session", "reset_turn_budget", "vc.turn_start"] {
+            assert!(body.contains(needle), "快车道登记必须调用 {needle}");
+        }
+        assert!(
+            !body.contains("context::assemble") && !body.contains("stage_pending_shot"),
+            "快车道不得读屏或截屏"
         );
     }
 
