@@ -1168,6 +1168,7 @@ fn resume_locked_carries_previous_session_onion_into_dispatch() {
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL,
            is_subagent INTEGER NOT NULL DEFAULT 0,
+           session_kind TEXT NOT NULL DEFAULT 'chat',
            onion_config TEXT,
            onion_max_turn INTEGER
          );",

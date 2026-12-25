@@ -18,7 +18,7 @@ pub fn apply_conn_pragmas(conn: &rusqlite::Connection) -> Result<(), String> {
 /// schema 版本戳（仅诊断，不作为迁移开关——schema 演进仍靠幂等 DDL）。
 /// 有意变更 schema 结构（建表/补列/删列）时 +1，open_db 在事务提交前写入
 /// `PRAGMA user_version`；备份包记下它，恢复预览据此提示跨版本恢复风险。
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// per-onion 配置的元列（幂等，老库补列）。
 ///
@@ -31,6 +31,16 @@ pub fn ensure_onion_config_columns(conn: &rusqlite::Connection) -> Result<(), St
         conn,
         "bot_sessions",
         &[("onion_config", "TEXT"), ("onion_max_turn", "INTEGER")],
+    )
+}
+
+/// 语音操控会话标记（session_kind）：'chat' 普通聊天（默认），'voice' 独立语音
+/// 会话。老库补列：默认值同时把存量会话归为 'chat'。
+pub fn ensure_session_kind_column(conn: &rusqlite::Connection) -> Result<(), String> {
+    super::ensure_columns(
+        conn,
+        "bot_sessions",
+        &[("session_kind", "TEXT NOT NULL DEFAULT 'chat'")],
     )
 }
 

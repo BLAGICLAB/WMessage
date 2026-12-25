@@ -93,9 +93,9 @@ pub(crate) fn preserve_guard_keywords(incoming: &mut BotConfig, disk: &BotConfig
 /// 设置页整体替换写不丢「设置页无编辑入口」的字段（纯函数，单测直打）：
 /// **盘上值权威**。
 ///
-/// 这四个字段前端视图与保存载荷里都没有：
-/// - `final_selfcheck_round_gap` / `selfcheck_model_id` / `verifier_retry_max`
-///   —— 只归终稿自检链路读改，设置页没有输入框；
+/// 这几个字段前端视图与保存载荷里都没有：
+/// - `final_selfcheck_round_gap` / `selfcheck_model_id` / `voice_model_id` /
+///   `verifier_retry_max` —— 只归终稿自检与语音档链路读改，设置页没有输入框；
 /// - `mcp_servers` —— 由 MCP 面板的 mcp_server_* 命令单独落盘，
 ///   设置页碰它就等于「改任何一个开关顺手清空所有 MCP 服务器」。
 ///
@@ -103,6 +103,7 @@ pub(crate) fn preserve_guard_keywords(incoming: &mut BotConfig, disk: &BotConfig
 pub(crate) fn preserve_non_ui_fields(incoming: &mut BotConfig, disk: &BotConfig) {
     incoming.final_selfcheck_round_gap = disk.final_selfcheck_round_gap;
     incoming.selfcheck_model_id = disk.selfcheck_model_id.clone();
+    incoming.voice_model_id = disk.voice_model_id.clone();
     incoming.verifier_retry_max = disk.verifier_retry_max;
     incoming.mcp_servers = disk.mcp_servers.clone();
 }

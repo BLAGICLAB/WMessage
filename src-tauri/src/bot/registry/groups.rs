@@ -230,6 +230,11 @@ pub(crate) fn deferred_gate(
     name: &str,
     session_id: Option<&str>,
 ) -> Option<crate::bot::registry::ToolResult> {
+    // 语音档的工具面由 vc::scope 固定（桌面组恒在，不做休眠/激活）：schema
+    // 侧 voice_tools_json 已直接给出桌面组，这里再按聊天休眠口径拦就自相矛盾。
+    if crate::vc::is_vc_session(session_id) {
+        return None;
+    }
     if !groups_enabled() || !deferred_tool_set().contains(name) {
         return None;
     }
@@ -465,6 +470,25 @@ mod tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+    }
+
+    /// 语音会话不参与聊天休眠组闸：开关开、未激活四组时桌面工具仍放行
+    /// （语音 schema 本来就给桌面组；范围闸是它唯一的上限）
+    #[test]
+    fn deferred_gate_skips_voice_sessions() {
+        set_groups_enabled(true);
+        let sid = format!("groups-voice-{}", std::process::id());
+        assert!(
+            deferred_gate("ui_click", Some(&sid)).is_some(),
+            "对照：普通会话未激活时桌面工具被休眠闸拦"
+        );
+        crate::vc::register_vc_session(&sid);
+        assert!(
+            deferred_gate("ui_click", Some(&sid)).is_none(),
+            "语音会话不经过聊天休眠闸"
+        );
+        crate::vc::unregister_vc_session(&sid);
+        set_groups_enabled(false);
     }
 
     #[test]

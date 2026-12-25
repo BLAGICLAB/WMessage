@@ -185,6 +185,7 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL,
            is_subagent INTEGER NOT NULL DEFAULT 0,
+           session_kind TEXT NOT NULL DEFAULT 'chat',
            onion_config TEXT,
            onion_max_turn INTEGER
          );
@@ -318,6 +319,9 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     // 不补的后果不是「少个字段」，而是每会话读 onion 配置必炸
     // no such column: onion_config（配置永远不生效）。
     migrations::ensure_onion_config_columns(conn)?;
+    // 迁移（语音操控执行档）：bot_sessions.session_kind——'chat' 普通聊天（默认），
+    // 'voice' 独立语音会话（不进聊天会话列表）。老库走不到建表 DDL，必须补列。
+    migrations::ensure_session_kind_column(conn)?;
     ensure_columns(conn, "tasks", &[("bot_assigned", "INTEGER")])?;
     ensure_columns(conn, "tasks", &[("ord", "REAL")])?;
     ensure_columns(conn, "tasks", &[("updated_at", "INTEGER")])?;

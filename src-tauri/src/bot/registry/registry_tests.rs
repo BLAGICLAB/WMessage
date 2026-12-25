@@ -804,6 +804,60 @@ fn tools_json_for_plain_session_is_default() {
     assert_eq!(tools_json_for(None).as_ref(), tools_json());
 }
 
+/// 语音会话 schema 收窄：只留桌面组 + 三件辅助工具，且不挂 MCP 工具。
+/// 与 dispatch 的 vc::scope 同源——schema 先藏、dispatch 再拒。
+#[test]
+fn tools_json_for_voice_session_is_desktop_scope_only() {
+    fn names_of(session_id: Option<&str>) -> Vec<String> {
+        let v: serde_json::Value =
+            serde_json::from_str(tools_json_for(session_id).as_ref()).expect("清单须合法");
+        v.as_array()
+            .expect("顶层是数组")
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+            .collect()
+    }
+    let sid = format!("reg-voice-scope-{}", std::process::id());
+    crate::vc::register_vc_session(&sid);
+    let names = names_of(Some(&sid));
+    for expected in [
+        "ui_click",
+        "ui_batch",
+        "ui_inspect",
+        "ui_type",
+        "ui_key",
+        "list_windows",
+        "ask_user",
+        "get_current_time",
+        "activate_tools",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "语音 schema 必须含 {expected}，实际：{names:?}"
+        );
+    }
+    for denied in [
+        "web_search",
+        "run_python",
+        "create_task",
+        "spawn_subagent",
+        "read_text_file",
+        "start_service",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == denied),
+            "语音 schema 不得含范围外工具 {denied}"
+        );
+    }
+    // MCP 挂载也短路：有连接时普通会话现拼 owned，语音会话仍借静态串
+    let with_mcp = tools_json_with_mcp(Some(&sid));
+    assert!(matches!(with_mcp, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(with_mcp.as_ref(), tools_json_for(Some(&sid)).as_ref());
+    crate::vc::unregister_vc_session(&sid);
+    // 注销后回到默认全量（登记表是唯一档位来源）
+    assert_eq!(names_of(Some(&sid)).len(), tools_json_names().len());
+}
+
 /// per-onion 收窄的**接线**守卫：绑了配置的会话，`tools_json_for` 真得少几个。
 ///
 /// 纯函数 `effective_tools` 的单测钉不住这条线——变异实测把

@@ -114,6 +114,27 @@ pub fn shared_llm_client() -> &'static reqwest::Client {
     })
 }
 
+/// 语音档模型覆盖判定（纯函数，单测锚点）：
+/// 只有语音回合且配置了非空 `voiceModelId` 才尝试解析；普通聊天 / 未配置
+/// 返回 None（跟随主模型）。配置了则按模型库条目整组解析并过厂商验证门，
+/// 返回 `Some(SelfcheckDecision)` 交调用方决定采用或审计回落。
+pub(crate) fn resolve_voice_model(
+    profile: crate::bot::agent_profile::AgentProfile,
+    voice_model_id: Option<&str>,
+    models_by_provider: Option<&crate::bot::config::ModelsByProvider>,
+    no_auth_vendors: &[String],
+    verified_vendors: &[String],
+) -> Option<SelfcheckDecision> {
+    if !profile.is_voice() {
+        return None;
+    }
+    let entry_id = voice_model_id.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(decide_selfcheck(
+        crate::bot::resolve_model_override(models_by_provider, entry_id, None, no_auth_vendors),
+        verified_vendors,
+    ))
+}
+
 /// 采样温度的优先级：**配置档 > 模型条目**。
 ///
 /// 与「权限只收紧、运行时优先」那条相反且是刻意的——采样温度不是权限，
@@ -154,39 +175,107 @@ pub async fn run_model_loop(
     failed_trace_out: Option<&std::sync::Arc<std::sync::Mutex<Option<LoopTrace>>>>,
 ) -> Result<(String, Vec<TaskRef>, Vec<serde_json::Value>, LoopTrace), CommandError> {
     let cfg = crate::bot::bot_get_config(app.clone()).await?;
+    // 执行档：语音回合可选独立操控模型（voiceModelId），未配置时与聊天一致
+    // 跟随主模型。配置了但解析失败 / 厂商未验证：响亮审计并回落主模型。
+    let profile = crate::bot::agent_profile::AgentProfile::for_session(stop.session_id());
+    let voice_entry = cfg
+        .voice_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let voice_override = resolve_voice_model(
+        profile,
+        voice_entry,
+        cfg.models_by_provider.as_ref(),
+        &cfg.no_auth_vendors,
+        &cfg.verified_vendors,
+    )
+    .and_then(|decision| match decision {
+        SelfcheckDecision::Use(r) => {
+            crate::audit::write_event(
+                &app,
+                crate::audit::AuditLevel::Info,
+                "voice.model_override",
+                &[
+                    ("entry", voice_entry.unwrap_or_default().to_string()),
+                    ("model", r.model.clone()),
+                ],
+            );
+            Some(r)
+        }
+        SelfcheckDecision::ResolveFailed(e) => {
+            crate::audit::write_event(
+                &app,
+                crate::audit::AuditLevel::Warn,
+                "voice.model_resolve_failed",
+                &[
+                    ("entry", voice_entry.unwrap_or_default().to_string()),
+                    ("err", e),
+                ],
+            );
+            None
+        }
+        SelfcheckDecision::VendorNotVerified { vendor, reason } => {
+            crate::audit::write_event(
+                &app,
+                crate::audit::AuditLevel::Warn,
+                "voice.model_vendor_not_verified",
+                &[
+                    ("entry", voice_entry.unwrap_or_default().to_string()),
+                    ("vendor", vendor),
+                    ("err", reason),
+                ],
+            );
+            None
+        }
+    });
     // 请求装配前厂商可用性守卫：全局 active 条目带厂商且未通过连接测试 → 响亮拦截，不带未验证 key 出门换 401。
     // 「设为当前使用」入口已挡未验证厂商，这里兜存量坏指针 / 测试失败撤绿 /
     // Base URL 改动失效三种来源；聊天与任务执行（🤖/⏰/📦/逐步）共用本循环，
-    // 一处拦截全链路生效
+    // 一处拦截全链路生效。语音覆盖命中时主模型不参与本次请求，不拿主模型
+    // 的厂商/鉴权状态连坐（覆盖条目已过同一道验证门，key 也按条目解析）。
     let serving_vendor = crate::bot::active_model_entry(
         cfg.api_provider.as_deref(),
         cfg.active_model_id.as_ref(),
         cfg.models_by_provider.as_ref(),
     )
     .and_then(|e| e.vendor.clone());
-    crate::bot::ensure_vendor_verified(serving_vendor.as_deref(), &cfg.verified_vendors)?;
+    if voice_override.is_none() {
+        crate::bot::ensure_vendor_verified(serving_vendor.as_deref(), &cfg.verified_vendors)?;
+    }
     // 免鉴权感知的鉴权解析：返回空串 = active 厂商在免鉴权名单（本地模型服务），
     // 请求侧跳过鉴权头；其余空 key 已在 read_llm_auth 内收敛成 ApiKeyMissing
-    let api_key = crate::bot::read_llm_auth(
-        cfg.api_provider.as_deref(),
-        cfg.active_model_id.as_ref(),
-        cfg.models_by_provider.as_ref(),
-        &cfg.no_auth_vendors,
-    )?;
+    let api_key = match &voice_override {
+        Some(r) => r.api_key.clone(),
+        None => crate::bot::read_llm_auth(
+            cfg.api_provider.as_deref(),
+            cfg.active_model_id.as_ref(),
+            cfg.models_by_provider.as_ref(),
+            &cfg.no_auth_vendors,
+        )?,
+    };
     // 共享客户端（连接池复用）；总超时取消，流式路径逐 chunk idle 超时兜底
     let client = shared_llm_client().clone();
     // None/非法值 → Openai（旧行为零影响）
-    let provider = crate::bot::ApiProvider::from_cfg(cfg.api_provider.as_deref());
-    // 条目级推理参数按 active 条目解析
-    // （cfg 是对外视图 BotConfigView，拆参传入与 keyring::read_llm_key 同风格）
-    let inference = crate::bot::effective_inference(
-        cfg.api_provider.as_deref(),
-        // 全局 max_tokens 键已退役：None = 常量默认；条目级覆盖仍生效
-        None,
-        cfg.active_model_id.as_ref(),
-        cfg.models_by_provider.as_ref(),
-    );
-    let model_for_reasoning = cfg.model.clone();
+    let provider = match &voice_override {
+        Some(r) => crate::bot::ApiProvider::from_cfg(Some(r.api_provider.as_str())),
+        None => crate::bot::ApiProvider::from_cfg(cfg.api_provider.as_deref()),
+    };
+    // 条目级推理参数按生效条目解析（语音覆盖用覆盖条目，否则按 active 条目）；
+    // 全局 max_tokens 键已退役：None = 常量默认；条目级覆盖仍生效
+    let inference = match &voice_override {
+        Some(r) => r.inference.clone(),
+        None => crate::bot::effective_inference(
+            cfg.api_provider.as_deref(),
+            None,
+            cfg.active_model_id.as_ref(),
+            cfg.models_by_provider.as_ref(),
+        ),
+    };
+    let model_for_reasoning = voice_override
+        .as_ref()
+        .map(|r| r.model.clone())
+        .unwrap_or_else(|| cfg.model.clone());
     // 终稿自检侧调模型槽位：cfg 给了模型库条目 id 就整组解析（base_url/
     // model/协议/key）；解析失败 → 响亮审计 + 回落主循环内自检，不阻断。
     // 必须在主 http 构造前完成——那里会 move cfg 的字段。
@@ -235,11 +324,15 @@ pub async fn run_model_loop(
             }
         }
     });
+    let (base_url, model) = match &voice_override {
+        Some(r) => (r.base_url.clone(), r.model.clone()),
+        None => (cfg.base_url.clone(), cfg.model.clone()),
+    };
     let http = LlmHttp {
         client,
-        base_url: cfg.base_url,
+        base_url,
         api_key,
-        model: cfg.model,
+        model,
         provider,
         max_tokens: inference.max_tokens,
         temperature: resolve_temperature(temperature_override, inference.temperature),
@@ -613,7 +706,8 @@ pub async fn run_model_loop(
         .session_id()
         .and_then(|sid| crate::tool_guard::subagent_ctx(Some(sid)))
         .is_some();
-    if !is_subagent {
+    // 语音档不挂 MCP 工具（schema 构造已短路），也不必触发按需发现
+    if !is_subagent && !profile.is_voice() {
         crate::bot::mcp::manager::shared()
             .ensure_tools_known(&app)
             .await;
@@ -661,5 +755,115 @@ pub async fn run_model_loop(
             }
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod voice_model_tests {
+    use super::*;
+    use crate::bot::agent_profile::AgentProfile;
+    use crate::bot::config::{ModelEntry, ModelsByProvider};
+
+    fn entry(id: &str, vendor: Option<&str>, enabled: bool) -> ModelEntry {
+        ModelEntry {
+            id: id.into(),
+            label: "语音模型".into(),
+            base_url: "https://voice.example/v1".into(),
+            model: "voice-fast".into(),
+            vendor: vendor.map(str::to_string),
+            enabled,
+            context_k: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            system_prompt: None,
+        }
+    }
+
+    fn models(entries: Vec<ModelEntry>) -> ModelsByProvider {
+        ModelsByProvider {
+            openai: entries,
+            anthropic: vec![],
+        }
+    }
+
+    /// 非语音回合即使配了 voiceModelId 也不生效（聊天永远跟随主模型）
+    #[test]
+    fn chat_profile_never_uses_voice_override() {
+        let m = models(vec![entry("v1", Some("Local"), true)]);
+        let no_auth = vec!["Local".to_string()];
+        let verified = vec!["Local".to_string()];
+        assert!(resolve_voice_model(
+            AgentProfile::Chat,
+            Some("v1"),
+            Some(&m),
+            &no_auth,
+            &verified
+        )
+        .is_none());
+    }
+
+    /// 语音回合未配置 voiceModelId / 空串 → None（跟随主模型）
+    #[test]
+    fn voice_profile_without_id_falls_back_to_main() {
+        let m = models(vec![]);
+        assert!(resolve_voice_model(AgentProfile::Voice, None, Some(&m), &[], &[]).is_none());
+        assert!(
+            resolve_voice_model(AgentProfile::Voice, Some("   "), Some(&m), &[], &[]).is_none()
+        );
+    }
+
+    /// 语音回合配了已验证/免鉴权条目 → Use，整组字段来自该条目（含条目级推理参数）
+    #[test]
+    fn voice_profile_uses_verified_entry() {
+        let mut e = entry("v1", Some("Local"), true);
+        e.temperature = Some(0.2);
+        e.max_tokens = Some(2048);
+        let m = models(vec![e]);
+        let d = resolve_voice_model(
+            AgentProfile::Voice,
+            Some("v1"),
+            Some(&m),
+            &["Local".to_string()],
+            &["Local".to_string()],
+        )
+        .expect("配置了 voiceModelId 必须给出判定");
+        match d {
+            SelfcheckDecision::Use(r) => {
+                assert_eq!(r.model, "voice-fast");
+                assert_eq!(r.base_url, "https://voice.example/v1");
+                assert_eq!(r.api_provider, "openai");
+                assert_eq!(r.inference.temperature, Some(0.2));
+                assert_eq!(r.inference.max_tokens, 2048);
+            }
+            _ => panic!("已验证条目应放行"),
+        }
+    }
+
+    /// 条目不存在 / 已停用 / 厂商未验证 → 拒绝判定（调用方审计后回落主模型）
+    #[test]
+    fn voice_profile_rejects_missing_disabled_or_unverified_entry() {
+        let missing = models(vec![]);
+        assert!(matches!(
+            resolve_voice_model(AgentProfile::Voice, Some("gone"), Some(&missing), &[], &[]),
+            Some(SelfcheckDecision::ResolveFailed(_))
+        ));
+        let disabled = models(vec![entry("off", None, false)]);
+        assert!(matches!(
+            resolve_voice_model(AgentProfile::Voice, Some("off"), Some(&disabled), &[], &[]),
+            Some(SelfcheckDecision::ResolveFailed(_))
+        ));
+        // 免鉴权条目（不触 keyring）但厂商不在 verified_vendors → VendorNotVerified
+        let unverified = models(vec![entry("v2", Some("Remote"), true)]);
+        assert!(matches!(
+            resolve_voice_model(
+                AgentProfile::Voice,
+                Some("v2"),
+                Some(&unverified),
+                &["Remote".to_string()],
+                &[],
+            ),
+            Some(SelfcheckDecision::VendorNotVerified { .. })
+        ));
     }
 }

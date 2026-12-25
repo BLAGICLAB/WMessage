@@ -333,6 +333,10 @@ pub(super) async fn bot_chat_guarded(
     // 同一条原文，只要有一处读到未清洗的原文，规范化就只做了一半
     // （「做\u{FEFF}PPT」照旧匹配不上技能）。
     let mut messages = messages;
+    // 执行档：语音回合（本轮在 VC 登记表在册）走 voice 档——独立系统提示、
+    // 短历史窗口、不注入记忆/摘要/技能/计划、工具面只留桌面组；其余一律
+    // chat 档，既有行为零变化。档位在入口定一次，后续各分支只读它。
+    let profile = crate::bot::agent_profile::AgentProfile::for_session(session_id.as_deref());
     // 汇报轮没有用户输入动作，L0 不改写库里的历史消息（改的只是内存副本，
     // 却会留下一条 user.input_normalized 审计 + 让模型看到的末条与库里原文
     // 不一致）；L0 的价值在清洗用户刚发的内容，只在用户轮做。
@@ -359,15 +363,18 @@ pub(super) async fn bot_chat_guarded(
     // 步骤 1：逐步执行挂起恢复：有子任务待确认时，本条消息是对执行流程的应答
     // （继续/重做/停），优先于一切聊天路由。/stop 走独立命令（bot_stop 内清挂起）。
     // 汇报轮 user_input=None，整体跳过：它不是用户的应答，不该劫持挂起中的流程。
-    if let Some(last) = user_input.as_ref() {
-        if crate::exec_steps::has_pending_for(&app, session_id.as_deref()) {
-            let result =
-                crate::exec_steps::resume(&app, &last.content, session_id.as_deref()).await?;
-            return Ok(ChatOutcome {
-                result,
-                absorb: Vec::new(),
-                extract_after_persist: false,
-            });
+    // 语音档不参与挂起恢复（那是聊天/任务链的流程状态，语音只有一轮桌面操控）。
+    if profile.chat_context() {
+        if let Some(last) = user_input.as_ref() {
+            if crate::exec_steps::has_pending_for(&app, session_id.as_deref()) {
+                let result =
+                    crate::exec_steps::resume(&app, &last.content, session_id.as_deref()).await?;
+                return Ok(ChatOutcome {
+                    result,
+                    absorb: Vec::new(),
+                    extract_after_persist: false,
+                });
+            }
         }
     }
     // 步骤 2：bypass_llm_on_pre_step_hit 开关读取：
@@ -386,19 +393,21 @@ pub(super) async fn bot_chat_guarded(
         // 用户纠正信号检测（Round 4 学习闭环）：push-back 模式命中 →
         // (a) 写 user.correction 事件 + 持久化为记忆 item（fire-and-forget）；
         // (b) 即时触发一次聚类判定：簇 ≥3 → record_lesson（同样 fire-and-forget）。
-        //     二者均不 await，主流程零阻塞。
-        if let Some(pat) = crate::bot::corrections::detect_correction(&last.content) {
-            crate::bot::corrections::record_correction(
-                &app,
-                session_id.as_deref(),
-                &last.content,
-                pat,
-            );
-            let app3 = app.clone();
-            tauri::async_runtime::spawn(async move {
-                // 即时路径：刚写一条 correction，立刻尝试聚类不能漏历史同源 → since=0 走全表
-                crate::bot::corrections::try_cluster_correction_lessons(&app3, 0).await;
-            });
+        //     二者均不 await，主流程零阻塞。语音档不写记忆（语音不读记忆）。
+        if profile.chat_context() {
+            if let Some(pat) = crate::bot::corrections::detect_correction(&last.content) {
+                crate::bot::corrections::record_correction(
+                    &app,
+                    session_id.as_deref(),
+                    &last.content,
+                    pat,
+                );
+                let app3 = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    // 即时路径：刚写一条 correction，立刻尝试聚类不能漏历史同源 → since=0 走全表
+                    crate::bot::corrections::try_cluster_correction_lessons(&app3, 0).await;
+                });
+            }
         }
     }
     let mut msgs: Vec<serde_json::Value> = Vec::new();
@@ -408,61 +417,66 @@ pub(super) async fn bot_chat_guarded(
     // 顺序 format!("{}{}", a, b) 链。Base/GenDir/SkillCatalog 是 system_base 的 3 段，
     // 段间用 \n\n 分隔；后续 SkillBody/Recovery/Plan 拼在尾部，无分隔符。
     let mut prompt = SystemPromptBuilder::new();
-    prompt.push(PromptSlot::Base, SYSTEM_PROMPT);
-    // 主 agent 派发子 agent 的职责段——同 Base 槽位按 push
-    // 顺序追加在 SYSTEM_PROMPT 之后（同槽多次 push 按顺序拼接，无新 slot）。
-    prompt.push(
-        PromptSlot::Base,
-        format!("\n\n{}", crate::prompts::MAIN_AGENT_ADDENDUM.trim_start()),
-    );
-    // 用户指令文件（instructions.md）：每回合读盘，未改动则字节等价、静态
-    // 前缀缓存不受影响；用户改完下一回合生效（一次 cache miss，低频可接受）。
-    // 超限截断与 WARN 审计在 load 侧闭环，这里只管非空才占槽。
-    let user_instructions = crate::bot::instructions::load_user_instructions(&app);
-    if !user_instructions.is_empty() {
+    // 按执行档选系统提示：语音档只放语音操控提示（不拼聊天规则、技能清单、
+    // 计划与记忆）；聊天档保持原样。
+    prompt.push(PromptSlot::Base, profile.system_prompt());
+    if profile.chat_context() {
+        // 主 agent 派发子 agent 的职责段——同 Base 槽位按 push
+        // 顺序追加在 SYSTEM_PROMPT 之后（同槽多次 push 按顺序拼接，无新 slot）。
         prompt.push(
-            PromptSlot::UserInstructions,
-            format!("\n\n{user_instructions}"),
+            PromptSlot::Base,
+            format!("\n\n{}", crate::prompts::MAIN_AGENT_ADDENDUM.trim_start()),
+        );
+        // 用户指令文件（instructions.md）：每回合读盘，未改动则字节等价、静态
+        // 前缀缓存不受影响；用户改完下一回合生效（一次 cache miss，低频可接受）。
+        // 超限截断与 WARN 审计在 load 侧闭环，这里只管非空才占槽。语音档不注入
+        // （语音只做屏幕上这一件事，长指令会把短上下文撑爆）。
+        let user_instructions = crate::bot::instructions::load_user_instructions(&app);
+        if !user_instructions.is_empty() {
+            prompt.push(
+                PromptSlot::UserInstructions,
+                format!("\n\n{user_instructions}"),
+            );
+        }
+        // 动态设置项放末尾的 VerifierRetryTail 槽位：保持 Base/GenDir/SkillCatalog
+        // 这些「静态前缀」字字节节稳定，让 Anthropic prompt caching 断点 1（system
+        // 末尾）能跨会话命中——若把 verifier_retry_max 写进 Base 段，每会话变动
+        // 会让 GenDir/SkillCatalog/工具 schema 缓存全部作废（miss → 1.25× 写价）。
+        let verifier_retry_max_cfg = crate::bot::params::resolve_verifier_retry_max(
+            crate::bot::bot_get_config(app.clone())
+                .await
+                .ok()
+                .and_then(|c| c.verifier_retry_max),
+        );
+        prompt.push(
+            PromptSlot::VerifierRetryTail,
+            format!(
+                "\n\n## 当前设置\nverifier 拒绝重试预算上限 = {verifier_retry_max_cfg}\
+                 （0 = 不重试；循环同一任务 verifier → executor 修复 → 再 verifier 最多此数）"
+            ),
+        );
+        prompt.push(PromptSlot::GenDir, format!("\n\n{}", gen_dir_rule(&app)));
+        // 休眠组广告行（D-3）：分组挂载开关开时告诉模型休眠能力存在（防「不知道
+        // 所以不用」）。同值常驻 GenDir 槽，缓存前缀稳定；开关关时不加（行为零变化）。
+        if crate::bot::registry::groups::groups_enabled() {
+            prompt.push(
+                PromptSlot::GenDir,
+                format!("\n\n{}", crate::bot::registry::groups::DORMANT_HINT),
+            );
+        }
+        prompt.push(
+            PromptSlot::SkillCatalog,
+            format!(
+                "\n\n{}",
+                // 按用户末条消息做语义化技能推荐排序（embed 不可用降级全清单）
+                crate::bot_skills::build_skill_block_for(
+                    &app,
+                    user_input.as_ref().map(|m| m.content.as_str()),
+                )
+                .await
+            ),
         );
     }
-    // 动态设置项放末尾的 VerifierRetryTail 槽位：保持 Base/GenDir/SkillCatalog
-    // 这些「静态前缀」字字节节稳定，让 Anthropic prompt caching 断点 1（system
-    // 末尾）能跨会话命中——若把 verifier_retry_max 写进 Base 段，每会话变动
-    // 会让 GenDir/SkillCatalog/工具 schema 缓存全部作废（miss → 1.25× 写价）。
-    let verifier_retry_max_cfg = crate::bot::params::resolve_verifier_retry_max(
-        crate::bot::bot_get_config(app.clone())
-            .await
-            .ok()
-            .and_then(|c| c.verifier_retry_max),
-    );
-    prompt.push(
-        PromptSlot::VerifierRetryTail,
-        format!(
-            "\n\n## 当前设置\nverifier 拒绝重试预算上限 = {verifier_retry_max_cfg}\
-             （0 = 不重试；循环同一任务 verifier → executor 修复 → 再 verifier 最多此数）"
-        ),
-    );
-    prompt.push(PromptSlot::GenDir, format!("\n\n{}", gen_dir_rule(&app)));
-    // 休眠组广告行（D-3）：分组挂载开关开时告诉模型休眠能力存在（防「不知道
-    // 所以不用」）。同值常驻 GenDir 槽，缓存前缀稳定；开关关时不加（行为零变化）。
-    if crate::bot::registry::groups::groups_enabled() {
-        prompt.push(
-            PromptSlot::GenDir,
-            format!("\n\n{}", crate::bot::registry::groups::DORMANT_HINT),
-        );
-    }
-    prompt.push(
-        PromptSlot::SkillCatalog,
-        format!(
-            "\n\n{}",
-            // 按用户末条消息做语义化技能推荐排序（embed 不可用降级全清单）
-            crate::bot_skills::build_skill_block_for(
-                &app,
-                user_input.as_ref().map(|m| m.content.as_str()),
-            )
-            .await
-        ),
-    );
 
     // 步骤 3：pre-step 路由（单一出口：route_user_input_for 内部先判批量执行、再查意图路由表）：
     // - RouteAction::ExecuteTasks（「完成/执行」命令位关键词 + [已选任务] 引用块）→ 批量执行选中任务卡
@@ -470,14 +484,19 @@ pub(super) async fn bot_chat_guarded(
     // - PassThrough → 放行进 LLM
     // 仅处理用户最新一条消息（后续轮次走原 LLM 路径）。
     // 路由命中的处理全部发生在本步骤之后，任何步骤不得抢跑、不得前置 return。
-    let pre_routed_skill: Option<PreStepRoute> = if let Some(last) = user_input.as_ref() {
-        match crate::intent_router::route_user_input_for(&last.content, stop.session_id()) {
-            RouteAction::Skill(skill_name) => {
-                start_skill_with_audit(&app, skill_name, stop.session_id())
-                    .map(|(meta, body)| PreStepRoute::Skill(meta, body))
+    // 语音档不参与技能与批量任务路由（只做本轮桌面操控）。
+    let pre_routed_skill: Option<PreStepRoute> = if profile.chat_context() {
+        if let Some(last) = user_input.as_ref() {
+            match crate::intent_router::route_user_input_for(&last.content, stop.session_id()) {
+                RouteAction::Skill(skill_name) => {
+                    start_skill_with_audit(&app, skill_name, stop.session_id())
+                        .map(|(meta, body)| PreStepRoute::Skill(meta, body))
+                }
+                RouteAction::ExecuteTasks(task_ids) => Some(PreStepRoute::ExecuteTasks(task_ids)),
+                RouteAction::PassThrough => None,
             }
-            RouteAction::ExecuteTasks(task_ids) => Some(PreStepRoute::ExecuteTasks(task_ids)),
-            RouteAction::PassThrough => None,
+        } else {
+            None
         }
     } else {
         None
@@ -608,7 +627,7 @@ pub(super) async fn bot_chat_guarded(
         .unwrap_or_default();
     let mut plan_acceptance: Vec<String> = Vec::new();
     let mut plan_state: Option<crate::bot_plan::PlanState> =
-        if crate::bot_plan::needs_plan(&last_user_text) {
+        if profile.chat_context() && crate::bot_plan::needs_plan(&last_user_text) {
             match crate::bot_plan::generate_plan(&app, &last_user_text).await {
                 Some(p) => {
                     // 验收标准随计划落工作行（机器判据管线在轮收尾消费）
@@ -642,22 +661,34 @@ pub(super) async fn bot_chat_guarded(
     // 超预算时一次裁到目标比例而不是贴着预算边裁——贴边裁每轮都可能只丢
     // 一两条，把缓存前缀断成每轮一次。留出余量能稳住好几轮的前缀。
     let truncate_ratio = crate::bot::constants::HISTORY_TRUNCATE_TARGET_PCT as f64 / 100.0;
-    let (messages, summary, dropped) = truncate_chat_history_with_summary(
-        &app,
-        session_id.as_deref(),
-        messages,
-        budget_used,
-        truncate_ratio,
-    )
-    .await;
+    // 历史按执行档裁：语音档只留最近 N 条（不生成摘要——摘要会把被裁掉的
+    // 内容又塞回上下文，等于白裁）；聊天档维持字符预算 + 截断即摘要。
+    let (messages, summary, dropped) = if profile.chat_context() {
+        truncate_chat_history_with_summary(
+            &app,
+            session_id.as_deref(),
+            messages,
+            budget_used,
+            truncate_ratio,
+        )
+        .await
+    } else {
+        let (kept, dropped) = profile.clip_history(messages);
+        (kept, None, dropped)
+    };
     // 记忆块（设计第 6 节）：检索查询 = 本轮用户消息原文 ≤200 字（汇报轮
     // 没有用户消息 → 空查询：记忆块照常注入，只是没有语义检索的抓手）；
     // DB 任何失败静默降级为无记忆块（build_memory_block 内部兜底）。
+    // 语音档不注入长期记忆：语音只做屏幕上这一件事，检索结果会引入无关任务。
     let memory_query = user_input
         .as_ref()
         .map(|m| m.content.chars().take(200).collect::<String>())
         .unwrap_or_default();
-    let memory_block = build_memory_block(&app, &memory_query).await;
+    let memory_block = if profile.chat_context() {
+        build_memory_block(&app, &memory_query).await
+    } else {
+        None
+    };
     // 摘要 + 记忆块并进**末条**消息（末条 = 本轮用户发言）。
     //
     // 位置是刻意选的：这两块每轮都变（摘要按截断生成、记忆块按本轮用户消息
@@ -756,7 +787,12 @@ pub(super) async fn bot_chat_guarded(
     if origin == TurnOrigin::Report {
         msgs.push(serde_json::json!({"role": "system", "content": REPORT_TURN_PROMPT}));
     }
-    let digest = crate::bot_orchestrator::subagent_digest_block(&app, session_id.as_deref()).await;
+    // 语音档不读子 agent 回报（语音不派子任务；该表按父会话查，语音会话没有子任务）。
+    let digest = if profile.chat_context() {
+        crate::bot_orchestrator::subagent_digest_block(&app, session_id.as_deref()).await
+    } else {
+        None
+    };
     if let Some(d) = &digest {
         // role=user 不是 system：Anthropic 协议转换会把数组里所有 role=system 的
         // 消息提到顶层 system 字段（与系统指令同级）——子 agent 自产的 summary
@@ -799,7 +835,7 @@ pub(super) async fn bot_chat_guarded(
         // 计划声明的验收标准（若有）随开票同库写入
         // 汇报轮不开票：子任务回报不该动用户轮的行——upsert 会把用户轮的
         // failed 行唤醒成 working 再由收尾收成 idle，失败信号当场消失
-        if work_item_tracks_turn(origin) {
+        if work_item_tracks_turn(origin) && profile.chat_context() {
             let acc_wi = std::mem::take(&mut plan_acceptance);
             let app_wi = trace_app.clone();
             let sid_wi = sid.clone();
@@ -909,7 +945,7 @@ pub(super) async fn bot_chat_guarded(
     // 闸不挂在 trace 开档成败上：trace 开档失败会降级成 None，那是观测面
     // 的降级，不该连坐工作项收尾——否则成功回合停在 working 直到超时
     // 清扫，凭空多出一条失败
-    if work_item_tracks_turn(origin) {
+    if work_item_tracks_turn(origin) && profile.chat_context() {
         if let Some(sid) = session_id.as_ref() {
             let app_wi = trace_app.clone();
             let sid_wi = sid.clone();
@@ -940,6 +976,8 @@ pub(super) async fn bot_chat_guarded(
             trace_id: chat_trace_id,
         },
         absorb,
-        extract_after_persist: !stop.stopped(),
+        // 语音档不触发自动记忆抽取：语音不读长期记忆，也不该把一句操控指令
+        // 沉淀成聊天助手的长期记忆。
+        extract_after_persist: !stop.stopped() && profile.chat_context(),
     })
 }

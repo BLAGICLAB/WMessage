@@ -14,6 +14,7 @@ fn preserve_non_ui_fields_keeps_disk_values_when_incoming_omits_them() {
     let disk = BotConfig {
         final_selfcheck_round_gap: Some(7),
         selfcheck_model_id: Some("m-selfcheck".into()),
+        voice_model_id: Some("m-voice".into()),
         verifier_retry_max: Some(2),
         mcp_servers: Some(vec![srv("srv-a"), srv("srv-b")]),
         ..Default::default()
@@ -25,6 +26,7 @@ fn preserve_non_ui_fields_keeps_disk_values_when_incoming_omits_them() {
 
     assert_eq!(incoming.final_selfcheck_round_gap, Some(7));
     assert_eq!(incoming.selfcheck_model_id.as_deref(), Some("m-selfcheck"));
+    assert_eq!(incoming.voice_model_id.as_deref(), Some("m-voice"));
     assert_eq!(incoming.verifier_retry_max, Some(2));
     assert_eq!(
         incoming.mcp_servers.as_deref().map(|v| v.len()),
@@ -41,6 +43,7 @@ fn preserve_non_ui_fields_leaves_defaults_when_disk_empty() {
     preserve_non_ui_fields(&mut incoming, &BotConfig::default());
     assert_eq!(incoming.final_selfcheck_round_gap, None);
     assert_eq!(incoming.selfcheck_model_id, None);
+    assert_eq!(incoming.voice_model_id, None);
     assert_eq!(incoming.verifier_retry_max, None);
     assert_eq!(incoming.mcp_servers, None);
 }

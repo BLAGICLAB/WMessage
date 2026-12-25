@@ -274,6 +274,9 @@
 - `user.correction`
 - `user.input_normalized`
 - `user.message`
+- `voice.model_override`
+- `voice.model_resolve_failed`
+- `voice.model_vendor_not_verified`
 - `vc.auto_collapse_change`
 - `vc.blocked_app_skip`
 - `vc.blocklist_change`

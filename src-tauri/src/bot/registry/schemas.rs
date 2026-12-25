@@ -1162,6 +1162,19 @@ pub fn tools_json() -> &'static str {
     CACHE.get_or_init(|| assemble_tools_json(|t| !SUBAGENT_ONLY_TOOLS.contains(&t.name)))
 }
 
+/// 语音档工具清单：桌面组 + 语音辅助工具（`vc::scope` 允许清单），
+/// 在主可见工具里按名字收窄。与 dispatch 层的语音范围闸同源——schema 先
+/// 收窄一次，dispatch 再拒一次（双保险）；MCP 工具不挂进语音档。
+fn voice_tools_json() -> &'static str {
+    static CACHE: OnceLock<String> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        assemble_tools_json(|t| {
+            !SUBAGENT_ONLY_TOOLS.contains(&t.name)
+                && crate::bot::agent_profile::AgentProfile::Voice.allows_tool(t.name)
+        })
+    })
+}
+
 /// 仅子 agent 白名单可见的工具（主 agent 默认 schema 不含）。
 pub const SUBAGENT_ONLY_TOOLS: &[&str] = &["write_artifact_file", "read_own_card", "submit_result"];
 
@@ -1240,6 +1253,12 @@ pub fn profile_whitelist(profile: crate::db::SubagentProfile) -> &'static [&'sta
 ///
 /// 返回 `Cow`：无配置时原样借静态串（热路径零分配不变），有配置收窄才现算 owned。
 pub fn tools_json_for(session_id: Option<&str>) -> std::borrow::Cow<'static, str> {
+    // 语音回合（VC 登记表在册）：只给语音档工具 schema（桌面组 + 辅助工具）。
+    // 语音不挂子 agent profile / onion 配置，也不走分组挂载开关——它自己的
+    // 允许清单就是上限（dispatch 层同表再拒一次）。
+    if crate::vc::is_vc_session(session_id) {
+        return std::borrow::Cow::Borrowed(voice_tools_json());
+    }
     let runtime_profile = session_id
         .and_then(|sid| crate::tool_guard::subagent_ctx(Some(sid)))
         .map(|c| c.profile);
@@ -1280,9 +1299,10 @@ pub fn tools_json_with_mcp(session_id: Option<&str>) -> std::borrow::Cow<'static
     let is_subagent = session_id
         .and_then(|sid| crate::tool_guard::subagent_ctx(Some(sid)))
         .is_some();
+    let is_voice = crate::vc::is_vc_session(session_id);
     let base = tools_json_for(session_id);
-    if is_subagent {
-        // 子 agent 白名单：静态借用返回
+    if is_subagent || is_voice {
+        // 子 agent 白名单 / 语音档桌面清单：静态借用返回（语音不挂 MCP 工具）
         return base;
     }
     let body = crate::bot::mcp::mount::mcp_tools_json_body();

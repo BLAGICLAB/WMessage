@@ -160,6 +160,12 @@ pub struct BotConfig {
     /// 路径并响亮审计，不阻断主链路。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub selfcheck_model_id: Option<String>,
+    /// 语音操控模型条目 id（可选）：Some = 语音档回合（`AgentProfile::Voice`）
+    /// 按该模型库条目整组解析 base_url/model/协议/key/推理参数，并过与主模型
+    /// 相同的厂商验证门；None = 跟随主模型。条目不存在/停用/厂商未验证时
+    /// 响亮审计并回落主模型，不阻断语音回合。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub voice_model_id: Option<String>,
     /// 幻觉守卫「执行类谎报」触发词表（可选，设置页「工具调用触发器关键词」编辑）：
     /// 终稿含表内任一串即进入判决。None = 用内置默认表；Some(v) = 用户这份
     /// 全量生效（**不是合并**，删掉某个词就是要它不再触发）；Some(vec![]) =
@@ -351,6 +357,7 @@ impl Default for BotConfig {
             final_selfcheck_round_gap: None, // 未配置 = 8 默认终稿自检间隔（0 = 关闭）
             guard_claim_keywords: None, // 未配置 = 内置默认触发词表
             selfcheck_model_id: None,   // 未配置 = 自检在主循环内跑（现状）
+            voice_model_id: None,       // 未配置 = 语音跟随主模型
             verifier_retry_max: None,   // 未配置 = 1 默认 verifier 拒绝重试上限（0 = 不重试）
             archive_after_days: None,   // 未配置 = 7 天默认（前端设置页数据管理可改）
             deferred_tool_groups: None, // 未配置 = 全量挂载（D-3 灰度开关默认关）
@@ -481,6 +488,8 @@ pub struct BotConfigView {
     /// 终稿自检侧调模型条目 id 原样透传（None = 自检在主循环内跑；Some =
     /// 独立小请求打该模型库条目；条目解析失败回落主循环路径并审计）
     pub selfcheck_model_id: Option<String>,
+    /// 语音操控模型条目 id 原样透传（None = 语音跟随主模型）
+    pub voice_model_id: Option<String>,
     /// 当前生效的触发词表原样透传（None 也要有值——回落成内置默认表给前端
     /// 展示，设置页编辑的是「当前生效表」而不是「与内置的差量」）
     pub guard_claim_keywords: Vec<String>,

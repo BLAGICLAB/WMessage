@@ -25,6 +25,7 @@ mod selfcheck;
 mod subagent;
 mod summary;
 mod system;
+mod voice;
 
 pub(crate) use consolidate::CONSOLIDATE_PROMPT;
 pub(crate) use execute::{EXECUTE_SYSTEM_PROMPT, STEPWISE_ADDENDUM};
@@ -40,6 +41,7 @@ pub(crate) use subagent::{
 };
 pub(crate) use summary::{COMPACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT};
 pub(crate) use system::SYSTEM_PROMPT;
+pub(crate) use voice::VOICE_SYSTEM_PROMPT;
 
 #[cfg(test)]
 mod tests {
@@ -50,6 +52,7 @@ mod tests {
     fn all() -> Vec<(&'static str, String)> {
         vec![
             ("SYSTEM_PROMPT", SYSTEM_PROMPT),
+            ("VOICE_SYSTEM_PROMPT", VOICE_SYSTEM_PROMPT),
             ("SUMMARY_SYSTEM_PROMPT", SUMMARY_SYSTEM_PROMPT),
             ("COMPACT_SYSTEM_PROMPT", COMPACT_SYSTEM_PROMPT),
             ("SELFCHECK_PROMPT", SELFCHECK_PROMPT),
@@ -83,7 +86,7 @@ mod tests {
     #[test]
     fn all_prompts_are_registered_and_non_empty() {
         let all = all();
-        assert_eq!(all.len(), 22, "prompt 清单与实际常量数不一致（新增请登记）");
+        assert_eq!(all.len(), 23, "prompt 清单与实际常量数不一致（新增请登记）");
         for (name, p) in &all {
             assert!(
                 p.chars().count() >= 30,

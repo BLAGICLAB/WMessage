@@ -23,9 +23,7 @@ use crate::bot_slash::{bot_get_enabled, StopGuard};
 use crate::error::{CommandError, CommandResult};
 use crate::intent_router::RouteAction;
 use crate::prompt_builder::{PromptSlot, SystemPromptBuilder};
-use crate::prompts::{
-    COMPACT_SYSTEM_PROMPT, EXECUTE_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT, SYSTEM_PROMPT,
-};
+use crate::prompts::{COMPACT_SYSTEM_PROMPT, EXECUTE_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -262,7 +260,7 @@ pub(crate) async fn bot_chat_entry(
         let Some(sid) = session_id.as_deref() else {
             crate::voice::discard_tracked_turn(turn_id);
             return Err(CommandError::Internal(
-                "语音操控需要一个聊天会话：当前没有选中会话。".into(),
+                "语音操控需要一个语音会话：未解析到语音会话 id。".into(),
             ));
         };
         // 命令层守卫先于 begin_vc_turn 挂上：早退（拒绝/异常）也会收掉在途

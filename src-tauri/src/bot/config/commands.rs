@@ -160,6 +160,7 @@ pub async fn bot_get_config(app: AppHandle) -> CommandResult<BotConfigView> {
         python_timeout_secs: cfg.python_timeout_secs,
         final_selfcheck_round_gap: cfg.final_selfcheck_round_gap,
         selfcheck_model_id: cfg.selfcheck_model_id,
+        voice_model_id: cfg.voice_model_id,
         // 回落成内置默认再给前端：设置页编辑的是「当前生效表」，
         // 让它对着空列表编辑会以为内置词都被人删了
         guard_claim_keywords: cfg
@@ -250,6 +251,12 @@ pub(crate) async fn bot_set_config(
     // 侧调模型条目 id：trim + 空串归一 None（设置页清空输入框 = 关闭侧调）
     config.selfcheck_model_id = config
         .selfcheck_model_id
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    // 语音操控模型条目 id：同款 trim + 空串归一 None（未配置 = 跟随主模型）
+    config.voice_model_id = config
+        .voice_model_id
         .take()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());

@@ -1,6 +1,6 @@
 # ACC-P · 语音操控（L2 实机卡）
 
-> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 4 条功能（6-142 ~ 6-145），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-39）。
+> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 5 条功能（6-142 ~ 6-146），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-40）。
 > 判据写法与证据规范见 `docs/ACCEPTANCE-PLAN-2026-10-30.md`；审计事件名取自 `docs/acceptance/event-names.md` 白名单。
 > 数据目录（macOS）：`~/Library/Application Support/com.renshi.wmessage/`。下文的 `<data_dir>` 指该目录；模型目录也可用环境变量 `WMESSAGE_VOICE_MODEL_DIR` 覆盖。
 > 日志检索统一写法：`grep -F "<事件名>" "<data_dir>/bot.log" | tail -20`。
@@ -88,3 +88,23 @@
 - **证据**：浮窗批量字幕截图 + `bot.log` / `bot-ui-step` 事件片段 + 非法批次拒绝文本 + 批次结果工具输出
 - **失败处置**：批次不执行先看总开关与窗口授权开场白；步骤事件缺失先核对 `src-tauri/src/bot_ui/batch.rs` 事件载荷字段；schema 失败跑 `cargo test --lib bot_ui::batch::tests::schema_and_registry_registration_match_batch_contract`
 - **缺口补验**：**L1 已过 + 部分实机（2026-12-25 真实数据目录）**：L1 已过（`bot_ui::batch::tests` 6 例、`useVcPillState.test.ts` 批量字幕）；实机已验证（`docs/realmachine-voice-2026-12-25.md`）：语音「看新闻」轮触发 2 次 `ui_batch`——批 1 两步（`activate_window` + `ui_scroll`）经确认后 2/2 完成，录屏 part-024 20.9s 帧见浮窗「批量操作 1/2：切换窗口…」；批 2 首步 `ui_click` 目标「不用了」找不到被拒，第 2 步 `skipped`（已执行 1 步），验证首错即停与余步 skipped；仍待实机：非法批次（13 步/未知 action/换行/缺 windowId）整批预检拒绝、仅保留最后执行步骤截图、`bot-ui-step` 前端事件运行时观测（L1 背书）。
+
+### ACC-P-40 · 语音操控独立 Agent 身份与独立会话
+
+- **SPEC**：6-146
+- **层级**：L1+L2（L1 自动化 + L2 实机）
+- **前置**：语音操控与 UI 自动化总开关已开、语音模型就绪；准备模型库条目与一份可写 `voiceModelId` 的 `bot-config.json`
+- **步骤**：
+  1. 只开语音操控（不打开任何聊天会话），按热键说一条桌面指令：确认识别后自动创建或复用独立语音会话（标题「语音操控」，库中 `bot_sessions.session_kind='voice'`），聊天列表不出现该会话，当前聊天会话不被占用或污染；10 分钟空闲内重复语音复用同一会话，超时或会话行被删后下一次语音新建。
+  2. 语音回合观察模型可用工具：只有桌面组 + `ask_user` / `get_current_time` / `activate_tools`；文件/网络/任务/子 agent 类工具与 MCP 工具不在 schema 里，强行下发也被范围闸拒绝（`vc.scope_denied`）。打开聊天工具休眠组开关时，语音桌面工具仍可直接调用。
+  3. 让语音会话执行两步桌面操作：确认模型按「看后动、一步一动作」走（多步用 `ui_batch`）、回复简短纯文本；语音请求里不出现聊天记忆/摘要/技能清单/计划/子 agent 摘要；历史只带最近 10 条且以用户消息开头。
+  4. 在 `bot-config.json` 设置 `voiceModelId` 为模型库中已验证可用的条目并发起一次语音：`bot.log` 出现 `voice.model_override`，请求改走该模型；再改成不存在的 id 或未验证厂商条目：`bot.log` 分别出现 `voice.model_resolve_failed` / `voice.model_vendor_not_verified`，语音回退主模型仍能完成；设置页保存一次配置后磁盘 `voiceModelId` 不被清掉。
+  5. 普通聊天会话发消息：仍走聊天档（`SYSTEM_PROMPT`、记忆/摘要/技能/计划照旧），且不会因为存在语音会话而串历史。
+- **判据**：
+  1. 【可核对】语音档提示词与工具面：`cargo test --lib bot::agent_profile`、`cargo test --lib prompts::voice`、`cargo test --lib bot::registry::registry_tests`、`cargo test --lib bot::registry::groups` 通过；`grep -n "VOICE_SYSTEM_PROMPT" src-tauri/src/prompts/voice.rs src-tauri/src/bot/agent_profile.rs src-tauri/src/bot_chat/flow.rs` 命中。
+  2. 【可核对】语音会话独立：`cargo test --lib db::bot_sessions`、`cargo test --lib db::tests::pragmas`、`cargo test --lib vc::runner` 通过（`session_kind='voice'` 持久化且不进聊天列表、旧库补列幂等、空闲窗口复用与轮换）；`grep -n "vc_voice_session" src-tauri/src/startup/commands.rs src-tauri/src/vc/runner.rs src/components/VoiceControl/useVcVoiceSend.ts` 命中。
+  3. 【可核对】语音模型覆盖：`cargo test --lib bot_model_loop::shell::voice_model_tests` 通过；`grep -n "voice.model_override\|voice.model_resolve_failed\|voice.model_vendor_not_verified" src-tauri/src/bot_model_loop/shell.rs` 命中；设置保存保留 `voiceModelId` 由 `cargo test --lib bot::config::commands` 覆盖。
+  4. 【可核对】前端语音发送不依赖聊天会话：`npx vitest run src/components/ChatPanel/ChatPanel.voice.test.tsx` 通过（独立会话发送、未开聊天会话也可发、会话准备失败 `no_session`、并发 `busy`、后端 `busy`、抛错 `failed`、旧载荷忽略）。
+- **证据**：`bot.log` 事件 grep（`voice.model_override` 等）+ 语音会话行（`session_kind='voice'`）与聊天列表对比截图 + 语音/聊天请求日志对比 + `bot-config.json` 保留 `voiceModelId` 片段
+- **失败处置**：语音工具面没收窄先看 `bot/registry/schemas.rs` 的 `tools_json_for` 与 `agent_profile.rs`；语音串到聊天会话先查前端是否走 `useVcVoiceSend.ts` 的 `vc_voice_session`；模型覆盖没生效先看 `bot.log` 三条 `voice.model_*` 事件与模型库条目厂商是否已验证
+- **缺口补验**：**L1 已过**（`bot::agent_profile`、`prompts::voice`、`bot::registry::registry_tests`、`bot::registry::groups`、`bot_model_loop::shell::voice_model_tests`、`db::bot_sessions`、`db::tests::pragmas`、`vc::runner`、`ChatPanel.voice.test.tsx`）；缺实机：真实语音轮走独立会话与 `voiceModelId` 覆盖、聊天列表隐藏与 10 分钟轮换观察

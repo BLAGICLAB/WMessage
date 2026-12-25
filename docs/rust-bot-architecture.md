@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 405 个文件、约 18.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 407 个文件、约 18.3 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (232) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (233) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (328)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -135,11 +135,12 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (888)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (886)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （bot_chat 接收可选 voiceTurnId：会话守卫后先 begin_vc_turn、
 │                        绑定在途语音回合，再落用户行）
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
-│   ├── bot_chat/flow.rs (945)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入
+│   ├── bot_chat/flow.rs (983)   聊天主流程：bot_chat_inner 主体 + 技能路由 + ChatGuard 防重入；
+│   │                      按 AgentProfile 切换提示/历史窗口/记忆与计划等聊天装配
 │   │                         （请求装配时取语音屏幕上下文并注入，截图并进末条消息）
 │   ├── bot_chat/exec.rs (575)   任务执行面：批量执行 + ExecGuard + run_task_in_chat 全链路
 │   ├── bot_chat/media.rs (165)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引
@@ -158,6 +159,7 @@ src-tauri/src/
 │   │                     子 agent 通用段/research·coder·general 三 profile/收尾
 │   │                     JSON schema 提示；镜像资产 docs/prompts/subagent/
 │   prompts/system.rs       SYSTEM_PROMPT（主聊天规则底座 + 安全红线）
+│   prompts/voice.rs        VOICE_SYSTEM_PROMPT（语音操控专用短提示：看后动、分步执行、只做桌面事、简短回复）
 │   prompts/summary.rs      SUMMARY_SYSTEM_PROMPT（截断即摘要 ≤200 字）/ COMPACT_SYSTEM_PROMPT（/compact ≤300 字）
 │   prompts/execute.rs      EXECUTE_SYSTEM_PROMPT（任务卡执行）/ STEPWISE_ADDENDUM（逐步执行附加段）
 │   prompts/planner.rs      PLANNER_PROMPT / REPLANNER_PROMPT（bot_plan 动态计划，只输出 JSON）
@@ -175,7 +177,8 @@ src-tauri/src/
 │   │                                    tool_call 增量累积 / token usage 归一
 │   ├── bot_model_loop/core.rs (1319)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）
-│   ├── bot_model_loop/shell.rs (665)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps）
+│   ├── bot_model_loop/shell.rs (869)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
+│   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
 │   ├── bot_model_loop/guard.rs (727)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
@@ -202,11 +205,13 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (198)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (199)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
 │                        守卫，族内互引豁免）
+├── bot/agent_profile.rs (210) Agent 身份档（Chat / Voice）：提示词选择、聊天上下文开关、
+│                        工具放行范围、历史窗口裁剪；语音会话由 vc::is_vc_session 判档
 ├── bot/params.rs        参数表（缩表版）：只剩仍有卡外消费者的三行（Python 超时 /
 │                        痕迹保留期 / 记忆抽取限频），bot_effective_params 命令供
 │                        数据管理卡 / 记忆区 / Python 确认框取数；Agent 运行参数全
@@ -223,7 +228,8 @@ src-tauri/src/
 ├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1389)  73 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call，
+│   ├── bot/registry/schemas.rs (1409)  73 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
+│   │                                    语音档按 AgentProfile 收窄工具清单且不挂 MCP，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属工具见 SUBAGENT_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
 │   ├── bot/registry/handlers.rs (620)   73 个 call_* 一行转发（ToolCtx + args → 工具实现）
@@ -232,7 +238,7 @@ src-tauri/src/
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1275)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1329)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
 ├── bot/dispatch.rs (1187)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
@@ -398,9 +404,9 @@ src-tauri/src/
 │   ├── bot/config/types.rs  ApiProvider / PermMode / KeySlot
 │   ├── bot/config/io.rs    配置读写 + 默认值 + read_memory_control（U15 记忆开关轻量读取）
 │   ├── keyring.rs        API key 走系统 keyring
-│   ├── bot/config/commands.rs (736)  bot_get_config / bot_set_config
-│   ├── bot/config/commands/sanitize.rs (187)  配置落盘清洗 / 保留字段回填 / 厂商验证失效 / 参数钳制
-│   ├── bot/config/commands/preserve_tests.rs (198)  保存回填与厂商校验失效单测
+│   ├── bot/config/commands.rs (743)  bot_get_config / bot_set_config
+│   ├── bot/config/commands/sanitize.rs (188)  配置落盘清洗 / 保留字段回填 / 厂商验证失效 / 参数钳制
+│   ├── bot/config/commands/preserve_tests.rs (201)  保存回填与厂商校验失效单测
 │   ├── bot/config/commands/test_connection_tests.rs (20)  连接测试结果序列化单测
 │   ├── bot/config/commands/boot_keychain_off_main_thread_tests.rs (69)  钥匙串读离主线程源码守卫
 │   ├── bot/config/commands/tool_rule_sanitize_tests.rs (34)  tool_rules 清洗单测
@@ -506,7 +512,7 @@ src-tauri/src/
 │       │                          wait 策略 / 摘要注入位置
 │       ├── orchestrator_tests/outcome.rs (640) 收尾契约与摘要：机器判据 / digest 幂等 / 汇报轮顺序 /
 │       │                          包装渲染
-│       └── orchestrator_tests/spawn.rs (1256) 派发与并发闸：建行 / 幂等 / 队列位次
+│       └── orchestrator_tests/spawn.rs (1257) 派发与并发闸：建行 / 幂等 / 队列位次
 ├── bot_artifacts.rs     产物登记：link_file_to_task → 收尾按 TaskExecOrigin 分流 →
 │                        落「通知中心」artifact_bind 消息（原 artifact-batch-ready 挂件弹窗已下线）→
 │                        通知页勾选 → confirm_artifact_batch 落库 + notif_resolve_artifact 回写
@@ -580,10 +586,11 @@ src-tauri/src/
 │   │                 （voice-blocklist.json；vc_blocklist_get / vc_blocklist_set）
 │   ├── vc/trace_shots.rs (202) 动作留痕截图（AI_Gen_Files/wm-ui-*.png）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear）
-│   └── vc/runner.rs (256) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
+│   └── vc/runner.rs (387) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
 │                     装配屏幕上下文（树文本 + 尽力截图）→ 登记语音会话 → 清零动作预算 →
 │                     暂存截图与上下文文本（无外部前台窗口跳过上下文并说明）；Err 零副作用，
-│                     guard Drop 注销会话并清两槽
+│                     guard Drop 注销会话并清两槽；vc_voice_session 独立语音会话（10 分钟空闲
+│                     复用/轮换，session_kind='voice'，不进聊天列表）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
 │   ├── voice/mod.rs (1396) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
@@ -1002,7 +1009,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 405 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 407 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1017,6 +1024,7 @@ flowchart TD
 - `audit/tests.rs`
 - `bing.rs`
 - `bot.rs`
+- `bot/agent_profile.rs`
 - `bot/gate/auto_classifier.rs`
 - `bot/gate/mod.rs`
 - `bot/instructions.rs`
@@ -1402,6 +1410,7 @@ flowchart TD
 - `prompts/subagent.rs`
 - `prompts/summary.rs`
 - `prompts/system.rs`
+- `prompts/voice.rs`
 
 ### `py/`
 - `py/ast.rs`

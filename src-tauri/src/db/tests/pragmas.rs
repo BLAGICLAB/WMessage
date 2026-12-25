@@ -153,3 +153,43 @@ fn open_db_calls_ensure_onion_config_columns() {
         "open_db 里必须调 ensure_onion_config_columns——定义了没人调等于没有"
     );
 }
+
+/// 老库没有 session_kind 列时必须补上，既有行默认归为 'chat'
+#[test]
+fn ensure_session_kind_column_adds_column_to_legacy_bot_sessions() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE bot_sessions (
+             id         TEXT PRIMARY KEY,
+             title      TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             is_subagent INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT INTO bot_sessions (id, title, created_at, updated_at, is_subagent)
+           VALUES ('legacy', '旧会话', 1, 1, 0);",
+    )
+    .unwrap();
+    migrations::ensure_session_kind_column(&conn).unwrap();
+    let kind: String = conn
+        .query_row(
+            "SELECT session_kind FROM bot_sessions WHERE id = 'legacy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "chat", "存量会话补列后必须归为 chat");
+    // 幂等：每次 open_db 都会走这一遍，重复补列不得报错
+    migrations::ensure_session_kind_column(&conn).unwrap();
+}
+
+/// 接线守卫：open_db 必须真的调 ensure_session_kind_column
+#[test]
+fn open_db_calls_ensure_session_kind_column() {
+    let src = include_str!("../mod.rs");
+    let needle = concat!("ensure_session_", "kind_column(");
+    assert!(
+        src.contains(needle),
+        "open_db 里必须调 ensure_session_kind_column——定义了没人调等于没有"
+    );
+}

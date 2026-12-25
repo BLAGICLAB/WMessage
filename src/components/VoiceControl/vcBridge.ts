@@ -5,10 +5,7 @@ import { emitTo } from "@tauri-apps/api/event";
  *  turnId 用于浮窗丢弃迟到旧事件；payload 结构与 useVcPillState 的订阅一致。 */
 const VC_PILL_WINDOW_LABEL = "vc-pill";
 
-type VcTurnRejectReason = "exec_watch" | "busy" | "no_session";
-
-/** 主窗口把一轮语音指令交给聊天发送链时携带的标识 */
-export type VcVoiceTurn = { turnId: string; text: string };
+type VcTurnRejectReason = "busy" | "no_session";
 
 export type VcTurnAcceptedPayload = {
   turnId: string;

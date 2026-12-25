@@ -8,9 +8,15 @@
 //!
 //! 返回的 guard 由聊命令持有到回合结束：Drop 注销语音会话，并清掉发送链
 //! 没取走的截图 / 屏幕上下文槽（错误路径不遗漏）。
+//!
+//! 另一个入口是 `vc_voice_session`：给前端取一条独立语音会话（`session_kind =
+//! 'voice'`，不进聊天会话列表），空闲窗口内复用、超时轮换；语音回合的会话 id
+//! 来自这里，而不是当前聊天会话。
 
+use std::sync::{Mutex, OnceLock};
 use tauri::AppHandle;
 
+use crate::error::{CommandError, CommandResult};
 use crate::vc::context;
 
 /// 一轮语音指令的在册守卫：活着 = 语音会话口径生效（范围闸 / 预算 /
@@ -84,6 +90,86 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
         ],
     );
     Ok(VcTurnGuard(session_id.to_string()))
+}
+
+/// 语音会话空闲轮换窗口：同一条语音会话闲置超过它，下一条指令开新会话
+/// （语音是短交互，旧上下文不该一直带着；旧会话行仍留在库里）。
+const VOICE_SESSION_IDLE_MS: i64 = 10 * 60 * 1000;
+
+/// 进程级当前语音会话槽：会话 id + 最近一次取用时刻（epoch ms）
+struct VoiceSessionSlot {
+    id: String,
+    last_used_ms: i64,
+}
+
+static VOICE_SESSION_SLOT: OnceLock<Mutex<Option<VoiceSessionSlot>>> = OnceLock::new();
+
+fn voice_session_slot() -> &'static Mutex<Option<VoiceSessionSlot>> {
+    VOICE_SESSION_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// 语音会话选择（纯逻辑 + 两个 I/O 闭包，单测锚点）：
+/// 槽里有会话、未过空闲窗口、且库里行还在 → 复用；否则新建并占槽。
+fn select_voice_session(
+    slot: &mut Option<VoiceSessionSlot>,
+    now_ms: i64,
+    exists: impl Fn(&str) -> bool,
+    create: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if let Some(s) = slot.as_mut() {
+        if now_ms.saturating_sub(s.last_used_ms) < VOICE_SESSION_IDLE_MS && exists(&s.id) {
+            s.last_used_ms = now_ms;
+            return Ok(s.id.clone());
+        }
+    }
+    let id = create()?;
+    *slot = Some(VoiceSessionSlot {
+        id: id.clone(),
+        last_used_ms: now_ms,
+    });
+    Ok(id)
+}
+
+/// 取当前语音会话（独立 `session_kind='voice'` 会话行）：空闲窗口内复用，
+/// 否则新建。前端每条语音转录先调它拿会话 id，再以该会话发起 `bot_chat`。
+#[tauri::command]
+pub async fn vc_voice_session(app: AppHandle) -> CommandResult<String> {
+    let now = crate::db::now_ms();
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = crate::db::open_db(&app).map_err(CommandError::from)?;
+        let _g =
+            crate::db::lock::lock_or_recover(&crate::db::DB_WRITE_LOCK, "vc::runner DB_WRITE_LOCK");
+        let id = {
+            let mut slot = voice_session_slot()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            select_voice_session(
+                &mut slot,
+                now,
+                |sid| {
+                    conn.query_row(
+                        "SELECT 1 FROM bot_sessions WHERE id = ?1 AND session_kind = 'voice'",
+                        [sid],
+                        |_| Ok(()),
+                    )
+                    .is_ok()
+                },
+                || {
+                    crate::db::bot_session_create_voice_inner(&conn, Some("语音操控".into()))
+                        .map(|s| s.id)
+                },
+            )
+            .map_err(CommandError::DbError)?
+        };
+        conn.execute(
+            "UPDATE bot_sessions SET updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![now, id],
+        )
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("语音会话线程 join 失败：{e}")))?
 }
 
 #[cfg(test)]
@@ -208,6 +294,51 @@ mod tests {
             inject_call.contains("vc_screen.as_deref()"),
             "build_injection 必须接收屏幕上下文"
         );
+    }
+
+    /// 语音会话选择：窗口内且行在 → 复用；行被删 / 超空闲窗口 → 新建；
+    /// 恰好到窗口边界算超时（严格小于才复用）
+    #[test]
+    fn select_voice_session_reuses_then_rotates_on_idle_or_missing_row() {
+        let mut slot: Option<VoiceSessionSlot> = None;
+        let created = std::cell::Cell::new(0usize);
+        let create = || {
+            let n = created.get() + 1;
+            created.set(n);
+            Ok::<String, String>(format!("v{n}"))
+        };
+        let t0 = 1_000_000i64;
+        let first = select_voice_session(&mut slot, t0, |_| true, create).unwrap();
+        assert_eq!(first, "v1");
+        assert_eq!(created.get(), 1);
+
+        // 空闲窗口内 + 行还在 → 复用，不新建
+        let t1 = t0 + VOICE_SESSION_IDLE_MS - 1;
+        let again = select_voice_session(&mut slot, t1, |sid| sid == "v1", create).unwrap();
+        assert_eq!(again, "v1");
+        assert_eq!(created.get(), 1, "窗口内复用不得新建会话");
+
+        // 行不见了（库被清/删除）→ 立刻新建
+        let second = select_voice_session(&mut slot, t1 + 1, |_| false, create).unwrap();
+        assert_eq!(second, "v2");
+        assert_eq!(created.get(), 2);
+
+        // 恰好到空闲窗口边界 → 新建（严格小于才复用）
+        let t2 = t1 + 1 + VOICE_SESSION_IDLE_MS;
+        let third = select_voice_session(&mut slot, t2, |_| true, create).unwrap();
+        assert_eq!(third, "v3");
+        assert_eq!(created.get(), 3);
+
+        // 新建失败返回 Err，不把半成品写进槽；下一次成功调用再建新会话
+        let t3 = t2 + VOICE_SESSION_IDLE_MS + 1;
+        let fail = || Err::<String, String>("db down".into());
+        assert!(
+            select_voice_session(&mut slot, t3, |_| true, fail).is_err(),
+            "新建失败必须原样上抛"
+        );
+        let fourth = select_voice_session(&mut slot, t3 + 1, |_| true, create).unwrap();
+        assert_eq!(fourth, "v4");
+        assert_eq!(created.get(), 4);
     }
 
     /// 空转录直接拒绝，且不留任何登记（Err 路径零副作用）

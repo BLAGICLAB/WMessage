@@ -61,9 +61,11 @@ pub async fn bot_sessions_load(app: AppHandle) -> CommandResult<Vec<BotSession>>
                 // 子 agent 会话不列出：它是内部执行标识（tool_guard 的闸与流式路由
                 // 都以 session id 为键），对用户只以聊天内嵌的子 agent 区域呈现。
                 // 一堆执行现场混进对话列表会把真正的对话淹掉。
+                // 语音操控会话（session_kind='voice'）同样不进聊天会话列表：
+                // 它是独立的语音档执行会话，消息与上下文和聊天互不混用。
                 // 过滤的代价：载荷里的 is_subagent 位恒为 false（见字段注释）
                 "SELECT id, title, created_at, updated_at, is_subagent FROM bot_sessions \
-                 WHERE is_subagent = 0 ORDER BY updated_at DESC",
+                 WHERE is_subagent = 0 AND session_kind = 'chat' ORDER BY updated_at DESC",
             )
             .map_err(|e| CommandError::DbError(e.to_string()))?;
         let rows = stmt
@@ -89,7 +91,7 @@ pub fn bot_session_create_inner(
     conn: &rusqlite::Connection,
     title: Option<String>,
 ) -> Result<BotSession, String> {
-    bot_session_create_with_kind_inner(conn, title, false)
+    bot_session_create_with_kind_inner(conn, title, false, "chat")
 }
 
 /// 子 agent 执行会话创建（U20D 批 5）：is_subagent=1 结构化标记——
@@ -99,13 +101,23 @@ pub fn bot_session_create_subagent_inner(
     conn: &rusqlite::Connection,
     title: Option<String>,
 ) -> Result<BotSession, String> {
-    bot_session_create_with_kind_inner(conn, title, true)
+    bot_session_create_with_kind_inner(conn, title, true, "chat")
+}
+
+/// 语音操控会话创建：独立会话行（session_kind='voice'，不进聊天会话列表）。
+/// 语音档的提示 / 工具面 / 模型覆盖都以这条会话 id 为准。
+pub fn bot_session_create_voice_inner(
+    conn: &rusqlite::Connection,
+    title: Option<String>,
+) -> Result<BotSession, String> {
+    bot_session_create_with_kind_inner(conn, title, false, "voice")
 }
 
 fn bot_session_create_with_kind_inner(
     conn: &rusqlite::Connection,
     title: Option<String>,
     is_subagent: bool,
+    session_kind: &str,
 ) -> Result<BotSession, String> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let now = crate::db::now_ms();
@@ -114,8 +126,9 @@ fn bot_session_create_with_kind_inner(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "新对话".into());
     conn.execute(
-        "INSERT INTO bot_sessions (id, title, created_at, updated_at, is_subagent) VALUES (?1, ?2, ?3, ?3, ?4)",
-        rusqlite::params![id, title, now, is_subagent as i64],
+        "INSERT INTO bot_sessions (id, title, created_at, updated_at, is_subagent, session_kind) \
+         VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+        rusqlite::params![id, title, now, is_subagent as i64, session_kind],
     )
     .map_err(|e| e.to_string())?;
     Ok(BotSession {
@@ -321,7 +334,8 @@ mod tests {
                 title       TEXT NOT NULL,
                 created_at  INTEGER NOT NULL,
                 updated_at  INTEGER NOT NULL,
-                is_subagent INTEGER NOT NULL DEFAULT 0
+                is_subagent INTEGER NOT NULL DEFAULT 0,
+                session_kind TEXT NOT NULL DEFAULT 'chat'
             );",
         )
         .unwrap();
@@ -348,6 +362,44 @@ mod tests {
         assert!(
             window.contains("WHERE is_subagent = 0"),
             "会话列表必须过滤掉子 agent 会话：{window}"
+        );
+        assert!(
+            window.contains("session_kind = 'chat'"),
+            "会话列表必须过滤掉语音操控会话：{window}"
+        );
+    }
+
+    /// 语音会话行：session_kind='voice' 且 is_subagent=0；聊天列表查询只返回
+    /// 普通会话（语音会话不进侧栏）
+    #[test]
+    fn voice_session_kind_persists_and_is_hidden_from_chat_list() {
+        let conn = mem_db();
+        let voice = bot_session_create_voice_inner(&conn, Some("语音操控".into())).unwrap();
+        let chat = bot_session_create_inner(&conn, Some("普通会话".into())).unwrap();
+        let kind_of = |id: &str| -> String {
+            conn.query_row(
+                "SELECT session_kind FROM bot_sessions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(kind_of(&voice.id), "voice");
+        assert_eq!(kind_of(&chat.id), "chat");
+        assert!(!voice.is_subagent, "语音会话不是子 agent 会话");
+        let listed: Vec<String> = conn
+            .prepare(
+                "SELECT id FROM bot_sessions \
+                 WHERE is_subagent = 0 AND session_kind = 'chat' ORDER BY updated_at DESC",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            listed.contains(&chat.id) && !listed.contains(&voice.id),
+            "聊天会话列表只列 chat 会话，语音会话不出现：{listed:?}"
         );
     }
 

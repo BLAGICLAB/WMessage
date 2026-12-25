@@ -44,6 +44,7 @@ import { useChatHistory } from "./useChatHistory";
 import { useChatStream } from "./useChatStream";
 import { useChatSessionActions } from "./useChatSessionActions";
 import { useChatSend } from "./useChatSend";
+import { useVcVoiceSend } from "../VoiceControl/useVcVoiceSend";
 
 /** 模型下拉条目集合协议：types.ModelItem 的来源协议收窄用 */
 type Props = {
@@ -306,22 +307,9 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     // running/queued——派发方会话里既看不到刚跑完的，也看不到刚派出的
     refreshSubagentsRef.current();
   });
-  // 语音操控：内核识别完成 → 转录文本作为一条指令直接发送（当前会话）。
-  // useTauriListen 只在挂载订阅一次，handler 捕获首次渲染的闭包（那时
-  // sessionId 为空）；经 ref 调最新 sendText，选过会话 / 收过消息后仍生效
-  const sendTextRef = useRef<(turnId: string, text: string) => void>(
-    () => {},
-  );
-  useTauriListen<{ turnId?: unknown; text?: unknown }>(
-    "vc-transcript-ready",
-    (payload) => {
-      if (!payload || typeof payload !== "object") return;
-      const { turnId, text } = payload;
-      if (typeof turnId !== "string" || !turnId) return;
-      if (typeof text !== "string") return;
-      void sendTextRef.current(turnId, text);
-    },
-  );
+  // 语音操控：内核识别完成 → 转录文本经独立语音会话发送（语音执行档），
+  // 不借用当前聊天会话、不动聊天面板状态
+  useVcVoiceSend();
   useTauriListen<{ sessionId: string; text: string }>("bot-chat-report", (payload) => {
     if (payload.sessionId !== sessionIdRef.current) return;
     setMessages((prev) => {
@@ -737,7 +725,6 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     removeMessage,
     retryTurn,
     send,
-    sendText,
     setEffortForSession,
   } = useChatSend({
     addHint,
@@ -767,7 +754,6 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
     setSessions,
     stopCurrent,
   });
-  sendTextRef.current = sendText;
 
   // 回合级回滚（D-1 三态恢复）：锚点 = 该回复向上最近的用户行；弹层三态由
   // 用户选，文件侧逐条漂移闸核对、消息侧走真源 drop（bot-msg-dropped 投影）
