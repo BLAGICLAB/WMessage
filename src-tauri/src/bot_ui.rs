@@ -449,22 +449,61 @@ async fn trace_shot<R: tauri::Runtime>(app: &AppHandle<R>, tag: &str) -> Option<
     }
 }
 
+/// 语音会话动作后反馈结果：树语义差分 + 内存截图 + 降级/额度说明。
+struct VcActionFeedback {
+    diff: String,
+    inline_images: Vec<Vec<u8>>,
+    notes: Vec<String>,
+}
+
+impl VcActionFeedback {
+    fn empty() -> Self {
+        Self {
+            diff: String::new(),
+            inline_images: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// 把差分 / 说明 / 附图提示并进结果文本，返回内存图片（供 ToolResult 构造）。
+    fn apply(self, out: &mut String) -> Vec<Vec<u8>> {
+        if !self.diff.is_empty() {
+            out.push('\n');
+            out.push_str(self.diff.trim_end());
+        }
+        for note in &self.notes {
+            out.push('\n');
+            out.push_str(note);
+        }
+        if !self.inline_images.is_empty() {
+            out.push_str("\n动作后窗口截图已附，请用视觉核对执行结果。");
+        }
+        self.inline_images
+    }
+
+    fn finish(self, text: String) -> ToolResult {
+        let mut out = text;
+        let inline_images = self.apply(&mut out);
+        ToolResult::ok(out, Vec::new()).with_inline_images(inline_images)
+    }
+}
+
 /// 语音会话的动作后反馈（docs/VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md
-/// §4.1）：树语义差分优先——差分文本比一张截图
-/// 便宜一个量级，模型直接拿到「点了之后界面上什么变了」；树看不出变化（纯
-/// 视觉变化或动作没生效）才补 settle 终帧截图（落 AI_Gen_Files，路径进
-/// images 给模型视觉确认）。普通聊天（vc=false）零开销，行为与批 1 一致。
-/// pre_tree 是动作前的树快照（动作后重读一棵与它 diff）。
+/// §4.1）：树语义差分 + settle 终帧截图（内存直传，不落盘）。
+/// 模型能看图且本轮张数未用尽时总是附图（差分文本同时保留）；不能看图或额度
+/// 用尽只给差分文本。普通聊天（vc=false）零开销，行为与批 1 一致。
+/// pre_tree 是动作前的树快照（动作后重读一棵与它 diff；None 跳过差分只取终帧）。
 async fn vc_action_feedback<R: tauri::Runtime>(
     app: &AppHandle<R>,
     vc: bool,
+    session_id: Option<&str>,
     window_id: &str,
     app_name: &str,
     title: &str,
     pre_tree: Option<Vec<UiNode>>,
-) -> (String, Vec<String>) {
+) -> VcActionFeedback {
     if !vc {
-        return (String::new(), Vec::new());
+        return VcActionFeedback::empty();
     }
     // 反馈同样受遮蔽名单约束：动作期间名单可能被改/切到名单内应用，
     // 命中就不再读树、不再截图
@@ -479,22 +518,49 @@ async fn vc_action_feedback<R: tauri::Runtime>(
             ],
         );
         log::warn!(target: "bot_ui", "动作反馈被遮蔽名单拦截：{msg}");
-        return (String::new(), Vec::new());
+        return VcActionFeedback::empty();
     }
-    let post = crate::vc::context::snapshot_tree(window_id).await;
-    let (diff, png) =
-        crate::vc::context::action_feedback(window_id, title, pre_tree.as_deref(), post.as_deref())
-            .await;
-    let mut images = Vec::new();
-    if let Some(png) = png {
-        if let Ok(dir) = crate::db::gen_dir(app) {
-            let path = dir.join(format!("wm-ui-vc-settle-{}.png", crate::db::now_ms()));
-            if std::fs::write(&path, &png).is_ok() {
-                images.push(path.display().to_string());
-            }
+    let (decision, cached) = crate::vc::model::ensure_voice_shot_decision(app, session_id).await;
+    let mut notes = Vec::new();
+    if !decision.attach && !cached {
+        if let Some(detail) = decision.detail.as_deref() {
+            notes.push(format!(
+                "〔视觉降级〕{detail}。请只依据控件树文本定位控件，不要假设能看到截图。"
+            ));
         }
     }
-    (diff, images)
+    let post = if pre_tree.is_some() {
+        crate::vc::context::snapshot_tree(window_id).await
+    } else {
+        None
+    };
+    let shot_budget = decision.attach && crate::vc::action_shot_available(session_id);
+    if decision.attach && !shot_budget {
+        notes.push(format!(
+            "（本轮动作后截图已达上限（{} 张），不再附图，可继续依据控件树文本操作）",
+            crate::bot::constants::VC_MAX_ACTION_SHOTS_PER_TURN
+        ));
+    }
+    let (diff, png) = crate::vc::context::action_feedback(
+        window_id,
+        title,
+        pre_tree.as_deref(),
+        post.as_deref(),
+        shot_budget,
+    )
+    .await;
+    let mut inline_images = Vec::new();
+    if let Some(png) = png {
+        match crate::vc::consume_action_shot(session_id) {
+            Ok(()) => inline_images.push(png),
+            Err(msg) => notes.push(format!("（{msg}）")),
+        }
+    }
+    VcActionFeedback {
+        diff,
+        inline_images,
+        notes,
+    }
 }
 
 // ── 工具 ───────────────────────────────────────────────────────────────────
@@ -556,8 +622,13 @@ pub async fn tool_list_windows<R: tauri::Runtime>(app: &AppHandle<R>, _args: &st
     }
 }
 
-/// activate_window：把窗口切到前台
-pub async fn tool_activate_window<R: tauri::Runtime>(app: &AppHandle<R>, args: &str) -> ToolResult {
+/// activate_window：把窗口切到前台（语音会话可选在置前后附一张稳定帧供核对）
+pub async fn tool_activate_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    args: &str,
+    session_id: Option<&str>,
+    feedback: bool,
+) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
     }
@@ -590,7 +661,18 @@ pub async fn tool_activate_window<R: tauri::Runtime>(app: &AppHandle<R>, args: &
                     crate::bot::truncate_for_log(&w.title, 80)
                 ),
             );
-            ToolResult::ok(format!("已激活窗口：{}（{}）", w.title, w.app), Vec::new())
+            let vc = crate::vc::is_vc_session(session_id);
+            let fb = vc_action_feedback(
+                app,
+                vc && feedback,
+                session_id,
+                &window_id,
+                &w.app,
+                &w.title,
+                None,
+            )
+            .await;
+            fb.finish(format!("已激活窗口：{}（{}）", w.title, w.app))
         }
         Err(e) => ToolResult::error(format!("激活窗口失败：{e}"), Vec::new()),
     }
@@ -677,6 +759,7 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
+    feedback: bool,
 ) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
@@ -734,8 +817,8 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
-    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
-    let pre_tree = if vc {
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天 / 批内步骤零开销）
+    let pre_tree = if vc && feedback {
         crate::vc::context::snapshot_tree(&window_id).await
     } else {
         None
@@ -778,22 +861,17 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
             if let Some(a) = &after {
                 text.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
-            if !vc_diff.is_empty() {
-                text.push('\n');
-                text.push_str(vc_diff.trim_end());
-            }
-            for p in &vc_images {
-                text.push_str(&format!(
-                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
-                ));
-            }
-            if vc_images.is_empty() {
-                ToolResult::ok(text, Vec::new())
-            } else {
-                ToolResult::ok_with_images(text, Vec::new(), vc_images)
-            }
+            let fb = vc_action_feedback(
+                app,
+                vc && feedback,
+                session_id,
+                &window_id,
+                &w.app,
+                &w.title,
+                pre_tree,
+            )
+            .await;
+            fb.finish(text)
         }
         Err(e) => ToolResult::error(format!("点击失败：{e}"), Vec::new()),
     }
@@ -805,6 +883,7 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
+    feedback: bool,
 ) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
@@ -881,8 +960,8 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
-    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
-    let pre_tree = if vc {
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天 / 批内步骤零开销）
+    let pre_tree = if vc && feedback {
         crate::vc::context::snapshot_tree(&window_id).await
     } else {
         None
@@ -934,22 +1013,17 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
             if let Some(a) = &after {
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
-            if !vc_diff.is_empty() {
-                out.push('\n');
-                out.push_str(vc_diff.trim_end());
-            }
-            for p in &vc_images {
-                out.push_str(&format!(
-                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
-                ));
-            }
-            if vc_images.is_empty() {
-                ToolResult::ok(out, Vec::new())
-            } else {
-                ToolResult::ok_with_images(out, Vec::new(), vc_images)
-            }
+            let fb = vc_action_feedback(
+                app,
+                vc && feedback,
+                session_id,
+                &window_id,
+                &w.app,
+                &w.title,
+                pre_tree,
+            )
+            .await;
+            fb.finish(out)
         }
         Err(e) => ToolResult::error(format!("输入失败：{e}"), Vec::new()),
     }
@@ -1027,6 +1101,7 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
+    feedback: bool,
 ) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
@@ -1088,8 +1163,8 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
     if let Err(msg) = crate::vc::consume_mutating(session_id) {
         return ToolResult::denied(msg);
     }
-    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天零开销）
-    let pre_tree = if vc {
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天 / 批内步骤零开销）
+    let pre_tree = if vc && feedback {
         crate::vc::context::snapshot_tree(&window_id).await
     } else {
         None
@@ -1126,22 +1201,17 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
             if let Some(a) = &after {
                 out.push_str(&format!("\n动作后截图：{}", a.display()));
             }
-            let (vc_diff, vc_images) =
-                vc_action_feedback(app, vc, &window_id, &w.app, &w.title, pre_tree).await;
-            if !vc_diff.is_empty() {
-                out.push('\n');
-                out.push_str(vc_diff.trim_end());
-            }
-            for p in &vc_images {
-                out.push_str(&format!(
-                    "\n动作后窗口截图（界面树无变化，已附供视觉确认）：{p}"
-                ));
-            }
-            if vc_images.is_empty() {
-                ToolResult::ok(out, Vec::new())
-            } else {
-                ToolResult::ok_with_images(out, Vec::new(), vc_images)
-            }
+            let fb = vc_action_feedback(
+                app,
+                vc && feedback,
+                session_id,
+                &window_id,
+                &w.app,
+                &w.title,
+                pre_tree,
+            )
+            .await;
+            fb.finish(out)
         }
         Err(e) => ToolResult::error(format!("按键失败：{e}"), Vec::new()),
     }
@@ -1157,6 +1227,7 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
     args: &str,
     interactive: bool,
     session_id: Option<&str>,
+    feedback: bool,
 ) -> ToolResult {
     if let Some(t) = gate_enabled(app).await {
         return t;
@@ -1221,6 +1292,13 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
     if let Err(t) = gate_window_unchanged(&window_id, &w) {
         return t;
     }
+    // 语音会话：动作前抓一棵树快照供语义差分（普通聊天 / 批内步骤零开销）
+    let vc = crate::vc::is_vc_session(session_id);
+    let pre_tree = if vc && feedback {
+        crate::vc::context::snapshot_tree(&window_id).await
+    } else {
+        None
+    };
     let dir = direction;
     let wid = window_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -1249,19 +1327,27 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
                     w.app
                 ),
             );
-            ToolResult::ok(
-                format!(
-                    "已{} {} 行（窗口「{}」）",
-                    if dir == crate::ui::UiScrollDirection::Up {
-                        "上滚"
-                    } else {
-                        "下滚"
-                    },
-                    lines,
-                    w.title
-                ),
-                Vec::new(),
+            let base = format!(
+                "已{} {} 行（窗口「{}」）",
+                if dir == crate::ui::UiScrollDirection::Up {
+                    "上滚"
+                } else {
+                    "下滚"
+                },
+                lines,
+                w.title
+            );
+            let fb = vc_action_feedback(
+                app,
+                vc && feedback,
+                session_id,
+                &window_id,
+                &w.app,
+                &w.title,
+                pre_tree,
             )
+            .await;
+            fb.finish(base)
         }
         Err(e) => ToolResult::error(format!("滚动失败：{e}"), Vec::new()),
     }

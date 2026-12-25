@@ -334,6 +334,13 @@ pub const SUBAGENT_STALL_TIMEOUT_SECS: u64 = 600;
 /// 调用安全网紧两个量级——跑飞了要能停。
 pub const VC_MAX_MUTATING_ACTIONS: u32 = 12;
 
+/// 语音会话一轮里动作后反馈截图最多附几张（含批量结束后的终帧）。
+/// 与单张字节上限一起把每轮视觉上下文的内存与 token 开销框住。
+pub const VC_MAX_ACTION_SHOTS_PER_TURN: u32 = 4;
+
+/// 语音会话单张截图的 PNG 字节上限：超过就逐级缩宽重编码，仍超则放弃附图。
+pub const VC_SHOT_MAX_BYTES: usize = 1536 * 1024;
+
 /// 语音回合最长运行时间（秒）：一轮语音指令从发起到强制停止的墙钟预算
 /// （设计口径：一轮最多 12 个改动类动作、最长 3 分钟）。
 pub const VC_TURN_TIMEOUT_SECS: u32 = 180;

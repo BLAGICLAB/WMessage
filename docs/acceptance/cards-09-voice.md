@@ -1,6 +1,6 @@
 # ACC-P · 语音操控（L2 实机卡）
 
-> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 8 条功能（6-142 ~ 6-149），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-43）。
+> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 9 条功能（6-142 ~ 6-150），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-44）。
 > 判据写法与证据规范见 `docs/ACCEPTANCE-PLAN-2026-10-30.md`；审计事件名取自 `docs/acceptance/event-names.md` 白名单。
 > 数据目录（macOS）：`~/Library/Application Support/com.renshi.wmessage/`。下文的 `<data_dir>` 指该目录；模型目录也可用环境变量 `WMESSAGE_VOICE_MODEL_DIR` 覆盖。
 > 日志检索统一写法：`grep -F "<事件名>" "<data_dir>/bot.log" | tail -20`。
@@ -79,15 +79,15 @@
   1. 让模型对已看清目标的窗口下发一批 2–3 步确定性动作（如 activate_window → ui_click → ui_type）：观察逐步执行与浮窗「批量操作 i/n」字幕，事件 `bot-ui-step` 先 running 后终态。
   2. 下发一批含非法步骤（如 13 步、未知 action、ui_type 带换行、缺 windowId）：确认整批预检失败、零动作执行、零步骤事件。
   3. 下发一批首步会被拒绝（如不可信应用未确认或敏感控件）：确认首步拒绝后余步标记 skipped，批次停住不再执行后续步骤。
-  4. 确认批次结束只保留最后执行步骤的截图；`ui_batch` 在工具表中登记为变更类且 schema 含 1..12 步。
+  4. 确认批内步骤不各自触发动作反馈、整批结束只对最后成功步骤窗口附一次树差分 + settle 终帧截图（模型能看图且本轮额度未用尽；见 6-150 / ACC-P-44）；`ui_batch` 在工具表中登记为变更类且 schema 含 1..12 步。
 - **判据**：
   1. 【可核对】`cargo test --lib bot_ui::batch::tests` 通过（预检整批拒绝零执行、schema/注册表契约、拒绝零步骤事件、步进事件与首错停止）。
   2. 【可观测】实机浮窗出现「批量操作 i/n」字幕，事件 `bot-ui-step` 载荷含 `index/total/action/status/detail`，`grep -n "bot-ui-step" src-tauri/src/bot_ui/batch.rs` 命中。
-  3. 【可核对】每步经既有总开关 / 窗口闸 / 确认底线 / 前台 / 敏感控件 / 语音预算校验，首错或被拒即停且余步 `skipped`；仅保留最后执行步骤的截图。
+  3. 【可核对】每步经既有总开关 / 窗口闸 / 确认底线 / 前台 / 敏感控件 / 语音预算校验，首错或被拒即停且余步 `skipped`；批内步骤关闭逐步反馈，整批结束只对最后成功窗口附一次动作反馈（详见 6-150 / ACC-P-44）。
   4. 【可核对】`ui_batch` 已登记进 `TOOLS_TABLE`（mutating）与工具 schema，`grep -n "ui_batch" src-tauri/src/bot/registry/schemas.rs src-tauri/src/bot/registry/handlers.rs` 命中。
 - **证据**：浮窗批量字幕截图 + `bot.log` / `bot-ui-step` 事件片段 + 非法批次拒绝文本 + 批次结果工具输出
 - **失败处置**：批次不执行先看总开关与窗口授权开场白；步骤事件缺失先核对 `src-tauri/src/bot_ui/batch.rs` 事件载荷字段；schema 失败跑 `cargo test --lib bot_ui::batch::tests::schema_and_registry_registration_match_batch_contract`
-- **缺口补验**：**L1 已过 + 部分实机（2026-12-25 真实数据目录）**：L1 已过（`bot_ui::batch::tests` 6 例、`useVcPillState.test.ts` 批量字幕）；实机已验证（`docs/realmachine-voice-2026-12-25.md`）：语音「看新闻」轮触发 2 次 `ui_batch`——批 1 两步（`activate_window` + `ui_scroll`）经确认后 2/2 完成，录屏 part-024 20.9s 帧见浮窗「批量操作 1/2：切换窗口…」；批 2 首步 `ui_click` 目标「不用了」找不到被拒，第 2 步 `skipped`（已执行 1 步），验证首错即停与余步 skipped；仍待实机：非法批次（13 步/未知 action/换行/缺 windowId）整批预检拒绝、仅保留最后执行步骤截图、`bot-ui-step` 前端事件运行时观测（L1 背书）。
+- **缺口补验**：**L1 已过 + 部分实机（2026-12-25 真实数据目录）**：L1 已过（`bot_ui::batch::tests` 6 例、`useVcPillState.test.ts` 批量字幕）；实机已验证（`docs/realmachine-voice-2026-12-25.md`）：语音「看新闻」轮触发 2 次 `ui_batch`——批 1 两步（`activate_window` + `ui_scroll`）经确认后 2/2 完成，录屏 part-024 20.9s 帧见浮窗「批量操作 1/2：切换窗口…」；批 2 首步 `ui_click` 目标「不用了」找不到被拒，第 2 步 `skipped`（已执行 1 步），验证首错即停与余步 skipped；仍待实机：非法批次（13 步/未知 action/换行/缺 windowId）整批预检拒绝、批量终帧附图（6-150）、`bot-ui-step` 前端事件运行时观测（L1 背书）。
 
 ### ACC-P-40 · 语音操控独立 Agent 身份与独立会话
 
@@ -169,3 +169,24 @@
 - **证据**：设置页操控模型下拉与探针结果截图 + `bot-config.json` 中 `voice_model_id` 片段 + `bot.log` 中 `vc.voice_model_change` / `vc.probe_model` / `vc.vision_fallback` grep + 不能看图模型语音回合请求（无图片部件）与浮窗降级说明截图
 - **失败处置**：探针结果不对先核对内置探针图与回复判定（`cargo test --lib vc::model`）；一直不降级先查 `voice_model_id` 是否指向可用条目、厂商是否已验证（解析失败按原行为附图）与缓存命中；浮窗不显示说明先查 `vc-vision-fallback` 的 `sessionId` / `voiceTurnId` 是否与当前回合匹配
 - **缺口补验**：**L1 已过**（`vc::model` 9 例、`bot_chat::inject` 10 例、`VoiceControlSection.test.tsx` / `useVcPillState.test.ts` / `VcPill.test.tsx` 共 71 例、`npx tsc --noEmit`）；缺实机：设置页选模型与探针能/不能看图（含缓存与失败不缓存）、真实语音回合不能看图自动降级只用树文本与浮窗说明、探针失败降级与恢复重试、解析失败保持原行为、设置保存不丢 `voice_model_id`
+
+### ACC-P-44 · 语音操控动作后截屏看图
+
+- **SPEC**：6-150
+- **层级**：L1+L2（L1 自动化 + L2 实机）
+- **前置**：语音操控已开、UI 自动化总开关已开；桌面至少有一个可接管的外部应用窗口；已选定操控模型（能看图模型与不能看图模型各一）；可观察语音回合消息/模型请求、`bot.log` 与 `<data_dir>/AI_Gen_Files/`
+- **步骤**：
+  1. 对可接管的外部窗口发起一条会改变界面的语音指令（如点击/输入/滚动），确认动作成功后工具结果带控件树差分，且模型能看到动作后窗口截图并据此核对结果（与预期不符时如实说明）；`<data_dir>/AI_Gen_Files/` 不再新增 `wm-ui-vc-settle-*.png`（旧 settle 文件仍可被「清除留痕截图」清掉）。
+  2. 对树无明显变化但界面有视觉变化的动作重复观察：确认树有变化时也照样附动作后截图（差分文本同时保留）；普通聊天会话不附内存动作截图，只保留既有留痕行为。
+  3. 一轮语音内连续执行 5 个以上改动类动作：确认前 4 张动作后截图附带，第 5 次起工具结果出现「本轮动作后截图已达上限（4 张）」说明且只给树差分；新一轮语音额度清零后恢复附图。
+  4. 用 `ui_batch` 执行多步动作：确认批内步骤不各自触发 settle 截图（耗时不被逐步拖慢），整批结束只对最后成功步骤窗口附一次终帧；把操控模型切到不能看图模型再发起动作：确认不附图、视觉降级说明只提示一次且仍给树差分；制造探针失败时同样只给差分并带失败原因。
+  5. 说一句命中本地命令快车道的整句（如「切到 X」「往下滚」）：确认不调模型、不触发探针也不附动作截图；观察较大窗口的动作截图：宽度不超过 1280 像素且单张不超过 1.5 MiB，超字节上限时自动逐级缩宽，仍超或编码失败则放弃该张。
+- **判据**：
+  1. 【可核对】动作后差分与终帧双给、图片缩放与字节上限：`cargo test --lib vc::context` 通过（14 例：树语义差分、settle 终帧、`action_feedback` 参数分支、`scale_png_within_budget` 缩宽与字节上限）；`grep -n "scale_png_within_budget\|VC_SHOT_MAX_BYTES" src-tauri/src/vc/context.rs` 命中；`grep -n "ensure_voice_shot_decision\|action_shot_available\|consume_action_shot" src-tauri/src/bot_ui.rs` 命中。
+  2. 【可核对】每轮动作截图额度与视觉门控缓存：`cargo test --lib vc::tests::action_shot_budget_enforces_and_resets` 与 `cargo test --lib vc::model` 通过（10 例，含会话决策缓存与接线守卫）；`grep -n "VC_MAX_ACTION_SHOTS_PER_TURN\|consume_action_shot\|clear_session_shot_decision" src-tauri/src/vc/mod.rs` 命中；`grep -n "ensure_voice_shot_decision\|clear_session_shot_decision\|SESSION_SHOT_DECISIONS" src-tauri/src/vc/model.rs` 命中。
+  3. 【可核对】内存直传不落盘、五工具与批量/快车道接线：`cargo test --lib bot_ui` 通过（含 `action_feedback_is_inline_and_wired_to_actions` 守卫）；`grep -n "with_inline_images\|inline_images" src-tauri/src/bot/registry.rs src-tauri/src/bot_model_loop/core.rs` 命中；`grep -n "wm-ui-vc-settle" src-tauri/src/bot_ui.rs` 无命中；`grep -n "vc_action_feedback" src-tauri/src/bot_ui.rs src-tauri/src/bot_ui/batch.rs` 命中；`grep -n "tool_activate_window(app, &args, Some(session_id), false)\|tool_ui_scroll(app, &args, true, Some(session_id), false)" src-tauri/src/vc/fastpath.rs` 命中。
+  4. 【可核对】模型循环统一注入路径图与内存 PNG：`cargo test --lib bot_model_loop::tests::tool_window` 通过（含 `encode_tool_images_handles_paths_and_inline_pngs` 10 例）、`cargo test --lib bot_chat::image_attach` 通过（6 例，含 `image_part_from_png_bytes` 空/超限/成功）；`grep -n "encode_tool_images\|image_part_from_png_bytes\|inline_images" src-tauri/src/bot_model_loop/core.rs src-tauri/src/bot_chat.rs src-tauri/src/bot_chat/media.rs` 命中。
+  5. 【可核对】提示词与接线守卫：`cargo test --lib prompts::voice` 通过（短提示字数与锚点 3 例）；`grep -n "动作后若附来界面截图" src-tauri/src/prompts/voice.rs` 命中；`grep -n "action_feedback_is_inline_and_wired_to_actions" src-tauri/src/bot_ui/tests.rs` 命中。
+- **证据**：真实语音动作前后模型请求附图与工具结果截图 + `<data_dir>/AI_Gen_Files/` 无新增 settle 文件清单 + 第 5 张超额说明与批量终帧截图 + 不能看图降级说明截图 + 快车道不触发探针/截图的日志
+- **失败处置**：动作后没图先看 `vc_action_feedback` 的视觉门控是否返回 `decision.attach=false` 或本轮额度耗尽，并在 `bot.log` 查 `vc.vision_fallback`；图未到模型查 `bot_model_loop/core.rs` 的 `inline_images` 注入与 `image_part_from_png_bytes` 上限（`cargo test --lib bot_chat::image_attach`）；截图过大或落盘查 `scale_png_within_budget` 与 `VC_SHOT_MAX_BYTES`；批量只见逐步图查 `execute_step` 是否误传 `feedback=true`；普通聊天误附图查 `is_vc_session` 与 `feedback` 传参
+- **缺口补验**：**L1 已过**（`vc::context` 14 例、`vc::model` 10 例、`vc::tests` 5 例、`bot_ui::tests` 23 例、`bot_ui::batch` 6 例、`bot_model_loop::tests::tool_window` 10 例、`bot_chat::image_attach` 6 例、`prompts::voice` 3 例；`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 通过）；缺实机：真实语音动作后内存截图附给模型视觉核对（树有变化仍附图）、每轮 4 张超额提示与新一轮重置、批量只附终帧一张、不能看图/探针失败只提示一次、快车道不触发探针与截图、截图缩宽与不落盘（`AI_Gen_Files` 无新增 settle 文件）

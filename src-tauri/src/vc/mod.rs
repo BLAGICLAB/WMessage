@@ -45,7 +45,7 @@ pub fn register_vc_session(session_id: &str) {
         .insert(session_id.to_string());
 }
 
-/// 注销一个语音会话（不存在时静默——幂等），并清掉它的预算计数
+/// 注销一个语音会话（不存在时静默——幂等），并清掉它的预算计数与视觉判定缓存
 pub fn unregister_vc_session(session_id: &str) {
     sessions()
         .lock()
@@ -55,6 +55,11 @@ pub fn unregister_vc_session(session_id: &str) {
         .lock()
         .expect("语音会话预算锁")
         .remove(session_id);
+    action_shot_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(session_id);
+    crate::vc::model::clear_session_shot_decision(session_id);
 }
 
 /// 该工具调用是否发生在语音会话里
@@ -81,6 +86,56 @@ pub fn reset_turn_budget(session_id: &str) {
         .lock()
         .expect("语音会话预算锁")
         .insert(session_id.to_string(), 0);
+    action_shot_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(session_id.to_string(), 0);
+}
+
+// ── 动作后反馈截图预算（每轮张数上限）─────────────────────────────────────
+
+/// 各语音会话本轮已附的动作后截图张数（按会话记账；上限在 bot::constants）
+static VC_ACTION_SHOT_COUNTS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+fn action_shot_counts() -> &'static Mutex<HashMap<String, u32>> {
+    VC_ACTION_SHOT_COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 本轮动作后反馈截图是否还有额度（只查询不消费；非语音会话恒 true）
+pub fn action_shot_available(session_id: Option<&str>) -> bool {
+    let Some(sid) = session_id else {
+        return true;
+    };
+    if !is_vc_session(Some(sid)) {
+        return true;
+    }
+    let m = action_shot_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    m.get(sid).copied().unwrap_or(0) < crate::bot::constants::VC_MAX_ACTION_SHOTS_PER_TURN
+}
+
+/// 记一张动作后反馈截图；超每轮上限返回 Err（调用方跳过附图并给模型说明）。
+/// 非语音会话（None / 未登记）不计数、恒放行。
+pub fn consume_action_shot(session_id: Option<&str>) -> Result<(), String> {
+    let Some(sid) = session_id else {
+        return Ok(());
+    };
+    if !is_vc_session(Some(sid)) {
+        return Ok(());
+    }
+    let mut m = action_shot_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let used = m.entry(sid.to_string()).or_insert(0);
+    if *used >= crate::bot::constants::VC_MAX_ACTION_SHOTS_PER_TURN {
+        return Err(format!(
+            "本轮动作后截图已达上限（{} 张），不再附图，可继续依据控件树文本操作",
+            crate::bot::constants::VC_MAX_ACTION_SHOTS_PER_TURN
+        ));
+    }
+    *used += 1;
+    Ok(())
 }
 
 /// 记一笔改动类动作（ui_click / ui_type / ui_key）；超预算返回 Err，工具层
@@ -158,6 +213,45 @@ mod tests {
         // 非语音会话：不计数、恒放行
         assert!(consume_mutating(Some("vc-never-registered")).is_ok());
         assert!(consume_mutating(None).is_ok());
+    }
+
+    /// 动作后反馈截图预算：每轮上限内放行并计数，超限拒绝；重置清零；注销清账；
+    /// 非语音会话恒放行不计数
+    #[test]
+    fn action_shot_budget_enforces_and_resets() {
+        let sid = format!("vc-shots-{}", std::process::id());
+        register_vc_session(&sid);
+        reset_turn_budget(&sid);
+        let max = crate::bot::constants::VC_MAX_ACTION_SHOTS_PER_TURN;
+        for i in 0..max {
+            assert!(
+                action_shot_available(Some(&sid)),
+                "第 {} 张之前必须还有额度",
+                i + 1
+            );
+            assert!(
+                consume_action_shot(Some(&sid)).is_ok(),
+                "第 {} 张在上限内必须放行",
+                i + 1
+            );
+        }
+        assert!(!action_shot_available(Some(&sid)), "用满后不得再附");
+        assert!(
+            consume_action_shot(Some(&sid)).is_err(),
+            "超出每轮张数上限必须拒绝"
+        );
+        reset_turn_budget(&sid);
+        assert!(action_shot_available(Some(&sid)), "新一轮清零后恢复额度");
+        assert!(consume_action_shot(Some(&sid)).is_ok());
+        unregister_vc_session(&sid);
+        register_vc_session(&sid);
+        assert!(action_shot_available(Some(&sid)), "注销必须清掉截图计数");
+        unregister_vc_session(&sid);
+
+        assert!(action_shot_available(None));
+        assert!(consume_action_shot(None).is_ok());
+        assert!(action_shot_available(Some("vc-never-registered")));
+        assert!(consume_action_shot(Some("vc-never-registered")).is_ok());
     }
 
     /// 接线守卫：三个改动类工具必须真的消费预算（确认过了才计）。定义了没人调

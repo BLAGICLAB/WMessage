@@ -628,3 +628,85 @@ fn every_ui_tool_gate_checks_blocklist_fail_closed() {
         "过滤掉的窗口数量必须向模型说明（避免它以为窗口不存在）"
     );
 }
+
+/// 动作后截屏看图接线：反馈走内存直传（不落盘），模型能看图且本轮张数未用尽
+/// 才附图；五个动作工具与批量终帧接入反馈，批量步骤和本地快车道关闭逐工具反馈。
+#[test]
+fn action_feedback_is_inline_and_wired_to_actions() {
+    let src = include_str!("../bot_ui.rs");
+    let feedback = src
+        .split("async fn vc_action_feedback<R: tauri::Runtime>(")
+        .nth(1)
+        .and_then(|s| s.split("// ── 工具").next())
+        .expect("vc_action_feedback 必须存在");
+    for anchor in [
+        "ensure_voice_shot_decision",
+        "action_shot_available",
+        "consume_action_shot",
+        "context::action_feedback(",
+        "VC_MAX_ACTION_SHOTS_PER_TURN",
+    ] {
+        assert!(
+            feedback.contains(anchor),
+            "动作反馈必须包含 {anchor}（视觉门控 / 额度 / 差分与终帧）"
+        );
+    }
+    assert!(
+        !feedback.contains("std::fs::write") && !feedback.contains("wm-ui-vc-settle"),
+        "动作反馈截图必须内存直传，不得再落盘写 settle 文件"
+    );
+    let impl_src = src
+        .split("impl VcActionFeedback {")
+        .nth(1)
+        .and_then(|s| s.split("/// 语音会话的动作后反馈").next())
+        .expect("VcActionFeedback 实现必须存在");
+    assert!(
+        impl_src.contains("with_inline_images")
+            && impl_src.contains("self.inline_images.is_empty()"),
+        "动作反馈结果必须携带内存图片并在文本里提示模型看图"
+    );
+    let calls = src.matches("let fb = vc_action_feedback(").count();
+    assert!(
+        calls >= 5,
+        "activate/click/type/key/scroll 五个动作都必须接动作反馈，实际 {calls} 处"
+    );
+    let batch = include_str!("batch.rs");
+    let exec = batch
+        .split("async fn execute_step<R: tauri::Runtime>(")
+        .nth(1)
+        .and_then(|s| s.split("#[derive(Clone, Copy, PartialEq, Eq)]").next())
+        .expect("execute_step 必须存在");
+    for tool in [
+        "tool_activate_window",
+        "tool_ui_click",
+        "tool_ui_type",
+        "tool_ui_key",
+        "tool_ui_scroll",
+    ] {
+        let line = exec
+            .lines()
+            .find(|l| l.contains(tool))
+            .unwrap_or_else(|| panic!("execute_step 必须调用 {tool}"));
+        assert!(
+            line.contains(", false)"),
+            "批量步骤必须关闭逐工具反馈（{tool}）：{line}"
+        );
+    }
+    assert!(
+        batch.contains("any_success && crate::vc::is_vc_session(session_id)")
+            && batch.contains("super::vc_action_feedback(")
+            && batch.contains("fb.apply(&mut text)"),
+        "批量结束必须对最后成功窗口附一次终帧反馈"
+    );
+    let fast = include_str!("../vc/fastpath.rs");
+    for tool in ["tool_activate_window(app", "tool_ui_scroll(app"] {
+        let line = fast
+            .lines()
+            .find(|l| l.contains(tool))
+            .unwrap_or_else(|| panic!("本地快车道必须调用 {tool}"));
+        assert!(
+            line.contains(", false)"),
+            "本地快车道不调模型，{tool} 必须关闭动作反馈：{line}"
+        );
+    }
+}

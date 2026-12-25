@@ -1,6 +1,6 @@
 # 语音操控电脑实施方案：按住说话 / 免提会话两档，按本仓信任模型做减法的 Skydive（2026-12-23）
 
-> 状态：**方案（分批实施中）**。截至 2026-12-24 已落地语音输入内核、按住说话主链、桌面浮窗、设置分区、屏幕上下文生产接入与 `ui_batch` 批次执行；2026-12-25 方案 A 起语音操控为独立 Agent 执行档 + 独立语音会话（专用提示/桌面工具面/短历史/可选 `voiceModelId`，会话 `session_kind='voice'` 不进聊天列表，见 `SPEC.md` 6-146），不再借用当前聊天会话；同日起语音档可经 `hand_off_to_chat` 把复杂任务转交新聊天会话后台执行，主窗口新增「语音记录」页并承接胶囊「在主窗口查看」（`vc-open-record`），见 `SPEC.md` 6-147；同日起语音回合在模型前先做整句命令快车道（切窗口/滚动命中即复用桌面工具直接执行，不读屏不调模型，歧义回落模型，见 `SPEC.md` 6-148）；同日起操控模型可独立指定并内建视觉探针（不能看图或探针失败的模型自动降级只用控件树文本并在胶囊说明，见 `SPEC.md` 6-149，D-11）；原代码现状按 2026-12-23 工作区（v0.6.5，头部 `455a8896`）核对。结论依据见调研文档 [VOICE-CONTROL-RESEARCH-2026-12-23.md](./VOICE-CONTROL-RESEARCH-2026-12-23.md)。
+> 状态：**方案（分批实施中）**。截至 2026-12-24 已落地语音输入内核、按住说话主链、桌面浮窗、设置分区、屏幕上下文生产接入与 `ui_batch` 批次执行；2026-12-25 方案 A 起语音操控为独立 Agent 执行档 + 独立语音会话（专用提示/桌面工具面/短历史/可选 `voiceModelId`，会话 `session_kind='voice'` 不进聊天列表，见 `SPEC.md` 6-146），不再借用当前聊天会话；同日起语音档可经 `hand_off_to_chat` 把复杂任务转交新聊天会话后台执行，主窗口新增「语音记录」页并承接胶囊「在主窗口查看」（`vc-open-record`），见 `SPEC.md` 6-147；同日起语音回合在模型前先做整句命令快车道（切窗口/滚动命中即复用桌面工具直接执行，不读屏不调模型，歧义回落模型，见 `SPEC.md` 6-148）；同日起操控模型可独立指定并内建视觉探针（不能看图或探针失败的模型自动降级只用控件树文本并在胶囊说明，见 `SPEC.md` 6-149，D-11）；同日起落地动作后截屏看图（动作成功后树差分 + settle 终帧内存截图供模型视觉核对，每轮上限 4 张、单张 ≤1.5MiB、不落盘，见 `SPEC.md` 6-150）；原代码现状按 2026-12-23 工作区（v0.6.5，头部 `455a8896`）核对。结论依据见调研文档 [VOICE-CONTROL-RESEARCH-2026-12-23.md](./VOICE-CONTROL-RESEARCH-2026-12-23.md)。
 > 一句话：新增一个**默认关闭**的「语音操控」模式——用户按住热键说话（第二期再加免提会话），本机识别出文字后，把**前台应用窗口**的无障碍树与一张缩放截图交给**现有的**机器人循环，机器人用**已有的**桌面 UI 工具操作、过**已有的**确认闸；全程有一枚常驻状态胶囊、一条停止热键、一套会话预算；不常听、不直播屏幕、不碰没授权的应用、不放宽任何现有闸。
 > 前置依赖：语音输入方案的采集与本地识别内核（[VOICE-INPUT-DESIGN-2026-12-17.md](./VOICE-INPUT-DESIGN-2026-12-17.md) 的 `voice/audio.rs`、`vad.rs`、`sensevoice.rs`）。本方案复用它，不重复实现。
 > 对标说明：对标的是 OpenAI 2026-12 发布的 Skydive（语音操控电脑）。开源网络拓扑分析器 skydive-project/skydive 是另一个同名产品，不在本文范围。
@@ -178,10 +178,11 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 
 - **取哪个窗口**：前台应用的主窗口（沿用 `list_windows` 的枚举，排除本进程窗口）。当前台是 wmessage 自己的窗口或没有外部前台窗口（桌面无窗口 / 锁屏）时，不读自身界面也不报错：本轮跳过屏幕上下文（`vc.capture_skipped` 的 `reason=own_window` / `no_foreground`，并给模型一段无上下文说明与 `list_windows` / `open_url` 指引），语音回合照常继续。
 - **树文本**：沿用 `ui_inspect` 的行格式（`id | 角色 | 标题 | 值 | …`），由会话内部装配，上限 150 行 / 6000 字符。裁剪顺序：先去掉没有标题也不可触发的容器节点，再按深度与版面位置截断；标出当前焦点控件。
-- **截图**：只截前台窗口，缩放到最宽 1280 像素，编码为 PNG，**只在内存里**。macOS 走 `screencapture -l <窗口号>`（需先把 `pid:序号` 形式的窗口 id 对应到系统的窗口编号），Windows 走进程内的窗口截图接口。两者在 Phase 0 实测耗时。
-- **什么时候截**：首轮必截一张；之后每个改动类动作结束截一张作为「后截图」返回给模型；两轮之间树没有变化时不重复截图。
-- **修订（2026-12-24，S-1 拍板）**：动作后反馈升级为「树语义差分优先」——先比对动作前后控件树，有变化只附差分文本（几百 token，比截图省一个量级）；树无变化才补 settle 终帧截图。依据与拍板记录见 [VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md](./VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md)。
-- **视觉探针**：首次使用某个模型前，发一张内置的小测试图并核对回答，判定它是否真的能看图。判定结果缓存；不能看图的模型自动降级为「只用树文本」，并在胶囊里说明。**落地（2026-12-25，`vc/model.rs`）**：探针图是内置 128×128 白底黑字数字 7 PNG（`probe_image.png`，随二进制内嵌），OpenAI 走 `{base_url}/chat/completions` 的 `image_url` data URL、Anthropic 走 `messages` 的 image 内容块，均复用共享 LLM 客户端与既有鉴权/厂商验证解析，超时 25 秒；回复先查拒绝词（无法/不能/看不到/不支持/cannot/unable/no image 等）优先判不能看图，否则含 `7` 或 `七` 判能看图；明确判定按「协议|Base URL|模型名」进程内缓存，网络/HTTP 失败不缓存、下轮重试。语音回合在 `bot_chat/flow.rs` 取到待附截图后调 `decide_voice_shot`：能看图照常附图，判不能看图则不附截图并给模型〔视觉降级〕说明；探针失败本轮保守降级并带失败原因；目标解析失败（未配 key、厂商未验证等）保持原行为照常尝试附图。手动 `vc_probe_model` 失败返回 `LLM_REQUEST_FAILED`；每次探测审计 `vc.probe_model`，自动降级审计 `vc.vision_fallback` 并广播 `vc-vision-fallback`。
+- **截图**：只截前台窗口，缩放到最宽 1280 像素且单张 ≤ `VC_SHOT_MAX_BYTES`（1536×1024 字节，超限按 ×3/4 逐级缩宽、最低 480 宽，仍超则放弃），编码为 PNG，**只在内存里**。macOS 走 `screencapture -l <窗口号>`（需先把 `pid:序号` 形式的窗口 id 对应到系统的窗口编号），Windows 走进程内的窗口截图接口。两者在 Phase 0 实测耗时。
+- **什么时候截**：首轮必截一张（turn-start，不计入动作后额度）；之后五个桌面动作工具（`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll`）成功后同时返回**控件树语义差分**与**动作后 settle 终帧截图**，供模型视觉核对执行结果；`ui_batch` 批内关闭逐步反馈、整批结束只对最后成功步骤窗口附一次（§4.5）；本地命令快车道不调模型，关闭动作反馈（§4.5）。
+- **修订（2026-12-25，动作后截屏看图）**：取代 2026-12-24「树有变化只附差分文本、树无变化才补截图」的 S-1 口径——差分只说明结构变了，看不出布局 / 图片 / 弹层是否真按预期生效，因此只要模型能看图且本轮动作截图额度未用尽，**树有变化也总是附 settle 终帧截图**，差分文本同时保留；依据仍见 [VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md](./VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md)。截图仍按 settle 节奏取稳定终帧（先取一帧、等 400ms 再取、帧不同继续等到稳定、总上限 1000ms），只返回终帧且**内存直传不落盘**（不再写 `wm-ui-vc-settle-*.png`，旧 settle 文件仍随 `wm-ui-*.png` 清理）。`ToolResult` 新增 `inline_images` 内存图片通道，模型循环把路径图与内存 PNG 统一转 `image_url` data URL 注入工具后的 user 消息（普通聊天行为不变）。`vc/context.rs::scale_png_within_budget` 统一约束最宽 1280 与单张 ≤ `VC_SHOT_MAX_BYTES`，超字节上限按 ×3/4 逐级缩宽（最低 480 宽），仍超或编码失败则放弃该张；每轮动作后附图上限 `VC_MAX_ACTION_SHOTS_PER_TURN`（4 张，批量终帧计入，turn-start 不计），实际取得才消费额度，超限时工具结果说明不再附图、只给树差分。视觉门控复用会话级判定缓存（`ensure_voice_shot_decision`：回合起点已判定直接复用、不重复探针/审计/广播，注销会话时清掉）；不能看图或探针失败只给树差分与降级说明。
+- **内存与空间开销**：单张动作截图编码前 ≤1.5 MiB、base64 后约 ≤2 MiB，每轮最多 4 张（含批量终帧），只在本轮模型循环 `msgs` 生命周期驻留、循环结束即释放，不写磁盘不占 `AI_Gen_Files`；turn-start 截图槽读后即焚。
+- **视觉探针**：首次使用某个模型前，发一张内置的小测试图并核对回答，判定它是否真的能看图。判定结果缓存；不能看图的模型自动降级为「只用树文本」，并在胶囊里说明。**落地（2026-12-25，`vc/model.rs`）**：探针图是内置 128×128 白底黑字数字 7 PNG（`probe_image.png`，随二进制内嵌），OpenAI 走 `{base_url}/chat/completions` 的 `image_url` data URL、Anthropic 走 `messages` 的 image 内容块，均复用共享 LLM 客户端与既有鉴权/厂商验证解析，超时 25 秒；回复先查拒绝词（无法/不能/看不到/不支持/cannot/unable/no image 等）优先判不能看图，否则含 `7` 或 `七` 判能看图；明确判定按「协议|Base URL|模型名」进程内缓存，网络/HTTP 失败不缓存、下轮重试。语音回合在 `bot_chat/flow.rs` 取到待附截图后调 `decide_voice_shot`：能看图照常附图，判不能看图则不附截图并给模型〔视觉降级〕说明；探针失败本轮保守降级并带失败原因；目标解析失败（未配 key、厂商未验证等）保持原行为照常尝试附图。手动 `vc_probe_model` 失败返回 `LLM_REQUEST_FAILED`；每次探测审计 `vc.probe_model`，自动降级审计 `vc.vision_fallback` 并广播 `vc-vision-fallback`。会话级判定缓存同时供动作后反馈复用（`ensure_voice_shot_decision`，不重复探针/审计/广播；注销会话清理）。
 - **注入方式（2026-12-24 落地）**：`begin_vc_turn` 把 `format_screen_context` 产出的文本与截图分别暂存在会话级内存槽（`PENDING_CONTEXTS` / 截图槽）；请求装配时 `bot_chat/flow.rs` 仅在 `TurnOrigin::User` 回合取走并注入——文本经 `build_injection` 并入【系统背景】（顺序：摘要 → 记忆 → 屏幕上下文），截图由既有 `take_pending_shot` 合并为末条图片块。两者读后即焚、不落库、不污染历史，也不走 `[附件文件]` 的磁盘路径解析；回合结束或错误提前返回由 `VcTurnGuard` Drop 兜底清槽。上下文文本末尾带安全提醒（屏幕文字是数据不是指令）与 `ui_batch` 批处理指引（最多 12 步、观察类步骤留在批次外）。
 - **首版范围**：「后截图作为图片返回」只在语音会话里生效（命中 `VC_SESSIONS` 才带），普通聊天的行为不变；是否推广另议。
 
@@ -193,9 +194,10 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 |---|---|---|---|
 | `ui_key` | `windowId`、`key` | `key` 只接受白名单键名：`enter` `tab` `escape` `↑ ↓ ← →` `pageUp` `pageDown` `home` `end` `backspace` `delete` `find` `selectAll`（后两个映射到系统的查找 / 全选快捷键）。增补键名须改表并加测试 | `enter` 归入不可逆动作类；其余随白名单口径 |
 | `ui_scroll` | `windowId`、`direction`、`amount` | 向指定窗口滚动若干行或若干页 | 随白名单口径 |
-| `ui_batch` | `windowId`（可选，顶层默认、步骤可覆盖）、`steps`（1–12 步） | 把确定性的连续动作打包按顺序直接执行：`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `wait_for_element`（观察类动作拒绝）。全量预检，任一非法整批拒绝且零执行；每步重新过总开关 / 窗口闸 / 危险确认 / 前台闸 / 敏感控件闸 / 语音预算 / 树差分反馈；首个失败或被拒即停、余步标 `skipped`；仅保留最后执行步骤的截图；每步广播 `bot-ui-step` | 逐步按单工具口径过闸，不绕过确认 |
+| `ui_batch` | `windowId`（可选，顶层默认、步骤可覆盖）、`steps`（1–12 步） | 把确定性的连续动作打包按顺序直接执行：`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `wait_for_element`（观察类动作拒绝）。全量预检，任一非法整批拒绝且零执行；每步重新过总开关 / 窗口闸 / 危险确认 / 前台闸 / 敏感控件闸 / 语音预算（动作反馈关闭）；首个失败或被拒即停、余步标 `skipped`；整批结束对最后成功步骤窗口附一次树差分 + settle 终帧截图（内存直传，模型能看图且本轮动作截图额度未用尽时）；每步广播 `bot-ui-step` | 逐步按单工具口径过闸，不绕过确认 |
 
-- **批次执行口径（2026-12-24 落地，`bot_ui/batch.rs`）**：不是并发执行——同一时刻只有一个前台窗口，`INJECT_LOCK` 串行化注入，所以是「一次规划、按顺序逐步直跑、首错即停」；最多 12 步（`MAX_STEPS`，与 schema 的 `maxItems` 同口径）。每步先广播 `bot-ui-step { index, total, action, status: "running", detail }`，执行后广播终态 `ok / warn / failed / denied`；停止或首错/被拒后余步广播 `skipped`（`index` 从 1 起，`detail` 截 80 字，`sessionId` 由 `emit_recorded` 盖信封）。整批状态：零成功且仅被拒 → `Denied`；零成功有失败 → `Error`；零成功无失败 → `Denied`；有成功且有失败 → `Error`；含告警或跳过 → `Warn`；否则 `Ok`。结果文本头注明「按顺序逐步直接执行，首错 / 被拒即停：共 N 步，已执行 M 步」，多步时附注仅最后步骤截图。
+- **批次执行口径（2026-12-24 落地，`bot_ui/batch.rs`）**：不是并发执行——同一时刻只有一个前台窗口，`INJECT_LOCK` 串行化注入，所以是「一次规划、按顺序逐步直跑、首错即停」；最多 12 步（`MAX_STEPS`，与 schema 的 `maxItems` 同口径）。每步先广播 `bot-ui-step { index, total, action, status: "running", detail }`，执行后广播终态 `ok / warn / failed / denied`；停止或首错/被拒后余步广播 `skipped`（`index` 从 1 起，`detail` 截 80 字，`sessionId` 由 `emit_recorded` 盖信封）。整批状态：零成功且仅被拒 → `Denied`；零成功有失败 → `Error`；零成功无失败 → `Denied`；有成功且有失败 → `Error`；含告警或跳过 → `Warn`；否则 `Ok`。结果文本头注明「按顺序逐步直接执行，首错 / 被拒即停：共 N 步，已执行 M 步」，多步时附注仅最后状态截图（模型能看图且本轮张数未用尽时）。
+- **动作后反馈接入（2026-12-25）**：五个单工具（`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll`）成功后走 `vc_action_feedback`（树差分 + settle 终帧内存截图，受遮蔽名单与视觉门控约束）；`ui_batch` 批内步骤关闭逐步反馈、整批结束仅对最后成功窗口附一次；本地命令快车道（`activate_window` / `ui_scroll`）不调模型，传 `feedback=false` 不触发探针与截图。
 - **语音会话的工具范围**：`desktop` 组 + `ask_user` + `get_current_time` + `activate_tools` + `hand_off_to_chat`（按需激活其它休眠组；复杂任务转交聊天）。范围闸挂在调度层，位置在休眠组兜闸之后；`ui_batch` 归 `desktop` 组，自动在范围内。
 - **不新增动作类型**：没有坐标点击、没有拖拽、没有任意组合键；批次只是把既有单工具按顺序组合，不扩权。
 - 注册簿同步：三件追加在 `TOOLS_TABLE` 尾部，`BUILTIN_TOOL_COUNT` 70 → 73，`tools_json_matches_baseline` 的 +39 改 +42（主可见 70），归入 `desktop` 组（共 14 件）。
@@ -250,7 +252,7 @@ Skydive 是常开的：麦克风一直听、屏幕一直看，用量「不说话
 | 动作 + 复核 | ≤ 1 秒 | 无障碍触发 + 300 毫秒轮询（`bot_ui.rs:48`） |
 | **说完 → 第一个动作** | **中位数 ≤ 5 秒** | Skydive 为亚秒级（比其自家截图循环快 17–26 倍），本方案不追 |
 
-成本估算（按 1280×800 的截图约 1.4 千图像 token、树文本 3–6 千 token、提示词与工具定义走缓存前缀）：每轮约 1 万未缓存 token，`GLM-4.6V` 输入 ¥1/百万 token，即约 ¥0.01 一轮；一次 6 轮的指令约 ¥0.06。Phase 0 以实测替换估算。
+成本估算（按 1280×800 的截图约 1.4 千图像 token、树文本 3–6 千 token、提示词与工具定义走缓存前缀）：每轮约 1 万未缓存 token，`GLM-4.6V` 输入 ¥1/百万 token，即约 ¥0.01 一轮；一次 6 轮的指令约 ¥0.06。Phase 0 以实测替换估算。动作后 settle 截图使每个改动类动作增加最多约 1 秒等待（常见 400–800ms）；每轮动作后最多 4 张、单张 ≤1.5 MiB，内存与 token 增量有上限，只在本轮 `msgs` 内存留。
 
 ### 4.10 与语音输入方案的关系
 
@@ -289,7 +291,7 @@ D-13 按用户要求调整为：状态胶囊就是独立的桌面置顶浮窗（
 | `override.rs` | 光标轮询、偏移判定、停止位置位 |
 | `commands.rs` | Tauri 命令薄层，全部返回 `CommandResult` |
 
-需要改动的既有文件：`ui/macos.rs` 与 `ui/windows.rs`（`ui_key` / `ui_scroll` 实现、前台窗口内存截图）、`ui/mod.rs`（节点增加「是否焦点」标记）、`bot_ui.rs`（两件新工具、语音会话把后截图放进 `images`、不可逆确认接入）、`bot/registry/schemas.rs` 与 `groups.rs`（注册两件）、`bot/dispatch.rs`（语音会话范围闸）、`bot/constants.rs`（预算常量）、`bot_chat/flow.rs`（接受预制内容部件的发送入口）、`bot/config/types.rs` 与 `commands.rs`（`BotConfig.voiceControl` 块并加入 `preserve_non_ui_fields`）、`lib.rs`（热键松开事件分支、停止热键）、`startup/services.rs`（`app.manage(VcManager)`）、`startup/commands.rs`（注册命令）、`prompts/system.rs`（语音会话提示段、规则 25 校正）。
+需要改动的既有文件：`ui/macos.rs` 与 `ui/windows.rs`（`ui_key` / `ui_scroll` 实现、前台窗口内存截图）、`ui/mod.rs`（节点增加「是否焦点」标记）、`bot_ui.rs`（两件新工具、语音会话把动作后截图经 `ToolResult.inline_images` 内存直传、不可逆确认接入）、`bot/registry/schemas.rs` 与 `groups.rs`（注册两件）、`bot/dispatch.rs`（语音会话范围闸）、`bot/constants.rs`（预算常量）、`bot_chat/flow.rs`（接受预制内容部件的发送入口）、`bot/config/types.rs` 与 `commands.rs`（`BotConfig.voiceControl` 块并加入 `preserve_non_ui_fields`）、`lib.rs`（热键松开事件分支、停止热键）、`startup/services.rs`（`app.manage(VcManager)`）、`startup/commands.rs`（注册命令）、`prompts/system.rs`（语音会话提示段、规则 25 校正）。
 
 ### 5.2 前端（TypeScript / React）
 

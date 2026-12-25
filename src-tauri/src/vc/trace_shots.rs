@@ -1,7 +1,8 @@
 //! 动作留痕截图（`AI_Gen_Files/wm-ui-*.png`）的占用统计与一键清除。
 //!
-//! 六件套每次动作前后落盘的留痕截图与语音会话 settle 终帧截图都走
-//! `wm-ui-` 前缀；本模块只碰这些文件，不动产物目录里的其它文件。
+//! 六件套每次动作前后落盘的留痕截图走 `wm-ui-` 前缀；本模块只碰这些文件，
+//! 不动产物目录里的其它文件。语音动作后反馈截图已改为内存直传、不落盘
+//! （旧版本遗留的 `wm-ui-vc-settle-*.png` 仍按 `wm-ui-*.png` 归入清理范围）。
 
 use std::path::Path;
 
@@ -140,7 +141,8 @@ mod tests {
     fn info_and_clear_only_touch_trace_shots() {
         let dir = temp_dir("scan");
         std::fs::write(dir.join("wm-ui-before-1.png"), b"12345").expect("写留痕");
-        std::fs::write(dir.join("wm-ui-vc-settle-2.png"), b"678").expect("写 settle");
+        // 旧版遗留的 settle 终帧文件仍属 wm-ui-*.png 清理范围
+        std::fs::write(dir.join("wm-ui-vc-settle-2.png"), b"678").expect("写旧 settle");
         std::fs::write(dir.join("report.txt"), b"keep").expect("写无关文件");
         std::fs::write(dir.join("wm-ui-note.txt"), b"not png").expect("写非 png");
         std::fs::create_dir(dir.join("wm-ui-dir.png")).expect("建同名目录");

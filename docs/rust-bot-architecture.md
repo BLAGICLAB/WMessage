@@ -135,7 +135,7 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (902)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (903)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （bot_chat 接收可选 voiceTurnId：会话守卫后先 begin_vc_turn、
 │                        绑定在途语音回合，再落用户行）
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
@@ -150,7 +150,7 @@ src-tauri/src/
 │   ├── bot_chat/input.rs (118)  输入规范化面：不可见字符清洗 + 路由前判定 + 恢复提示
 │   ├── bot_chat/bot_chat_pure_helpers_tests.rs (754) 纯函数与接线守卫单测
 │   ├── bot_chat/inject_tests.rs (195)                 注入面单测（注入位置 + 前缀稳定性 + 屏幕上下文）
-│   ├── bot_chat/image_attach_tests.rs (73)             图片附件单测
+│   ├── bot_chat/image_attach_tests.rs (91)             图片附件与内存 PNG 转换单测
 │   ├── bot_chat/command_error_mapping_tests.rs (22)    命令错误映射单测
 │   └── bot_chat/chat_exec_guard_tests.rs (55)          ChatGuard / ExecGuard 语义单测
 │─ 提示词 prompts/（AI 应用的业务逻辑，与代码同等对待；统一从 `crate::prompts::NAME` 取）
@@ -175,9 +175,9 @@ src-tauri/src/
 │                        （TOOLS schema 已移出，见 bot/registry.rs）
 │   ├── bot_model_loop/stream.rs (435)   SSE 解析层：parse_sse_chunk / feed_think（思考块拆分）/
 │   │                                    tool_call 增量累积 / token usage 归一
-│   ├── bot_model_loop/core.rs (1319)     核心循环：run_model_loop_core（可注入 mock）+
-│   │                                    dispatch_round（工具分发/回灌）
-│   ├── bot_model_loop/shell.rs (869)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
+│   ├── bot_model_loop/core.rs (1348)     核心循环：run_model_loop_core（可注入 mock）+
+│   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）
+│   ├── bot_model_loop/shell.rs (870)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
@@ -196,10 +196,10 @@ src-tauri/src/
 │   │                                    轮内工具结果滑动窗 / 用户意图抽取
 │   ├── bot_model_loop/evidence.rs (324)  证据来源层：从消息抽文本·来源，数字是否可溯源
 │   ├── bot_model_loop/tests.rs (76)     单元测试六桶的入口 + prod_src() 生产代码全景扫描源
-│   ├── bot_model_loop/tests/guard.rs (1492)   幻觉守卫 / 熔断 / 接线类测试
+│   ├── bot_model_loop/tests/guard.rs (1493)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
-│   ├── bot_model_loop/tests/tool_window.rs (233) 轮内工具结果滑动窗测试（裁剪口径 / 护栏 / 桩子）
+│   ├── bot_model_loop/tests/tool_window.rs (266) 轮内工具结果滑动窗与工具图片编码测试
 │   ├── bot_model_loop/tests/fail_hint.rs (58)   工具失败「换策略」提示按工具分流的单测
 │   ├── bot_model_loop/tests/intent.rs (113)  侧调自检测试（路由阈值两态 / 用户意图抽取）
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
@@ -225,14 +225,14 @@ src-tauri/src/
 │                        只读行不作为设置项露出，但**可被设置页文案引用**（值从表里取）：
 │                        如 trace.retention_days 的可填范围、memory.extract_min_interval_secs
 │                        的抽取限频——文案里的数不留手写副本
-├── bot/registry.rs (250)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
+├── bot/registry.rs (266)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
 │   ├── bot/registry/schemas.rs (1432)  74 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
 │   │                                    语音档按 AgentProfile 收窄工具清单且不挂 MCP，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属/语音专属工具见 SUBAGENT_ONLY_TOOLS / VOICE_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
-│   ├── bot/registry/handlers.rs (627)   74 个 call_* 一行转发（ToolCtx + args → 工具实现）
+│   ├── bot/registry/handlers.rs (630)   74 个 call_* 一行转发（ToolCtx + args → 工具实现）
 │   ├── bot/registry/claims.rs (816)     声明判据面：模型「声称做了」的提取与判定
 │   │                        （变更声称 / 执行声称 / 数值 / 文档路径 / 工具点名）
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
@@ -524,7 +524,7 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1271) + bot_ui/tests.rs (630) 桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行，
+├── bot_ui.rs (1357) + bot_ui/tests.rs (712) 桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行，
 │                        共 9 件）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
 │                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）/ ui_batch。
@@ -538,13 +538,15 @@ src-tauri/src/
 │                        挂在主窗口里，点「允许」会把前台抢走）；关键词匹配同一口径覆盖
 │                        标题 / 角色 / 标识 / 描述 / 当前值（网页静态文字文案在值里）；
 │                        注入全程持全局互斥；每次动作留审计 +
-│                        动作前后各一张截图（落 AI_Gen_Files）
-├── bot_ui/batch.rs (776) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
+│                        动作前后各一张截图（落 AI_Gen_Files）；语音会话动作后另给树差分 +
+│                        settle 终帧截图（内存直传、按字节上限缩宽、每轮上限 4 张）
+├── bot_ui/batch.rs (806) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
 │                        非白名单键任一即整批拒绝、零执行零步骤事件）→ 按顺序逐步调用单工具
 │                        （每步仍逐道过总开关 / 窗口 / 确认 / 前台 / 敏感控件 / 语音预算闸；
 │                        不是并发——注入持全局互斥）→ 首错或被拒即停、余步标 skipped；
 │                        每步广播 bot-ui-step（running/ok/warn/failed/denied/skipped），
-│                        仅保留最后执行步骤的 images
+│                        批内步骤关闭逐步反馈，整批结束对最后成功步骤窗口附一次树差分 +
+│                        settle 终帧内存截图（模型能看图且本轮额度未用尽时）
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
 │   ├── ui/mod.rs (1392) UiWindow / UiNode / NodeIdentity 数据模型 + 键名白名单（UiKey /
 │   │                 parse_ui_key，不接受任意组合键）+ 总开关（ui_get_enabled /
@@ -572,20 +574,23 @@ src-tauri/src/
 │   ├── vc/config.rs (239) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
 │   │                 开启先注册 PTT 再落 flag / 关闭先删 flag 再注销的热键事务 +
 │   │                 vc.enable_toggle 审计 + 桌面浮窗 pill::sync 同步——胶囊即时显隐）
-│   ├── vc/mod.rs (195) 语音会话进程级登记（VC_SESSIONS：register / unregister /
+│   ├── vc/mod.rs (289) 语音会话进程级登记（VC_SESSIONS：register / unregister /
 │   │                 is_vc_session）+ 改动类动作预算（reset / consume，
-│   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）
+│   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）+ 动作后截图每轮预算
+│   │                 （action_shot_available / consume_action_shot，VC_MAX_ACTION_SHOTS_PER_TURN；
+│   │                 重置与注销同时清账）
 │   ├── vc/policy.rs (293) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 │   ├── vc/scope.rs (87) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
-│   ├── vc/context.rs (714) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
+│   ├── vc/context.rs (788) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
 │   │                 （容器裁剪 + 150 行 / 6000 字符显式截断）+ 前台窗口截图（内存、缩放）
-│   │                 + 树语义差分/settle 终帧 + 截图与上下文文本的内存槽（stage/take/discard，
+│   │                 + 树语义差分与 settle 终帧双给（内存直传、单张 ≤VC_SHOT_MAX_BYTES、
+│   │                 超限逐级缩宽最低 480）+ 截图与上下文文本的内存槽（stage/take/discard，
 │   │                 读后即焚）+ format_screen_context（含 ui_batch 批处理指引）+
 │   │                 无外部前台窗口时返回 Skipped（own_window / no_foreground）并给 format_skipped_context
 │   ├── vc/blocklist.rs (295) 遮蔽名单：名单内应用在前台时不开麦克风、不读树不截图
 │   │                 （voice-blocklist.json；vc_blocklist_get / vc_blocklist_set）
-│   ├── vc/trace_shots.rs (202) 动作留痕截图（AI_Gen_Files/wm-ui-*.png）占用统计与一键清除
+│   ├── vc/trace_shots.rs (204) 动作留痕截图（AI_Gen_Files/wm-ui-*.png，含旧 settle 文件）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear）
 │   ├── vc/fastpath.rs (841) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
 │   │                 与滚动（上/下滚可选行数与单位，中文数字，默认 5 行 / 一页 20 行 / 上限 30 行）→
@@ -593,13 +598,14 @@ src-tauri/src/
 │   │                 标题包含，平票仅唯一前台可破局）→ 复用 activate_window / ui_scroll 同一套闸
 │   │                 直接执行（不读屏不截图、不调模型）→ 落行与广播事件同正常回合同序、审计
 │   │                 vc.fast_path；未命中/枚举失败/窗口歧义返回 None 零副作用回落模型
-│   ├── vc/model.rs (961) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
+│   ├── vc/model.rs (1043) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
 │   │                 vc_voice_model_set，配置写锁 + 条目校验 + 同值幂等；vc.voice_model_change）→
 │   │                 内置数字 7 PNG 探针（vc_probe_model，OpenAI / Anthropic 图文请求、
 │   │                 拒绝词优先判定、进程内按协议|URL|模型缓存、失败不缓存；vc.probe_model）→
 │   │                 decide_voice_shot 自动判定（不能看图/探针失败本轮不附截图并向末条用户消息
 │   │                 追加〔视觉降级〕说明，广播 vc-vision-fallback 并审计 vc.vision_fallback；
-│   │                 目标解析失败保持原行为）
+│   │                 目标解析失败保持原行为）；会话级判定缓存 ensure_voice_shot_decision
+│   │                 （动作后反馈复用，不重复探针/审计；注销会话时清理）
 │   └── vc/runner.rs (444) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
 │                     装配屏幕上下文（树文本 + 尽力截图）→ 登记语音会话 → 清零动作预算 →
 │                     暂存截图与上下文文本（无外部前台窗口跳过上下文并说明）；Err 零副作用，

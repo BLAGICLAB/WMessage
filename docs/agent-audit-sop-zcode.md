@@ -124,6 +124,8 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | `ASK_BUDGET_DEFAULT` | `3` | ask_user 单次执行可问次数默认值 |
 | `VC_MAX_MUTATING_ACTIONS` | `12` | 语音会话改动类动作预算（ui_click / ui_type / ui_key 一轮累计） |
 | `VC_TURN_TIMEOUT_SECS` | `180` | 语音回合最长运行时间（秒）：一轮最多 12 个改动类动作、最长 3 分钟 |
+| `VC_MAX_ACTION_SHOTS_PER_TURN` | `4` | 语音会话一轮动作后附图张数上限（批量终帧计入；模型能看图且额度未用尽才附） |
+| `VC_SHOT_MAX_BYTES` | `1536 * 1024` | 语音截图单张 PNG 字节上限（turn-start 与动作后同口径；超限缩宽重编码，最低 480 宽） |
 | `REPEAT_GATE_MAX_IDENTICAL` | `3` | 工具重复调用闸：同一工具以完全相同参数连续调用达上限即拦截（业界 doom-loop detection 收敛值） |
 | `REPEAT_GATE_ASK_TIMEOUT_SECS` | `300` | 重复闸转问用户的等待秒数（短于 ask_user 的 24h：卡死场景要按假设快速落地） |
 | `REPEAT_GATE_EXEMPT_TOOLS` | `["ask_user", "check_subagent", "wait_for_element", "screenshot", "lookup_receipt", "list_windows", "ui_inspect", "get_current_time", "list_services", "read_text_file", "grep_files", "list_files", "ast_inspect", "read_own_card", "query_tasks", "query_single_task", "apps_list", "list_reminders", "recall_facts", "search_skills"]` | 重复闸豁免表：纯读/轮询/探测类重查合法；表外默认受闸（含 MCP 动态名工具） |
@@ -174,7 +176,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 | 关注面 | 真实路径 | 行数 | 看什么 |
 |---|---|---|---|
-| 风控常量 | `src-tauri/src/bot/constants.rs` | 339 | 单一真相源；所有限额 |
+| 风控常量 | `src-tauri/src/bot/constants.rs` | 346 | 单一真相源；所有限额 |
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
 | 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1187 | 9 级闸序、10 条早退路径（dispatch 内 9 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
@@ -183,7 +185,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1097 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1319 | 轮次推进、工具循环 |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1348 | 轮次推进、工具循环、工具结果附图编码（路径图/内存 PNG） |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 727 | 自检、证据收集、判决 |
 | 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |

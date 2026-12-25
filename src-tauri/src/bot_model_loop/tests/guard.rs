@@ -700,6 +700,7 @@ mod hallucination_guard_tests {
             images: Vec::new(),
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
 

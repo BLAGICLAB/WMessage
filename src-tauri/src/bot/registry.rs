@@ -94,6 +94,10 @@ pub struct ToolResult {
     /// 下发并在回合终稿的 tools_json 里持久化，前端按数据渲染（不解析 HTML）。
     /// None = 本调用无卡片。装箱是为了不撑大 `ToolResult`（Result Err 体积门禁）。
     pub card: Option<Box<serde_json::Value>>,
+    /// 随结果附给模型的内存图片（PNG 字节，不落盘）：语音会话动作后反馈用。
+    /// 模型循环与 `images` 路径图同链编码为 image_url data-URL 注入；读完随
+    /// ToolResult 丢弃。装箱避免 Vec 直接内联撑大 `ToolResult`（Result Err 体积门禁）。
+    pub inline_images: Option<Box<Vec<Vec<u8>>>>,
 }
 
 impl ToolResult {
@@ -105,6 +109,7 @@ impl ToolResult {
             images: Vec::new(),
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
     /// 带图返回：images 为绝对路径，模型循环负责读文件转 data-URL 注入。
@@ -121,6 +126,7 @@ impl ToolResult {
             images,
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
     pub fn warn(text: impl Into<String>, refs: Vec<crate::bot_chat::TaskRef>) -> Self {
@@ -131,6 +137,7 @@ impl ToolResult {
             images: Vec::new(),
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
     pub fn error(text: impl Into<String>, refs: Vec<crate::bot_chat::TaskRef>) -> Self {
@@ -141,6 +148,7 @@ impl ToolResult {
             images: Vec::new(),
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
     /// 门禁拒绝：工具**没有执行**（规则 deny / 用户拒绝 / 白名单外 / 预算触顶 /
@@ -159,6 +167,7 @@ impl ToolResult {
             images: Vec::new(),
             file_changes: Vec::new(),
             card: None,
+            inline_images: None,
         }
     }
     /// 附一条文件变更证据（edit_file/write_file 成功路径）。
@@ -170,6 +179,13 @@ impl ToolResult {
     /// 附一张结构化展示卡片（app-result 等）：随工具完成事件下发并落库。
     pub fn with_card(mut self, card: serde_json::Value) -> Self {
         self.card = Some(Box::new(card));
+        self
+    }
+    /// 附内存图片（PNG 字节）：随结果注入模型视觉，不写磁盘。
+    pub fn with_inline_images(mut self, images: Vec<Vec<u8>>) -> Self {
+        if !images.is_empty() {
+            self.inline_images = Some(Box::new(images));
+        }
         self
     }
 }

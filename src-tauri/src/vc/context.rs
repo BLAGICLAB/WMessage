@@ -3,8 +3,9 @@
 //! 树是桌面工具全程使用的定位面（与 ui_inspect 同款行格式），模型拿它直接
 //! 选 `ui_click` / `ui_type` / `ui_key` 的目标——六件套的工作流本就全程树驱动，
 //! 零视觉依赖。截图是辅助定位面（docs/VOICE-CONTROL-SCREENCAST-RESEARCH-2026-12-24.md
-//! §4）：turn-start 附一张，动作后反馈
-//! 以**树语义差分**优先（见 `tree_diff`），树看不出变化才补 settle 终帧截图。
+//! §4）：turn-start 附一张；动作后反馈同时给**树语义差分**（见 `tree_diff`）
+//! 与 settle 终帧截图——模型能看图时用缩放稳定帧视觉核对执行结果，不能看图
+//! 或本轮截图额度用尽时只给差分文本。
 
 use crate::ui::UiNode;
 
@@ -14,6 +15,8 @@ pub(crate) const VC_CONTEXT_MAX_LINES: usize = 150;
 pub(crate) const VC_CONTEXT_MAX_CHARS: usize = 6000;
 /// 进消息的窗口截图最宽像素（再大只是多烧图像 token，不增信息）
 const SHOT_MAX_WIDTH: u32 = 1280;
+/// 超字节上限逐级缩宽时的最低宽度（低于它仍超限就放弃附图）
+const SHOT_MIN_WIDTH: u32 = 480;
 /// settle 节奏：动作后先等这一拍再取第二帧（界面动画 / 异步刷新的常见时长）
 const SETTLE_FIRST_DELAY_MS: u64 = 400;
 /// settle 总等待上限（超过就取当前帧收尾，不再等）
@@ -113,7 +116,13 @@ pub(crate) async fn assemble<R: tauri::Runtime>(
     })
     .await
     .unwrap_or(None)
-    .and_then(|png| scale_png_max_width(&png, SHOT_MAX_WIDTH));
+    .and_then(|png| {
+        scale_png_within_budget(
+            &png,
+            SHOT_MAX_WIDTH,
+            crate::bot::constants::VC_SHOT_MAX_BYTES,
+        )
+    });
     Ok(ContextOutcome::Ready(ScreenContext {
         app: win.app,
         title: win.title,
@@ -296,16 +305,21 @@ pub(crate) fn tree_diff(before: &[UiNode], after: &[UiNode]) -> String {
     out
 }
 
-/// 动作后的反馈内核（VC 会话用）：树语义差分优先；树看不出变化才补
-/// settle 终帧截图。返回 (差分文本, settle 终帧 PNG)。
+/// 动作后的反馈内核（VC 会话用）：返回 (树语义差分, settle 终帧 PNG)。
+///
+/// 差分与截图互不排斥：树有变化也给文本差分；`want_shot=true`（模型能看图且
+/// 本轮张数未用尽）时**总是**再取一张稳定终帧，让模型视觉核对执行结果——
+/// 树文本只能说明结构变了，看不出布局 / 图片 / 弹层是否真按预期生效。
+/// `want_shot=false` 时不取截图，只返回树差分（或空串）。
 ///
 /// settle：动作后界面动画 / 异步刷新要几百毫秒——先取一帧，等一拍再取一帧，
-/// 帧不同继续等到稳定（总上限 1 秒），只返回终帧。全部内存直通。
+/// 帧不同继续等到稳定（总上限 1 秒），只返回终帧。全部内存直通、不落盘。
 pub(crate) async fn action_feedback(
     window_id: &str,
     title: &str,
     before: Option<&[UiNode]>,
     after: Option<&[UiNode]>,
+    want_shot: bool,
 ) -> (String, Option<Vec<u8>>) {
     // 任一侧树快照不可得（读树失败 / 无树）都跳过差分：把失败当成空树会
     // 误报满屏「新增」
@@ -313,11 +327,9 @@ pub(crate) async fn action_feedback(
         (Some(b), Some(a)) => tree_diff(b, a),
         _ => String::new(),
     };
-    if !diff.is_empty() {
+    if !want_shot {
         return (diff, None);
     }
-    // 树无变化：settle 取终帧（可能只是纯视觉变化；也可能动作真没生效——
-    // 截图交给模型自行判断，汇报口径不变：如实说明做了什么）
     let mut last = current_window_png(window_id, title).await;
     if last.is_some() {
         let deadline =
@@ -336,7 +348,7 @@ pub(crate) async fn action_feedback(
             last = cur;
         }
     }
-    (String::new(), last)
+    (diff, last)
 }
 
 /// 当前窗口截图（阻塞线程包一层；失败返 None——调用方已有降级口径）
@@ -346,7 +358,13 @@ async fn current_window_png(window_id: &str, title: &str) -> Option<Vec<u8>> {
     tauri::async_runtime::spawn_blocking(move || crate::ui::capture_window_png(&wid, &t).ok())
         .await
         .unwrap_or(None)
-        .and_then(|png| scale_png_max_width(&png, SHOT_MAX_WIDTH))
+        .and_then(|png| {
+            scale_png_within_budget(
+                &png,
+                SHOT_MAX_WIDTH,
+                crate::bot::constants::VC_SHOT_MAX_BYTES,
+            )
+        })
 }
 
 /// 读一棵窗口控件树（动作前的快照用；失败返 None——反馈降级为无差分）
@@ -364,20 +382,38 @@ pub(crate) async fn snapshot_tree(window_id: &str) -> Option<Vec<UiNode>> {
     .unwrap_or(None)
 }
 
-/// PNG 缩放到最宽 `max_w`（纯函数可测：生成一张内存 PNG，缩放后验宽）。
-/// 不放大只缩小；编码失败返回 None（调用方放弃这张截图）。
-pub(crate) fn scale_png_max_width(bytes: &[u8], max_w: u32) -> Option<Vec<u8>> {
+/// PNG 缩到「最宽 `max_w` 且字节数 ≤ `max_bytes`」（纯函数可测）：
+/// 只缩小不放大；先按宽度缩到 `max_w` 重编码，仍超字节上限就逐级缩宽
+/// （每步 ×3/4，最低 `SHOT_MIN_WIDTH`）再编码；低于最小宽度仍超限或编码失败
+/// 返回 None（调用方放弃这张截图）。
+pub(crate) fn scale_png_within_budget(
+    bytes: &[u8],
+    max_w: u32,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
-    let (w, h) = (img.width(), img.height());
-    let out = if w > max_w {
-        let nh = ((h as f64) * (max_w as f64 / w as f64)).round().max(1.0) as u32;
-        img.resize_exact(max_w, nh, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    };
-    let mut cur = std::io::Cursor::new(Vec::new());
-    out.write_to(&mut cur, image::ImageFormat::Png).ok()?;
-    Some(cur.into_inner())
+    let (orig_w, orig_h) = (img.width(), img.height());
+    let mut w = orig_w.min(max_w).max(1);
+    loop {
+        let mut cur = std::io::Cursor::new(Vec::new());
+        if w < orig_w {
+            let nh = ((orig_h as f64) * (w as f64 / orig_w as f64))
+                .round()
+                .max(1.0) as u32;
+            let scaled = img.resize_exact(w, nh, image::imageops::FilterType::Triangle);
+            scaled.write_to(&mut cur, image::ImageFormat::Png).ok()?;
+        } else {
+            img.write_to(&mut cur, image::ImageFormat::Png).ok()?;
+        }
+        let out = cur.into_inner();
+        if out.len() <= max_bytes {
+            return Some(out);
+        }
+        if w <= SHOT_MIN_WIDTH {
+            return None;
+        }
+        w = ((w * 3) / 4).max(SHOT_MIN_WIDTH);
+    }
 }
 
 /// 控件树 → 行文本（纯函数可测）。行格式与 ui_inspect 同款，模型两种入口看到
@@ -567,8 +603,11 @@ mod tests {
     async fn action_feedback_skips_diff_without_after_tree() {
         let before = vec![node("1:0", "AXButton", "发送", true)];
         // 窗口不存在 → 两张截图都取不到，差分必须为空
-        let (diff, _png) = action_feedback("no-such-window", "无", Some(&before), None).await;
+        let (diff, _png) = action_feedback("no-such-window", "无", Some(&before), None, true).await;
         assert!(diff.is_empty(), "缺动作后树不得报变化：{diff}");
+        let (diff, png) = action_feedback("no-such-window", "无", Some(&before), None, false).await;
+        assert!(diff.is_empty(), "不取图时差分口径不变：{diff}");
+        assert!(png.is_none(), "不取图时不得返回截图");
     }
 
     /// PNG 缩放：只缩不放，宽超限时按比例缩到限宽；非法字节返回 None
@@ -581,17 +620,52 @@ mod tests {
             cur.into_inner()
         };
         let wide = mk(2000, 1000);
-        let scaled = scale_png_max_width(&wide, 1280).expect("合法 PNG 必须能缩");
+        let scaled = scale_png_within_budget(&wide, 1280, usize::MAX).expect("合法 PNG 必须能缩");
         let img = image::load_from_memory(&scaled).unwrap();
         assert_eq!(img.width(), 1280, "超宽必须缩到限宽");
         assert_eq!(img.height(), 640, "高按比例缩");
         let small = mk(800, 400);
-        let kept = scale_png_max_width(&small, 1280).expect("合法 PNG 必须能透传");
+        let kept = scale_png_within_budget(&small, 1280, usize::MAX).expect("合法 PNG 必须能透传");
         let img = image::load_from_memory(&kept).unwrap();
         assert_eq!((img.width(), img.height()), (800, 400), "不放大");
         assert!(
-            scale_png_max_width(b"not a png", 1280).is_none(),
+            scale_png_within_budget(b"not a png", 1280, usize::MAX).is_none(),
             "非法字节必须返回 None"
+        );
+    }
+
+    /// PNG 字节上限：超限时缩宽重编码直到命中上限；低到最小宽度仍超限返回 None
+    #[test]
+    fn scale_png_respects_byte_budget() {
+        // 伪随机像素生成高熵 PNG，保证压缩后显著大于小上限
+        let (w, h) = (1200u32, 800u32);
+        let mut state = 0x1234_5678u32;
+        let img = image::RgbaImage::from_fn(w, h, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            image::Rgba([state as u8, (state >> 8) as u8, (state >> 16) as u8, 255])
+        });
+        let mut cur = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+        let raw = cur.into_inner();
+        let baseline = scale_png_within_budget(&raw, 1280, usize::MAX).expect("基准编码应成功");
+        let cap = baseline.len() / 2;
+        let capped = scale_png_within_budget(&raw, 1280, cap).expect("缩宽后应能命中上限");
+        assert!(
+            capped.len() <= cap,
+            "编码字节 {} 必须不超过上限 {cap}",
+            capped.len()
+        );
+        let dim = image::load_from_memory(&capped).expect("结果仍是合法 PNG");
+        assert!(
+            dim.width() < w,
+            "超字节上限必须缩宽（原宽 {w}，实际 {}）",
+            dim.width()
+        );
+        assert!(
+            scale_png_within_budget(&raw, 1280, 1).is_none(),
+            "极小上限缩到最低宽度仍超限时返回 None"
         );
     }
 

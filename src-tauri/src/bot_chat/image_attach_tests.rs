@@ -71,3 +71,21 @@ fn oversized_image_never_read_into_memory() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn png_bytes_part_checks_bounds_and_builds_data_url() {
+    assert!(
+        super::media::image_part_from_png_bytes(&[]).is_none(),
+        "空字节不得构建 image_url"
+    );
+    let oversized = vec![0u8; super::MAX_IMAGE_BYTES + 1];
+    assert!(
+        super::media::image_part_from_png_bytes(&oversized).is_none(),
+        "超限字节不得构建 image_url"
+    );
+    let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A];
+    let part = super::media::image_part_from_png_bytes(&png).expect("合法 PNG 字节应转成 part");
+    assert_eq!(part["type"], "image_url");
+    let url = part["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "url: {url}");
+}

@@ -231,3 +231,36 @@ fn one_shot_gate_survives_a_threshold_crossing_without_trim() {
         tool_content(&msgs[2])
     );
 }
+
+/// 工具结果的内存图片：路径图与语音动作后的内存 PNG 走同一编码入口，
+/// 空/超限/缺失条目返回 None（调用方跳过，不阻断其它图）。
+#[test]
+fn encode_tool_images_handles_paths_and_inline_pngs() {
+    let dir = std::env::temp_dir().join(format!("wm_enc_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.png");
+    std::fs::write(&path, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]).unwrap();
+    let missing = dir.join("missing.png");
+    let oversized = vec![0u8; crate::bot_chat::MAX_IMAGE_BYTES + 1];
+    let out = crate::bot_model_loop::core::encode_tool_images(
+        &[
+            path.to_string_lossy().to_string(),
+            missing.to_string_lossy().to_string(),
+        ],
+        &[vec![1, 2, 3], Vec::new(), oversized],
+    );
+    assert_eq!(out.len(), 5, "两张路径图 + 三张内存图都要出现");
+    assert!(out[0].1.is_some(), "合法路径 PNG 必须编码成功");
+    assert!(out[1].1.is_none(), "缺失文件跳过");
+    assert_eq!(out[2].0, "内存截图#1");
+    assert!(out[2].1.is_some(), "合法内存 PNG 必须编码成功");
+    assert_eq!(out[3].0, "内存截图#2");
+    assert!(out[3].1.is_none(), "空内存字节跳过");
+    assert_eq!(out[4].0, "内存截图#3");
+    assert!(out[4].1.is_none(), "超限内存字节跳过");
+    let url = out[2].1.as_ref().unwrap()["image_url"]["url"]
+        .as_str()
+        .unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "url: {url}");
+    std::fs::remove_dir_all(&dir).ok();
+}

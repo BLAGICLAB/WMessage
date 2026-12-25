@@ -404,7 +404,10 @@ pub(super) fn call_list_windows<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> Tool
 }
 
 pub(super) fn call_activate_window<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
-    Box::pin(async move { crate::bot_ui::tool_activate_window(ctx.app, args).await })
+    let session_id = ctx.session_id;
+    Box::pin(
+        async move { crate::bot_ui::tool_activate_window(ctx.app, args, session_id, true).await },
+    )
 }
 
 pub(super) fn call_ui_inspect<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
@@ -414,17 +417,17 @@ pub(super) fn call_ui_inspect<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFu
 pub(super) fn call_ui_click<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let interactive = ctx.interactive;
     let session_id = ctx.session_id;
-    Box::pin(
-        async move { crate::bot_ui::tool_ui_click(ctx.app, args, interactive, session_id).await },
-    )
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_click(ctx.app, args, interactive, session_id, true).await
+    })
 }
 
 pub(super) fn call_ui_type<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let interactive = ctx.interactive;
     let session_id = ctx.session_id;
-    Box::pin(
-        async move { crate::bot_ui::tool_ui_type(ctx.app, args, interactive, session_id).await },
-    )
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_type(ctx.app, args, interactive, session_id, true).await
+    })
 }
 
 pub(super) fn call_wait_for_element<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
@@ -434,17 +437,17 @@ pub(super) fn call_wait_for_element<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> 
 pub(super) fn call_ui_key<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let interactive = ctx.interactive;
     let session_id = ctx.session_id;
-    Box::pin(
-        async move { crate::bot_ui::tool_ui_key(ctx.app, args, interactive, session_id).await },
-    )
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_key(ctx.app, args, interactive, session_id, true).await
+    })
 }
 
 pub(super) fn call_ui_scroll<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let interactive = ctx.interactive;
     let session_id = ctx.session_id;
-    Box::pin(
-        async move { crate::bot_ui::tool_ui_scroll(ctx.app, args, interactive, session_id).await },
-    )
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_scroll(ctx.app, args, interactive, session_id, true).await
+    })
 }
 
 pub(super) fn call_ui_batch<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {

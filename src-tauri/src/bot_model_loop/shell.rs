@@ -691,6 +691,7 @@ pub async fn run_model_loop(
                 images: out.images,
                 file_changes: out.file_changes,
                 card: out.card,
+                inline_images: out.inline_images,
             }
         }
     };

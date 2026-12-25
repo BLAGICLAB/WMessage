@@ -568,6 +568,41 @@ pub async fn vc_probe_model(
 
 // ── 语音回合自动降级 ────────────────────────────────────────────────────────
 
+/// 各语音会话本轮的截图注入决策（回合起点已判定则动作后反馈直接复用；
+/// 注销会话时清掉）
+static SESSION_SHOT_DECISIONS: OnceLock<Mutex<HashMap<String, ShotDecision>>> = OnceLock::new();
+
+fn session_shot_decisions() -> &'static Mutex<HashMap<String, ShotDecision>> {
+    SESSION_SHOT_DECISIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_session_decision(session_id: Option<&str>, decision: &ShotDecision) {
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    session_shot_decisions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(sid.to_string(), decision.clone());
+}
+
+fn cached_session_decision(session_id: Option<&str>) -> Option<ShotDecision> {
+    let sid = session_id.map(str::trim).filter(|s| !s.is_empty())?;
+    session_shot_decisions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(sid)
+        .cloned()
+}
+
+/// 注销语音会话时清掉该会话的视觉判定缓存
+pub(crate) fn clear_session_shot_decision(session_id: &str) {
+    session_shot_decisions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(session_id);
+}
+
 fn verdict_decision(verdict: &VisionVerdict, model: &str) -> ShotDecision {
     if verdict.sees_image {
         return ShotDecision::attach();
@@ -623,32 +658,51 @@ pub(crate) async fn decide_voice_shot<R: tauri::Runtime>(
     app: &AppHandle<R>,
     session_id: Option<&str>,
 ) -> ShotDecision {
-    let app_cfg = app.clone();
-    let target = match tauri::async_runtime::spawn_blocking(move || {
-        let cfg = crate::bot::load_config(&app_cfg);
-        resolve_auto_target(&cfg)
-    })
-    .await
-    {
-        Ok(Some(target)) => target,
-        _ => return ShotDecision::attach(),
-    };
-    match probe_with_audit(app, &target, "auto").await {
-        Ok(out) => {
-            let decision = verdict_decision(&out.verdict, &target.model);
-            if let Some(detail) = decision.detail.as_deref() {
-                announce_vision_fallback(app, session_id, &target.model, detail);
+    let decision = async {
+        let app_cfg = app.clone();
+        let target = match tauri::async_runtime::spawn_blocking(move || {
+            let cfg = crate::bot::load_config(&app_cfg);
+            resolve_auto_target(&cfg)
+        })
+        .await
+        {
+            Ok(Some(target)) => target,
+            _ => return ShotDecision::attach(),
+        };
+        match probe_with_audit(app, &target, "auto").await {
+            Ok(out) => {
+                let decision = verdict_decision(&out.verdict, &target.model);
+                if let Some(detail) = decision.detail.as_deref() {
+                    announce_vision_fallback(app, session_id, &target.model, detail);
+                }
+                decision
             }
-            decision
-        }
-        Err(e) => {
-            let decision = probe_failure_decision(&e);
-            if let Some(detail) = decision.detail.as_deref() {
-                announce_vision_fallback(app, session_id, &target.model, detail);
+            Err(e) => {
+                let decision = probe_failure_decision(&e);
+                if let Some(detail) = decision.detail.as_deref() {
+                    announce_vision_fallback(app, session_id, &target.model, detail);
+                }
+                decision
             }
-            decision
         }
     }
+    .await;
+    remember_session_decision(session_id, &decision);
+    decision
+}
+
+/// 动作后反馈用：同一语音回合只判定一次——回合起点已判定则直接复用缓存
+/// （不重复探针、不重复审计/广播降级）；尚未判定时才走 `decide_voice_shot`。
+/// 返回 (决策, 是否命中缓存)。
+pub(crate) async fn ensure_voice_shot_decision<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session_id: Option<&str>,
+) -> (ShotDecision, bool) {
+    if let Some(decision) = cached_session_decision(session_id) {
+        return (decision, true);
+    }
+    let decision = decide_voice_shot(app, session_id).await;
+    (decision, false)
 }
 
 #[cfg(test)]
@@ -921,6 +975,24 @@ mod tests {
         assert!(detail.contains("只用控件树文本"));
     }
 
+    /// 会话级截图决策缓存：存入后读取一致，clear 后清空（注销会话不残留）
+    #[test]
+    fn session_decision_cache_round_trips_and_clears() {
+        let sid = format!("vc-model-cache-{}", std::process::id());
+        clear_session_shot_decision(&sid);
+        assert!(cached_session_decision(Some(&sid)).is_none());
+        let deny = ShotDecision {
+            attach: false,
+            detail: Some("当前模型不支持看图".into()),
+        };
+        remember_session_decision(Some(&sid), &deny);
+        assert_eq!(cached_session_decision(Some(&sid)), Some(deny));
+        clear_session_shot_decision(&sid);
+        assert!(cached_session_decision(Some(&sid)).is_none());
+        remember_session_decision(None, &ShotDecision::attach());
+        assert!(cached_session_decision(None).is_none(), "无会话不缓存");
+    }
+
     /// 接线守卫：三条命令已注册、flow 在取走截图后调用决策并并入降级说明、
     /// 事件与审计名落盘（避免只写了函数没接线）
     #[test]
@@ -957,5 +1029,15 @@ mod tests {
         ] {
             assert!(src.contains(needle), "事件名必须存在：{needle}");
         }
+        let mod_src = include_str!("mod.rs");
+        assert!(
+            mod_src.contains("clear_session_shot_decision"),
+            "注销语音会话必须清掉视觉判定缓存"
+        );
+        let ui = include_str!("../bot_ui.rs");
+        assert!(
+            ui.contains("ensure_voice_shot_decision"),
+            "动作后反馈必须复用会话级视觉判定（不能每次动作重复探针）"
+        );
     }
 }

@@ -260,12 +260,22 @@ async fn execute_step<R: tauri::Runtime>(
     session_id: Option<&str>,
 ) -> ToolResult {
     let args = step_args(step);
+    // 批内步骤关闭逐步反馈：整批只在最后附一张当前界面截图，避免 12 步批
+    // 每步等一次 settle 截图、也避免中间步骤截图浪费每轮张数额度
     match step.action {
-        BatchAction::ActivateWindow => super::tool_activate_window(app, &args).await,
-        BatchAction::UiClick => super::tool_ui_click(app, &args, interactive, session_id).await,
-        BatchAction::UiType => super::tool_ui_type(app, &args, interactive, session_id).await,
-        BatchAction::UiKey => super::tool_ui_key(app, &args, interactive, session_id).await,
-        BatchAction::UiScroll => super::tool_ui_scroll(app, &args, interactive, session_id).await,
+        BatchAction::ActivateWindow => {
+            super::tool_activate_window(app, &args, session_id, false).await
+        }
+        BatchAction::UiClick => {
+            super::tool_ui_click(app, &args, interactive, session_id, false).await
+        }
+        BatchAction::UiType => {
+            super::tool_ui_type(app, &args, interactive, session_id, false).await
+        }
+        BatchAction::UiKey => super::tool_ui_key(app, &args, interactive, session_id, false).await,
+        BatchAction::UiScroll => {
+            super::tool_ui_scroll(app, &args, interactive, session_id, false).await
+        }
         BatchAction::WaitForElement => super::tool_wait_for_element(app, &args).await,
     }
 }
@@ -398,7 +408,7 @@ pub async fn tool_ui_batch<R: tauri::Runtime>(
     let total = steps.len();
     let mut outcomes: Vec<StepOutcome> = Vec::with_capacity(total);
     let mut lines: Vec<String> = Vec::with_capacity(total + 1);
-    let mut images: Vec<String> = Vec::new();
+    let mut last_ok_window: Option<String> = None;
     let mut executed = 0usize;
     let mut stopped = false;
     for (i, step) in steps.iter().enumerate() {
@@ -449,7 +459,9 @@ pub async fn tool_ui_batch<R: tauri::Runtime>(
                 lines.push(format!("   {line}"));
             }
         }
-        images = res.images;
+        if res.status.is_success() {
+            last_ok_window = Some(step.window_id.clone());
+        }
         outcomes.push(outcome);
         if !res.status.is_success() {
             append_skipped(
@@ -496,15 +508,33 @@ pub async fn tool_ui_batch<R: tauri::Runtime>(
         lines.join("\n")
     );
     if total > 1 {
-        text.push_str("\n注：批量只附最后执行步骤的界面截图，其余步骤的截图路径已写在各步结果里。");
+        text.push_str(
+            "\n注：批量只附最后状态的界面截图（模型能看图且本轮张数未用尽时），各步骤结果见上。",
+        );
+    }
+    let mut inline_images = Vec::new();
+    if any_success && crate::vc::is_vc_session(session_id) {
+        if let Some(wid) = last_ok_window.as_deref() {
+            if let Ok(w) = super::gate_window(app, wid) {
+                let fb =
+                    super::vc_action_feedback(app, true, session_id, wid, &w.app, &w.title, None)
+                        .await;
+                inline_images = fb.apply(&mut text);
+            }
+        }
     }
     ToolResult {
         text,
         refs: Vec::new(),
         status,
-        images,
+        images: Vec::new(),
         file_changes: Vec::new(),
         card: None,
+        inline_images: if inline_images.is_empty() {
+            None
+        } else {
+            Some(Box::new(inline_images))
+        },
     }
 }
 

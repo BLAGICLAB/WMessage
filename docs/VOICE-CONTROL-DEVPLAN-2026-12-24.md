@@ -7,7 +7,7 @@
 
 > **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
 >
-> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）。
+> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -235,7 +235,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - **批次执行器**（`src-tauri/src/bot_ui/batch.rs`，776 行；`bot_ui.rs` 单工具/批次函数泛型化到 `R: tauri::Runtime` 以便 `mock_app` 测试）：
   - `MAX_STEPS = 12`；六种动作 `activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `wait_for_element`，观察类动作拒绝；顶层 `windowId` 可被步骤覆盖。
   - 全量预检（缺 `steps` / 空 / 超 12 / 非对象 / 未知 action / 缺 windowId / 缺 target / 缺 text / `ui_type` 带换行 / `ui_key` 非白名单 / `ui_scroll` 方向非法 / `wait_for_element` 缺 query）任一失败整批 Err、零执行、零步骤事件。
-  - 每步重新调用既有单工具并逐道过总开关 / 窗口闸 / 危险确认 / 前台闸 / 敏感控件闸 / 语音预算 / 树差分反馈；首错或被拒即停、余步标 `skipped`；仅保留最后执行步骤的 `images`。
+  - 每步重新调用既有单工具并逐道过总开关 / 窗口闸 / 危险确认 / 前台闸 / 敏感控件闸 / 语音预算；首错或被拒即停、余步标 `skipped`；仅保留最后执行步骤的 `images`（2026-12-25 起动作反馈关闭逐步执行、整批结束只对最后成功窗口附一次树差分 + settle 终帧内存截图，见 §11）。
   - 每步先发 `running` 再发终态；`bot-ui-step` 载荷 `{ index, total, action, status, detail }`（`index` 从 1 起、`detail` 截 80 字，`sessionId` 由 `emit_recorded` 盖信封）；整批状态：零成功且仅被拒 → `Denied`、零成功有失败 → `Error`、零成功无失败 → `Denied`、有成功且有失败 → `Error`、含告警或跳过 → `Warn`、否则 `Ok`。结果文本头「批量操作（按顺序逐步直接执行，首错 / 被拒即停）：共 N 步，已执行 M 步[，已停止]。」。
 - **注册簿与提示词**：`bot/registry/schemas.rs` 新增 `SCHEMA_UI_BATCH`（顶层 `windowId` 可选 + `steps` 1..12，`required: ["steps"]`、item required `["action"]`），`BUILTIN_TOOL_COUNT` 70 → 73，`TOOLS_TABLE` 尾追加 `ui_batch`（mutating，`claims_patterns` `已点击`/`已输入`/`已按下`，`max_output_bytes` 32768）；`handlers.rs` 增 `call_ui_batch`；`groups.rs` desktop 组 13 → 14；`registry_tests.rs` 主可见序 +1、基线 +39 → +42、mutating 基线加 `ui_batch`；`vc/scope.rs` 与 `bot_ui/tests.rs` 名单；`prompts/system.rs` 规则 25 增 `ui_batch` 使用口径；`bot.rs` 门面转出 `MAX_BATCH_STEPS` 供 `vc/context.rs` 引用（`audit_bot_namespace` 跨族路径约束）。
 - **生产语音回合接线**：
@@ -257,3 +257,24 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
   - 生产语音全链路（真实麦克风识别 → `bot_chat(voiceTurnId)` → `begin_vc_turn` 屏幕上下文/截图注入 → 模型看到上下文并调用 `ui_batch` → 浮窗逐步字幕 → guard 清理）尚未实机走通；`begin_vc_turn` 的前置 / 装配 / 槽位由单测与源码锚点锁定。
   - `ui_batch` 是顺序批执行不是并发：同一时刻只有一个前台窗口，`INJECT_LOCK` 串行化注入。
   - Windows 未验证。
+
+## 11. 语音动作后截屏看图（2026-12-25）
+
+> 状态：**已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-150、矩阵 6-150 与验收卡 `ACC-P-44`。路线仍按 D-11 与 S-2：不录屏，用动作后单帧截图核对执行结果。
+
+**根因**：语音会话动作后此前只给树文本/差分；S-1 一度定为「树有变化只给差分、无变化才补截图」。差分只说明结构变了，看不出布局 / 图片 / 弹层是否真按预期生效，模型容易把点错当成功或误判未生效。
+
+**落地内容**：
+
+- `ToolResult.inline_images`（`bot/registry.rs`）：结果可携带内存 PNG 字节（装箱保持结构体积）；`bot_model_loop/core.rs::encode_tool_images` 把路径图与内存 PNG 统一编码为 `image_url` data URL，与既有工具附图一样注入 tool 后的 user 消息（空/超限/缺失跳过并审计 `tool_image.skip`；普通聊天不变）；`bot_chat.rs` 转出 `image_part_from_png_bytes`。
+- `vc/context.rs`：`action_feedback` 返回 `(树语义差分, settle 终帧 PNG)`，模型能看图且额度未用尽时即使树有变化也取终帧；`scale_png_within_budget` 先缩到最宽 1280，超 `VC_SHOT_MAX_BYTES`（`1536 * 1024` 字节）按 ×3/4 逐级缩宽到最低 480，仍超或非法返回 None；turn-start 截图同口径。
+- `vc/mod.rs` + `bot/constants.rs`：每轮动作后截图额度 `VC_MAX_ACTION_SHOTS_PER_TURN = 4`（`action_shot_available` / `consume_action_shot`，仅实际取得 PNG 才消费；`reset_turn_budget` 与 `unregister_vc_session` 清账）；常数 `VC_SHOT_MAX_BYTES = 1536 * 1024`。
+- `vc/model.rs`：`SESSION_SHOT_DECISIONS` 会话级判定缓存——`decide_voice_shot` 写入，`ensure_voice_shot_decision` 命中直接复用（不重复探针、审计与降级广播），注销会话清理；动作后反馈仍只对能看图的模型附图，降级说明首次提示一次。
+- `bot_ui.rs`：`VcActionFeedback` + `vc_action_feedback` 统一产出「树差分 + 降级/超额说明 + 内存截图」，五个单工具（activate / click / type / key / scroll）成功后接入并 `with_inline_images`；不再写 `wm-ui-vc-settle-*.png`。`bot_ui/batch.rs` 批内步骤 `feedback=false`，整批结束对最后成功窗口附一次终帧；`vc/fastpath.rs` 两处调用 `feedback=false`（快车道不调模型，不触发探针/截图）。
+- 提示词 `prompts/voice.rs` 规则 2 改为「一次只做下一个明确动作，看清结果再做下一步；动作后若附来界面截图，用视觉核对是否生效，与预期不符就如实说明；已经看清目标的连续动作合并成一次 ui_batch」。
+- 文档与验收同步：`SPEC.md` 6-150、`docs/acceptance/matrix.csv`、`cards-09-voice.md`（ACC-P-44，头部 9 条）、队列重生成、设计 §4.4/§4.5/§4.9、事实表、架构行数、SOP 常量与模块地图、DEVLOG、台账。
+
+**验收**：
+
+- 定向：`vc::context` 14、`vc::model` 10、`vc::tests` 5、`bot_ui::tests` 23、`bot_ui::batch` 6、`bot_model_loop::tests::tool_window` 10、`bot_chat::image_attach` 6、`prompts::voice` 3 通过；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；全量门禁结果见提交与交付说明。
+- **未实机覆盖（如实声明）**：真实语音动作后附图视觉效果、每轮 4 张上限耗尽与批量终帧、真实窗口图片大小与逐级缩宽、模型视觉核对纠错场景尚未在运行中的 Tauri 实机验证；Windows 未验证。

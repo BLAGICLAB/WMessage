@@ -18,6 +18,28 @@ use crate::bot_skills::skill_exit_body;
 use crate::bot_slash::StopGuard;
 use crate::error::CommandError;
 
+/// 工具结果附图编码：路径图（screenshot 等落盘产物）与内存 PNG（语音动作后
+/// 反馈）统一转成 image_url part；读取失败/超限的条目返回 None 由调用方跳过。
+pub(super) fn encode_tool_images(
+    paths: &[String],
+    inline: &[Vec<u8>],
+) -> Vec<(String, Option<serde_json::Value>)> {
+    let mut out = Vec::with_capacity(paths.len() + inline.len());
+    for p in paths {
+        out.push((
+            p.clone(),
+            crate::bot_chat::image_part_from_file(std::path::Path::new(p)),
+        ));
+    }
+    for (i, bytes) in inline.iter().enumerate() {
+        out.push((
+            format!("内存截图#{}", i + 1),
+            crate::bot_chat::image_part_from_png_bytes(bytes),
+        ));
+    }
+    out
+}
+
 /// 工具失败后的「换策略」提示：按工具给不同的下一步指引。
 ///
 /// run_python 单列一条：内联代码出错时，模型最常见的反应是把整段代码重写一遍
@@ -1151,31 +1173,38 @@ where
         if crate::bot::registry::is_submission_tool(name.as_str()) && !failed {
             return Ok(DispatchOutcome::Submitted(result.clone()));
         }
-        // 工具随结果附图（screenshot）→ 图作为紧随 tool 消息的 user 消息注入。
+        // 工具随结果附图（screenshot 落盘图与语音动作后的内存 PNG）→ 图作为
+        // 紧随 tool 消息的 user 消息注入。
         // OpenAI 协议 tool 消息只收文本，「工具后追加带图 user 消息」是官方视觉
         // 示例同款；Anthropic 转换器会把 [tool, user(图)] 合并成单条 user
         // [tool_result, image]（官方 tool_result 附图形态，满足严格交替）。
-        // 图片消息在本轮 msgs 驻留后续轮次：单次截图场景 token 可控，不做
-        // 历史裁剪（循环内 msgs 生命周期只有一次运行，与 bot_chat 附件跨轮
-        // 「最后 3 条」裁剪不同源）。
-        if !tool_outcome.images.is_empty() {
+        // 图片消息在本轮 msgs 驻留后续轮次：语音会话每轮动作截图有张数上限，
+        // 单次截图场景 token 可控，不做历史裁剪（循环内 msgs 生命周期只有一次
+        // 运行，与 bot_chat 附件跨轮「最后 3 条」裁剪不同源）。
+        let inline_count = tool_outcome
+            .inline_images
+            .as_deref()
+            .map(|v| v.len())
+            .unwrap_or(0);
+        if !tool_outcome.images.is_empty() || inline_count > 0 {
             let mut parts = vec![serde_json::json!({
                 "type": "text",
                 "text": "〔系统附图〕以上工具返回了截图，请直接用视觉能力读取图片内容。"
             })];
-            // 单图至多 3MB（读文件 + base64）：与 bot_chat 附件链路同款包
-            // spawn_blocking，防多图/并发会话把 async runtime 线程占死
+            // 单图至多 3MB（读文件 / 内存 PNG + base64）：与 bot_chat 附件链路
+            // 同款包 spawn_blocking，防多图/并发会话把 async runtime 线程占死
             let images = tool_outcome.images.clone();
-            let read = tauri::async_runtime::spawn_blocking(move || {
-                images
-                    .iter()
-                    .map(|p| crate::bot_chat::image_part_from_file(std::path::Path::new(p)))
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
+            let inline = tool_outcome
+                .inline_images
+                .as_deref()
+                .map(|v| v.to_vec())
+                .unwrap_or_default();
+            let read =
+                tauri::async_runtime::spawn_blocking(move || encode_tool_images(&images, &inline))
+                    .await
+                    .unwrap_or_default();
             let mut attached = 0usize;
-            for (p, part) in tool_outcome.images.iter().zip(read) {
+            for (label, part) in read {
                 match part {
                     Some(part) => {
                         parts.push(part);
@@ -1184,7 +1213,7 @@ where
                     None => audit(
                         crate::audit::AuditLevel::Info,
                         "tool_image.skip",
-                        vec![("detail", crate::bot::truncate_for_log(p, 200))],
+                        vec![("detail", crate::bot::truncate_for_log(&label, 200))],
                     ),
                 }
             }

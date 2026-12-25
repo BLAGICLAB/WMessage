@@ -547,7 +547,7 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
     let (reply, outcome) = match action {
         FastAction::SwitchWindow(w) => {
             let args = serde_json::json!({ "windowId": w.id }).to_string();
-            let res = crate::bot::tool_activate_window(app, &args).await;
+            let res = crate::bot::tool_activate_window(app, &args, Some(session_id), false).await;
             let outcome = status_label(res.status);
             let text = if res.status.is_success() {
                 format!("已切换到「{}」（{}）", w.title, w.app)
@@ -571,7 +571,7 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
                 "lines": lines,
             })
             .to_string();
-            let res = crate::bot::tool_ui_scroll(app, &args, true, Some(session_id)).await;
+            let res = crate::bot::tool_ui_scroll(app, &args, true, Some(session_id), false).await;
             let outcome = status_label(res.status);
             let text = if res.status.is_success() {
                 format!(
