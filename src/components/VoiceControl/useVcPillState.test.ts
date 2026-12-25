@@ -658,6 +658,10 @@ describe("vcPillReducer", () => {
       id: "c1",
       tool: "ui_click",
       detail: "点击删除",
+      kind: "danger",
+      reason: null,
+      severity: null,
+      trustApp: null,
     });
 
     // 空 id / 空 tool 忽略；再次确认替换上一条
@@ -677,9 +681,14 @@ describe("vcPillReducer", () => {
     });
     expect(second.confirm?.tool).toBe("ui_type");
 
+    // 停止中保留确认卡（卡面切「正在停止…」并禁用按钮）；由后端
+    // vc-confirm-resolved 或终态收敛清除，停止失败时用户仍可继续操作
+    const stopping = vcPillReducer(pending, { type: "stop_requested" });
+    expect(stopping.stopping).toBe(true);
+    expect(stopping.confirm?.id).toBe("c1");
     expect(
-      vcPillReducer(pending, { type: "stop_requested" }).confirm,
-    ).toBeNull();
+      vcPillReducer(stopping, { type: "stop_failed" }).confirm?.id,
+    ).toBe("c1");
     expect(
       vcPillReducer(pending, {
         type: "bot_tool_done",
@@ -694,6 +703,53 @@ describe("vcPillReducer", () => {
         status: "completed",
       }).confirm,
     ).toBeNull();
+  });
+
+  it("vc-confirm 携带分级元数据：kind/reason/severity/trustApp 规范化，同 id 重放幂等", () => {
+    const base = run([transcript(), accepted()]);
+    const s = vcPillReducer(base, {
+      type: "confirm_required",
+      id: "c-meta",
+      tool: "ui_click",
+      detail: " 在「Chrome」里点击「购买」 ",
+      kind: "danger",
+      reason: " untrusted_app ",
+      severity: " normal ",
+      trustApp: " Google Chrome ",
+      sessionId: "s1",
+      turnId: "t1",
+    });
+    expect(s.confirm).toEqual({
+      id: "c-meta",
+      tool: "ui_click",
+      detail: "在「Chrome」里点击「购买」",
+      kind: "danger",
+      reason: "untrusted_app",
+      severity: "normal",
+      trustApp: "Google Chrome",
+    });
+    expect(
+      vcPillReducer(s, {
+        type: "confirm_required",
+        id: "c-meta",
+        tool: "ui_click",
+        detail: "同 id 重放不得覆盖当前确认卡",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    ).toBe(s);
+
+    const file = vcPillReducer(base, {
+      type: "confirm_required",
+      id: "c-file",
+      tool: "read_text_file",
+      detail: "读取白名单外路径",
+      kind: "file_access",
+      reason: "file_access",
+      severity: "normal",
+    });
+    expect(file.confirm?.kind).toBe("file_access");
+    expect(file.confirm?.trustApp).toBeNull();
   });
 
   it("accepted 先于 transcript 到达：从 idle/finalizing 直接进 working，迟到 transcript 只补正文", () => {

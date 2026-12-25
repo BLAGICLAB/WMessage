@@ -675,6 +675,7 @@ mod tests {
         UiWindow {
             id: id.into(),
             app: app.into(),
+            app_id: None,
             pid: 1,
             title: title.into(),
             focused,

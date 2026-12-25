@@ -47,6 +47,10 @@ pub struct UiWindow {
     pub id: String,
     /// 应用名（微信 / 飞书 / Excel…）
     pub app: String,
+    /// 应用稳定标识（macOS 为 CFBundleIdentifier，如 `com.google.Chrome`）：
+    /// 显示名会随系统语言/品牌变化，信任名单优先按它匹配
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
     pub pid: u32,
     pub title: String,
     /// 该窗口当前是否在前台
@@ -973,6 +977,7 @@ mod tests {
         let mk = |pid: u32, title: &str| UiWindow {
             id: format!("{pid}:0"),
             app: "测试应用".into(),
+            app_id: None,
             pid,
             title: title.into(),
             focused: false,

@@ -92,6 +92,42 @@ pub fn key_needs_confirm(trusted: bool, vc_session: bool, key: UiKey) -> bool {
     !trusted || (vc_session && key_is_irreversible(key))
 }
 
+/// 确认原因：应用不在信任名单（普通确认，非不可逆）
+pub const CONFIRM_REASON_UNTRUSTED_APP: &str = "untrusted_app";
+/// 确认原因：语音会话里的无标题控件
+pub const CONFIRM_REASON_UNTITLED_CONTROL: &str = "untitled_control";
+/// 确认原因：语音会话里的不可逆动作
+pub const CONFIRM_REASON_IRREVERSIBLE_ACTION: &str = "irreversible_action";
+/// 确认原因：语音会话里的回车键
+pub const CONFIRM_REASON_ENTER_KEY: &str = "enter_key";
+/// 确认原因：其它危险操作（删除任务 / 装技能 / 覆盖文件等）
+pub const CONFIRM_REASON_GENERIC_DANGER: &str = "generic_danger";
+
+/// 控件点击 / 输入确认的触发原因（与 `node_needs_confirm` 同口径）。
+/// 不可逆动作优先于信任原因，确认窗据此决定是否标「高危」。
+pub fn node_confirm_reason(trusted: bool, vc_session: bool, node: &UiNode) -> &'static str {
+    if vc_session && action_is_irreversible(&node_action_text(node)) {
+        CONFIRM_REASON_IRREVERSIBLE_ACTION
+    } else if !trusted {
+        CONFIRM_REASON_UNTRUSTED_APP
+    } else if vc_session && node.title.trim().is_empty() {
+        CONFIRM_REASON_UNTITLED_CONTROL
+    } else {
+        CONFIRM_REASON_GENERIC_DANGER
+    }
+}
+
+/// 按键确认的触发原因（与 `key_needs_confirm` 同口径）
+pub fn key_confirm_reason(trusted: bool, vc_session: bool, key: UiKey) -> &'static str {
+    if vc_session && key_is_irreversible(key) {
+        CONFIRM_REASON_ENTER_KEY
+    } else if !trusted {
+        CONFIRM_REASON_UNTRUSTED_APP
+    } else {
+        CONFIRM_REASON_GENERIC_DANGER
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +309,59 @@ mod tests {
             "语音会话里可信应用的「发送」仍要确认"
         );
         assert!(!needs(true, true, "草稿"));
+    }
+
+    /// 确认原因：不可逆动作优先于信任原因，无标题控件只在可信的语音会话里
+    /// 成为原因；按键同口径
+    #[test]
+    fn confirm_reasons_follow_confirm_policy() {
+        let mk = |title: &str| UiNode {
+            id: "1:0.0".into(),
+            role: "AXButton".into(),
+            title: title.into(),
+            description: String::new(),
+            value: None,
+            identifier: None,
+            enabled: Some(true),
+            position: Some((0.0, 0.0)),
+            size: Some((10.0, 10.0)),
+            depth: 0,
+            actionable: true,
+            is_password: false,
+        };
+        assert_eq!(
+            node_confirm_reason(false, false, &mk("发送")),
+            CONFIRM_REASON_UNTRUSTED_APP
+        );
+        assert_eq!(
+            node_confirm_reason(false, true, &mk("发送")),
+            CONFIRM_REASON_IRREVERSIBLE_ACTION,
+            "不可逆动作优先于名单外提示"
+        );
+        assert_eq!(
+            node_confirm_reason(true, true, &mk("")),
+            CONFIRM_REASON_UNTITLED_CONTROL
+        );
+        assert_eq!(
+            node_confirm_reason(true, true, &mk("发送")),
+            CONFIRM_REASON_IRREVERSIBLE_ACTION
+        );
+        assert_eq!(
+            node_confirm_reason(true, false, &mk("草稿")),
+            CONFIRM_REASON_GENERIC_DANGER
+        );
+        assert_eq!(
+            key_confirm_reason(true, true, UiKey::Enter),
+            CONFIRM_REASON_ENTER_KEY
+        );
+        assert_eq!(
+            key_confirm_reason(true, true, UiKey::Tab),
+            CONFIRM_REASON_GENERIC_DANGER
+        );
+        assert_eq!(
+            key_confirm_reason(false, false, UiKey::Tab),
+            CONFIRM_REASON_UNTRUSTED_APP
+        );
     }
 
     /// 回车是确认键：语音会话里一律确认；其它键随白名单口径

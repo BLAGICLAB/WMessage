@@ -21,6 +21,10 @@ type Payload = {
   detail: string;
   kind: string;
   sessionId: string | null;
+  reason?: string;
+  severity?: string;
+  trustApp?: string | null;
+  remainingSecs?: number;
 };
 
 type Listener = (e: { payload: Payload }) => void;
@@ -70,6 +74,81 @@ describe("ConfirmMap", () => {
     );
     expect(screen.getByTestId("confirm-map-countdown").textContent).toBe("60s");
     expect(screen.getByText(/高危/)).toBeInTheDocument();
+  });
+
+  it("普通需确认（untrusted_app）：显示需确认与触发原因，并支持一键始终信任", async () => {
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "trust-1",
+        tool: "ui_click",
+        detail: "在「Google Chrome」里点击「加入购物车」",
+        kind: "danger",
+        sessionId: null,
+        reason: "untrusted_app",
+        severity: "normal",
+        trustApp: "Google Chrome",
+      });
+    });
+    expect(screen.getByTestId("confirm-map-normal-badge").textContent).toBe(
+      "需确认",
+    );
+    expect(screen.queryByText(/高危/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("confirm-map-reason").textContent).toContain(
+      "应用不在信任名单",
+    );
+    const trust = screen.getByTestId("confirm-map-trust-app");
+    expect(trust.textContent).toContain("始终信任「Google Chrome」");
+    fireEvent.click(trust);
+    await act(async () => {});
+    expect(invokeMock).toHaveBeenCalledWith("bot_confirm_response", {
+      requestId: "trust-1",
+      approved: true,
+      always: true,
+    });
+    expect(screen.queryByTestId("confirm-map-modal")).not.toBeInTheDocument();
+  });
+
+  it("语音会话不可逆动作仍标高危并展示触发原因，无始终信任按钮", async () => {
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "irreversible-1",
+        tool: "ui_click",
+        detail: "在「Chrome」里点击「发送」",
+        kind: "danger",
+        sessionId: "s1",
+        reason: "irreversible_action",
+        severity: "high",
+      });
+    });
+    expect(screen.getByText(/高危/)).toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-map-normal-badge")).toBeNull();
+    expect(screen.getByTestId("confirm-map-reason").textContent).toContain(
+      "不可逆动作",
+    );
+    expect(screen.queryByTestId("confirm-map-trust-app")).toBeNull();
+  });
+
+  it("无标题控件为普通需确认，不显示始终信任按钮", async () => {
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "untitled-1",
+        tool: "ui_click",
+        detail: "在「微信」里点击无标题控件",
+        kind: "danger",
+        sessionId: "s1",
+        reason: "untitled_control",
+        severity: "normal",
+      });
+    });
+    expect(screen.getByTestId("confirm-map-normal-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("confirm-map-reason").textContent).toContain(
+      "无标题控件",
+    );
+    expect(screen.queryByText(/高危/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-map-trust-app")).toBeNull();
   });
 
   it("点确认 → 调 invoke('bot_confirm_response', approved=true) + modal 消失", async () => {
@@ -366,6 +445,36 @@ describe("ConfirmMap", () => {
       expect(ids).toContain("fresh-1");
       expect(ids).not.toContain("old-1");
     });
+  });
+
+  it("挂载还原：保留 reason/severity/trustApp 元数据", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "bot_pending_confirms")
+        return [
+          {
+            id: "restore-trust",
+            tool: "ui_click",
+            detail: "d",
+            kind: "danger",
+            sessionId: "s1",
+            reason: "untrusted_app",
+            severity: "normal",
+            trustApp: "Google Chrome",
+            remainingSecs: 30,
+          },
+        ];
+      return undefined;
+    });
+    render(<ConfirmMap />);
+    expect(
+      await screen.findByTestId("confirm-map-normal-badge"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("confirm-map-reason").textContent).toContain(
+      "应用不在信任名单",
+    );
+    expect(screen.getByTestId("confirm-map-trust-app").textContent).toContain(
+      "Google Chrome",
+    );
   });
 
   it("挂载还原：全部已到期 → 不弹窗，全部拒收", async () => {

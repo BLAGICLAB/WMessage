@@ -27,21 +27,39 @@ fn ui_click_and_type_use_shared_vc_confirm_policy() {
     );
 }
 
-/// 信任名单判定：trim 后字面精确比较（大小写敏感），空名不命中——
-/// 应用名来自系统枚举，填错了等同于没加（弹窗照旧），不会误放行别家应用
+/// 信任名单判定：应用名或应用标识 trim 后字面精确比较（大小写敏感），
+/// 空名不命中——应用名来自系统枚举，填错了等同于没加（弹窗照旧），不会误放行
 #[test]
 fn app_trust_matching_is_exact_and_trimmed() {
-    let trusted = vec!["微信".to_string(), "Finder".to_string()];
-    assert!(app_is_trusted_in(&trusted, "微信"));
-    assert!(app_is_trusted_in(&trusted, " 微信 "), "首尾空白是输入噪声");
-    assert!(app_is_trusted_in(&trusted, "Finder"));
+    let trusted = vec![
+        "微信".to_string(),
+        "Finder".to_string(),
+        "com.google.Chrome".to_string(),
+    ];
+    assert!(app_is_trusted_in(&trusted, "微信", None));
     assert!(
-        !app_is_trusted_in(&trusted, "finder"),
+        app_is_trusted_in(&trusted, " 微信 ", None),
+        "首尾空白是输入噪声"
+    );
+    assert!(app_is_trusted_in(&trusted, "Finder", None));
+    assert!(
+        !app_is_trusted_in(&trusted, "finder", None),
         "大小写敏感：不误放行"
     );
-    assert!(!app_is_trusted_in(&trusted, "微信插件"), "前缀同名不误配");
-    assert!(!app_is_trusted_in(&trusted, ""));
-    assert!(!app_is_trusted_in(&[], "微信"), "空名单 = 全部要确认");
+    assert!(
+        !app_is_trusted_in(&trusted, "微信插件", None),
+        "前缀同名不误配"
+    );
+    assert!(
+        !app_is_trusted_in(&trusted, "Chrome", Some("com.brave.Browser")),
+        "只写名字片段不得命中"
+    );
+    assert!(
+        app_is_trusted_in(&trusted, "Google Chrome", Some("com.google.Chrome")),
+        "应用标识（bundle id）命中即可"
+    );
+    assert!(!app_is_trusted_in(&trusted, "", None));
+    assert!(!app_is_trusted_in(&[], "微信", None), "空名单 = 全部要确认");
 }
 
 /// 信任名单接线：load_config 读 bot-config.json 的 uiTrustedApps，
@@ -51,8 +69,16 @@ fn app_is_trusted_reads_ui_trusted_apps_from_loaded_config() {
     let app = tauri::test::mock_app();
     let path = crate::bot::config::io::config_path(app.handle());
     let _ = std::fs::remove_file(&path);
+    let win = |app_name: &str, app_id: Option<&str>| UiWindow {
+        id: "1:0".into(),
+        app: app_name.into(),
+        app_id: app_id.map(str::to_string),
+        pid: 1,
+        title: "窗口".into(),
+        focused: false,
+    };
     assert!(
-        !app_is_trusted(app.handle(), "Finder"),
+        !app_is_trusted(app.handle(), &win("Finder", None)),
         "无配置默认全部要确认"
     );
     if let Some(parent) = path.parent() {
@@ -69,11 +95,22 @@ fn app_is_trusted_reads_ui_trusted_apps_from_loaded_config() {
         .unwrap();
     };
     write(r#"["Finder"]"#);
-    assert!(app_is_trusted(app.handle(), "Finder"));
-    assert!(!app_is_trusted(app.handle(), "Safari"));
+    assert!(app_is_trusted(app.handle(), &win("Finder", None)));
+    assert!(!app_is_trusted(app.handle(), &win("Safari", None)));
     write(r#"["Safari"]"#);
-    assert!(app_is_trusted(app.handle(), "Safari"), "改配置后立即生效");
-    assert!(!app_is_trusted(app.handle(), "Finder"));
+    assert!(
+        app_is_trusted(app.handle(), &win("Safari", None)),
+        "改配置后立即生效"
+    );
+    assert!(!app_is_trusted(app.handle(), &win("Finder", None)));
+    write(r#"["com.google.Chrome"]"#);
+    assert!(
+        app_is_trusted(
+            app.handle(),
+            &win("Google Chrome", Some("com.google.Chrome"))
+        ),
+        "名单条目写应用标识也能生效"
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -250,6 +287,7 @@ fn reused_window_id_must_not_pass_the_gate() {
     let gated = UiWindow {
         id: "501:0".into(),
         app: "WeChat".into(),
+        app_id: None,
         pid: 501,
         title: "张三的聊天".into(),
         focused: false,
@@ -497,10 +535,10 @@ fn node_budget_covers_real_web_pages() {
 
 /// 确认通过后、注入之前必须先回置目标窗口前台
 ///
-/// 确认弹窗只挂在主窗口里：用户点「允许」的那一刻主窗口成了前台，目标窗口
-/// 被挤到后台。不复位就直接撞上注入前的前台闸，已批准的动作被自己的主窗口
-/// 拦下，模型重试又得再弹一次确认（死循环）。四个注入类工具都要在确认闸
-/// 之后、真正注入之前补这一次置前。
+/// 普通会话确认弹窗挂在主窗口里：用户点「允许」的那一刻主窗口成了前台，目标
+/// 窗口被挤到后台。不复位就直接撞上注入前的前台闸，已批准的动作被自己的主窗口
+/// 拦下，模型重试又得再弹一次确认（死循环）。语音会话在非激活浮窗里确认虽不
+/// 抢焦点，但四个注入类工具统一在确认闸之后、真正注入之前补这一次置前。
 #[test]
 fn confirmed_actions_restore_foreground_before_injecting() {
     let src = include_str!("../bot_ui.rs");

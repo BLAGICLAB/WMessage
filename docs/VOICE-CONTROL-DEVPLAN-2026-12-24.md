@@ -126,7 +126,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 7. 原生非激活/全屏覆盖、同热键停止、真实波形与自动收起（阶段 B，2026-12-24）
 
-> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。另 2026-12-25 审计登记仍未实现并挂账：D-9 鼠标抢占、R6 诊断卡、`vc-caption` / `vc-error`（`vc-confirm` 已在修复轮补上后端通知与浮窗待确认态；D-11 操控模型+视觉探针已于同批落地，见 ACC-P-43）。
+> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。另 2026-12-25 审计登记仍未实现并挂账：D-9 鼠标抢占、R6 诊断卡、`vc-caption` / `vc-error`（`vc-confirm` 已在修复轮补上后端通知与浮窗待确认态，并已落地语音浮窗确认卡：确认只由浮窗呈现并可直接操作，见 §12；D-11 操控模型+视觉探针已于同批落地，见 ACC-P-43）。
 
 **落地内容**：
 
@@ -187,7 +187,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - `src/components/VoiceControl/useVcPillState.ts`：`VcPillState.ask`（`questionId/question/why/options/assumption/source/resolved`）；reducer 新增 `ask_asked`（仅 `working` + 同会话；同 qid 幂等；选项 trim 去重；新提问替换旧卡）与 `ask_resolved`（按 qid 并入终态、已有终态不覆盖）；`turn_rejected` / `turn_failed` / `bot-turn-status` 终态清空 `ask`，`stop_requested` 保留到后端发 `expired`；订阅 `bot-ask` / `bot-ask-resolved` 并校验字段；`ask_user` 动作字幕改为「等待你回答」（原「需要你确认」与「正在…」连读不通）。
 - `src/components/VoiceControl/VcPill.tsx`：`AskPanel` 提问卡（问题/原因/假设区 `max-h-[100px]` 内部滚动 + 选项区 `max-h-[132px]` 内部滚动，操作行固定在底部；选项即点即答；「按假设继续」/「忽略」+「在主窗口查看」+「停止」；点「停止」后卡面切「正在停止…」并禁用选项/假设按钮；提交中禁用并显示加载态、失败 `role="alert"` 两行内联提示并恢复可点）；`ResolvedAskRow` 结论行（与主窗口 AskCard 同口径，MCP 应答不回显应答值）；无选项提问提示到主窗口输入。
 - `src/components/VoiceControl/VcPillWindow.tsx`：`onAskRespond` 统一调用命令——普通提问走 `respondTaskQuestion` → `ask_respond`（answer 带选项文本 / assume 传 `answer: null`），`source === "mcp_elicit"` 走 `elicit_respond`（选项文本 / 忽略传空串）。
-- 未纳入：`bot-confirm` 危险操作确认弹窗（确认/拒绝/文件授权三按钮）仍只在主窗口 ConfirmMap 弹出与回传，主窗口不可见即拒的兜底不变；语音应答确认按设计文档 §12 后续评估。
+- 后续已补齐（2026-12-25，见 §12）：语音会话的危险操作 / 文件访问 / 转交确认改为只在语音浮窗确认卡呈现并直接操作（拒绝 / 确认 / 始终信任 / 文件访问三选一）；主窗口 ConfirmMap 只承接普通会话，语音会话不置前主窗口、不广播 `bot-confirm`，浮窗不可见仍按默认拒绝兜底。
 - 文档：`docs/VOICE-CONTROL-DESIGN-2026-12-23.md` §4.2 / §4.3 / §4.8 / §6.2 补浮窗提问卡落地口径。
 
 **验收**：
@@ -291,3 +291,19 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 纯搬移拆分：`voice/tests.rs`、`voice/hotkey_tests.rs`、`src/components/VoiceControl/voiceControlModel.ts`（`verify_pure_move*.py` 通过）。
 
 **未实机覆盖（如实声明）**：以上均为 L1 自动化与静态守卫通过；真实视觉探针能/不能看图、快车道经 dispatch 的实时 trace、screenshot 视觉降级、记录页单删/清空与自动标题尚未在运行中的 Tauri 实机复验，Windows 未验证。
+
+## 12. 语音确认只显示在语音浮窗并可操作（2026-12-25）
+
+> 状态：**已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-142 / 6-144 / 6-147，验收卡 ACC-P-36 / ACC-P-38 / ACC-P-41。用户要求：语音模块里的聊天弹窗只显示在语音浮窗里，用于语音可以操控弹窗。
+
+**落地内容**：
+
+- 后端确认内核（`src-tauri/src/bot_slash.rs`）：`PendingConfirmRequest` 增 `voice: bool`（`app_state.rs`）；语音会话确认不再 `bring_main_to_front`、不广播 `bot-confirm`，宿主可见性检查按会话类型分流（语音查 `vc-pill` 不可见则默认拒绝并留「语音浮窗不可见」，普通会话仍查 `main`）；语音分支 `emit_to("vc-pill", "vc-confirm", { id, tool, detail, kind, reason, severity, trustApp, sessionId, turnId })`（完整详情给确认卡），系统通知与审计/拒绝留痕仍用 `private_safe_detail` 脱敏（`ui_type` 文案「输入内容已隐去（在确认弹窗中查看）」）；确认结束仍发 `vc-confirm-resolved`。
+- 在途确认分流（`bot_slash.rs` + `bot_slash/confirm_meta.rs`）：`bot_pending_confirms` 只返回 `voice == false`（主窗口 ConfirmMap），新增命令 `vc_pending_confirms` 只返回 `voice == true`（浮窗 working 时重查还原）；为守 1500 行上限把 `private_safe_detail`、`wait_confirm_reply`、`pending_confirms_for`、`PendingConfirmView` 移入已有子模块 `confirm_meta.rs`（不新增 `.rs` 文件，架构文件数仍 414）。
+- 前端浮窗（`useVcPillState.ts` / `VcPill.tsx` / `VcPillWindow.tsx`）：`VcPillConfirm` 扩展分级元数据；`vc-confirm` 解析与同 id 幂等；`stop_requested` 保留确认卡并切「正在停止…」；working 时调 `vc_pending_confirms` 还原（跳过 `remainingSecs <= 0` 与错会话）；`ConfirmPanel`（`aria-label="语音操控：待确认"`）展示「待确认：<工具>」、分级徽标、原因行、可滚动详情与按钮（普通：拒绝 / 始终信任「X」（有 trustApp 时）/ 确认；文件访问：拒绝 / 始终允许该目录 / 允许一次），提交走 `bot_confirm_response { requestId, approved, always }`，失败内联展示并恢复可点；工作区中移除旧「请到主窗口确认」提示。
+- 测试：`bot_slash::voice_confirm_tests` 3 例（宿主检查 / 接线守卫含无 `bring_main_to_front`、无 `bot-confirm`、通知脱敏 / ui_type 脱敏）、`bot_slash::confirm_skill_pause_tests::pending_confirms_split_voice_and_main_hosts`；前端 `useVcPillState.test.ts`（元数据/幂等/停止保留确认卡/还原）、`VcPill.test.tsx`（5 个确认卡用例）、`VcPillWindow.test.tsx`（2 个 `bot_confirm_response` 用例）。
+- 文档：`SPEC.md` 4 处、`docs/acceptance/cards-09-voice.md`（ACC-P-36 判据 3、ACC-P-38 步骤 3 / 判据 2-3 / 失败处置 / 缺口补验、ACC-P-41 转交确认）、矩阵 6-142/6-144/6-147 与队列、设计 §4.2 / §4.8 / §6.1 / §6.2 / §7.1 / R8、架构行数与描述。
+
+**验收**：定向 `cargo test --lib -- voice_confirm pending_confirms confirm_skill_pause` 9 passed；`npx vitest run` 4 文件 86 passed；`cargo check` 通过；全量门禁结果见交付说明。
+
+**未实机覆盖（如实声明）**：尚未在运行中的 Tauri 实机验证浮窗确认卡呈现与按钮操作、主窗口不置前不弹窗、`vc_pending_confirms` 重查还原、系统通知与真实 `ui_type` 确认卡脱敏对照；Windows 未验证。

@@ -5,6 +5,7 @@
  */
 import { GuardKeywordsPanel } from "./GuardKeywordsPanel";
 import { EnvPanel } from "./EnvPanel";
+import { TrustedAppsField } from "./TrustedAppsField";
 import type { Dispatch, JSX, SetStateAction } from "react";
 import type { EnvCheck, ParamView, SettingsConfig } from "./types";
 
@@ -192,32 +193,14 @@ export function BotCoreSection({
           </button>
         </div>
 
-        {/* UI 自动化信任应用：应用级白名单是点击免确认的唯一依据（应用名与
-            list_windows 报的 app 字段一致；填错了等同没加，弹窗照旧） */}
-        <div className="mt-3 space-y-1">
-          <p className="text-xs text-[var(--t5)]">
-            信任应用（一行一个应用名）
-          </p>
-          <textarea
-            value={config.uiTrustedApps.join("\n")}
-            onChange={(e) =>
-              setConfig((c) => ({
-                ...c,
-                uiTrustedApps: e.target.value
-                  .split("\n")
-                  .map((s) => s.trim())
-                  .filter((s) => s.length > 0),
-              }))
-            }
-            placeholder={"微信\nFinder\n——名单内应用的窗口操作免确认；名单外每次都要确认。应用名以窗口列表里显示的为准"}
-            rows={3}
-            aria-label="UI 自动化信任应用名单"
-            className="w-full rounded-lg nm-inset px-2 py-1.5 font-mono text-xs text-[var(--t2)] outline-none"
-          />
-          <p className="text-xs text-[var(--t6)]">
-            名单随下方「保存配置」按钮一起落盘；敏感输入（密码/验证码）不受名单影响，永远拒绝。
-          </p>
-        </div>
+        {/* UI 自动化信任应用：应用级白名单是点击免确认的唯一依据（条目
+            可写系统上报的应用名或应用标识；填成片段等同没加，弹窗照旧） */}
+        <TrustedAppsField
+          value={config.uiTrustedApps}
+          onChange={(uiTrustedApps) =>
+            setConfig((c) => ({ ...c, uiTrustedApps }))
+          }
+        />
 
         {/* Python 默认超时 120s、上限 600s；模型可用 timeoutSecs 参数临时调。
             默认值与上限取自后端参数表（tools.python_timeout_secs）——前端此前

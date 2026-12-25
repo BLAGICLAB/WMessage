@@ -4,8 +4,9 @@
 //! 这里集中「停止执行实例」「危险操作确认」「机器人总开关」三类旁路能力：
 //! - `/stop` 快捷命令（bot_stop）：遍历 StopRegistry 把 interactive=true 的实例标志置位，
 //!   并级联取消本会话在跑子 agent（停了等待也停后台活）
-//! - 弹窗确认（ConfirmMap）：删除任务等危险操作走 ask_user_confirm（两按钮）；
-//!   文件访问授权走 ask_path_confirm（三按钮：允许一次/始终允许该目录/拒绝）
+//! - 弹窗确认：普通会话由主窗口 ConfirmMap 呈现（删除任务等危险操作走
+//!   ask_user_confirm 两按钮；文件访问授权走 ask_path_confirm 三按钮：
+//!   允许一次/始终允许该目录/拒绝）；语音会话只由语音浮窗 vc-pill 呈现并直接应答
 //! - 机器人总开关（bot_get_enabled / bot_set_enabled）：flag 文件持久化
 //!
 //! 设计目标：bot_chat / bot_execute_task / bot_scheduler 共享 StopGuard，
@@ -16,6 +17,13 @@ use std::time::Duration;
 
 use crate::error::CommandResult;
 use tauri::{AppHandle, Emitter, Manager};
+
+mod confirm_meta;
+pub use confirm_meta::PendingConfirmView;
+use confirm_meta::{
+    add_trusted_app, pending_confirms_for, private_safe_detail, wait_confirm_reply, ConfirmMeta,
+};
+pub(crate) use confirm_meta::{ask_ui_confirm, TrustAppTarget};
 
 // /stop 停止标志（按执行实例隔离）
 
@@ -400,11 +408,12 @@ pub enum ConfirmChoice {
     Once,
     /// 允许且把该目录写进 allowedDirs（仅 file_access 弹窗有此按钮）
     Always,
-    /// 拒绝 / 超时 / 主窗口不可见 / 后台执行（安全兜底）
+    /// 拒绝 / 超时 / 呈现宿主不可见 / 后台执行（安全兜底）
     Deny,
 }
 
-/// 前端回传：approved 放行与否 + always 是否「始终允许」（仅 file_access 弹窗会为 true）
+/// 前端回传：approved 放行与否 + always 是否「始终允许」（file_access 的
+/// 「始终允许该目录」或 UI 确认的「始终信任此应用」）
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ConfirmReply {
     approved: bool,
@@ -428,33 +437,22 @@ pub const CONFIRM_KIND_DANGER: &str = "danger";
 /// 并发推进，不需要靠暂停冻结。故它不触发技能暂停。
 pub const CONFIRM_KIND_FILE_ACCESS: &str = "file_access";
 
-/// 弹窗确认公共内核：发 "bot-confirm" 事件（带 kind 供前端渲染两/三按钮、
-/// 带 sessionId 供前端按会话过滤），60s 超时默认拒绝（安全兜底）；
-/// 非交互执行（interactive=false：程序页运行 / eval / 退出清理）直接拒绝
-/// 不弹窗——无人在场时弹窗只会串进用户当前会话且必然超时。
-/// 主窗口不可见时同样直接拒绝，不白等 60s。定时作业不属此列：
+/// 弹窗确认公共内核：普通会话发 "bot-confirm" 给主窗口 ConfirmMap，语音会话
+/// 只发 "vc-confirm" 给语音浮窗 vc-pill（不置前/不弹主窗口）；载荷带 kind
+/// 与确认分级元数据，60s 超时默认拒绝（安全兜底）。非交互执行
+/// （interactive=false：程序页运行 / eval / 退出清理）直接拒绝不弹窗——
+/// 无人在场时弹窗只会串进用户当前会话且必然超时。呈现宿主不可见时同样直接
+/// 拒绝，不白等 60s（普通会话查主窗口，语音会话查语音浮窗）。定时作业不属此列：
 /// 它以有人在场（interactive=true）跑，窗口可见会真弹窗，不可见走上面的立即拒。
-/// 隐私安全的确认详情（用于审计日志 / 系统通知 / 浮窗）：ui_type 的输入
-/// 内容（可能含密码等私密文本）不进这些出口，只保留目标定位；主窗口
-/// 确认框（用户确认要看原文）与 bot-confirm 仍用完整 detail
-fn private_safe_detail(tool: &str, detail: &str) -> String {
-    if tool == "ui_type" {
-        return match detail.split_once("输入：") {
-            Some((head, _)) => format!("{head}输入内容已隐去（仅主窗口确认框可见）"),
-            None => "ui_type 输入内容已隐去（仅主窗口确认框可见）".to_string(),
-        };
-    }
-    crate::bot::truncate_for_log(detail, 120)
-}
-
 async fn ask_confirm_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     tool: &str,
     detail: &str,
-    kind: &str,
+    meta: &ConfirmMeta,
     interactive: bool,
     session_id: Option<&str>,
 ) -> ConfirmReply {
+    let kind = meta.kind;
     let deny = ConfirmReply {
         approved: false,
         always: false,
@@ -481,12 +479,10 @@ async fn ask_confirm_inner<R: tauri::Runtime>(
     if kind == CONFIRM_KIND_DANGER {
         crate::bot_skills::skill_mark_paused(app, tool, session_id, &id);
     }
-    // 语音会话确认：主窗口可能被隐藏 / 最小化 / 遮挡，先把主窗口带到前台
+    // 语音会话确认只由语音浮窗 vc-pill 呈现与应答（不置前主窗口、不广播
+    // bot-confirm）；普通会话仍由主窗口 ConfirmMap 呈现。
     let is_vc = session_id.is_some_and(|sid| crate::vc::is_vc_session(Some(sid)));
     if is_vc {
-        if let Some(main) = app.get_webview_window("main") {
-            crate::bring_main_to_front(&main);
-        }
         crate::audit::write_event(
             app,
             crate::audit::AuditLevel::Info,
@@ -497,17 +493,22 @@ async fn ask_confirm_inner<R: tauri::Runtime>(
             ],
         );
     }
-    // 确认弹窗只由主窗口的 ConfirmMap 呈现（bot-confirm 全窗广播 + ConfirmMap 挂主窗口）。
-    // 主窗口不可见时没人能点确认，等满超时只会白等一轮——直接按默认拒绝走。
-    let main_visible = app
-        .get_webview_window("main")
+    // 呈现宿主不可见时没人能点确认，等满超时只会白等一轮——直接按默认拒绝走。
+    // 语音会话检查语音浮窗（主窗口隐藏/遮挡不影响确认），普通会话检查主窗口。
+    let (host_window, host_name) = if is_vc {
+        ("vc-pill", "语音浮窗")
+    } else {
+        ("main", "主窗口")
+    };
+    let host_visible = app
+        .get_webview_window(host_window)
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if !main_visible {
+    if !host_visible {
         crate::bot::audit_log(
             app,
             &format!(
-                "confirm_skipped | {tool} | {} | 主窗口不可见，默认拒绝",
+                "confirm_skipped | {tool} | {} | {host_name}不可见，默认拒绝",
                 private_safe_detail(tool, detail)
             ),
         );
@@ -523,39 +524,55 @@ async fn ask_confirm_inner<R: tauri::Runtime>(
             tool: tool.to_string(),
             detail: detail.to_string(),
             kind: kind.to_string(),
+            reason: meta.reason.to_string(),
+            severity: meta.severity.to_string(),
+            trust_app: meta.trust_app.clone(),
+            voice: is_vc,
             created_at_ms: crate::db::now_ms(),
         },
     );
-    // 走统一出口盖章 + 进回放缓冲：webview 重载后挂载的 ConfirmMap 按
-    // bot_pending_confirms 重查这张表还原弹窗，事件丢了也恢复得回来
-    crate::bot::stream_log::emit_recorded(
-        app,
-        session_id,
-        "bot-confirm",
-        serde_json::json!({
-            "id": id,
-            "tool": tool,
-            "detail": detail,
-            "kind": kind,
-        }),
-    );
-    // 语音会话的系统通知与浮窗「待确认」只在确认真的入表待答后发：主窗口
-    // 不可见的立即拒绝路径没弹窗，浮窗若先转待确认会永远等不到答复
-    let mut pill_notified = false;
     if is_vc {
-        let safe = private_safe_detail(tool, detail);
-        notify_voice_confirm(app, tool, &safe);
+        // 语音会话只发浮窗确认事件（带完整分级元数据与原始详情供用户确认）；
+        // 不广播 bot-confirm，主窗口 ConfirmMap 不会弹窗或抢答。
         let _ = app.emit_to(
             "vc-pill",
             "vc-confirm",
             serde_json::json!({
                 "id": id,
                 "tool": tool,
-                "detail": safe,
+                "detail": detail,
+                "kind": kind,
+                "reason": meta.reason,
+                "severity": meta.severity,
+                "trustApp": meta.trust_app.as_ref().map(|t| t.label.clone()),
                 "sessionId": session_id,
                 "turnId": session_id.and_then(crate::voice::active_voice_turn),
             }),
         );
+    } else {
+        // 走统一出口盖章 + 进回放缓冲：webview 重载后挂载的 ConfirmMap 按
+        // bot_pending_confirms 重查这张表还原弹窗，事件丢了也恢复得回来
+        crate::bot::stream_log::emit_recorded(
+            app,
+            session_id,
+            "bot-confirm",
+            serde_json::json!({
+                "id": id,
+                "tool": tool,
+                "detail": detail,
+                "kind": kind,
+                "reason": meta.reason,
+                "severity": meta.severity,
+                "trustApp": meta.trust_app.as_ref().map(|t| t.label.clone()),
+            }),
+        );
+    }
+    // 语音会话的系统通知只在确认真的入表待答后发：呈现宿主不可见的立即拒绝
+    // 路径没弹窗，浮窗若先转待确认会永远等不到答复
+    let mut pill_notified = false;
+    if is_vc {
+        let safe = private_safe_detail(tool, detail);
+        notify_voice_confirm(app, tool, &safe);
         pill_notified = true;
     }
     crate::bot::audit_log(
@@ -622,66 +639,22 @@ fn notify_voice_confirm<R: tauri::Runtime>(app: &tauri::AppHandle<R>, tool: &str
     }
 }
 
-/// 等一次确认应答：500ms 片轮询，先收应答后判停止/超时（答案优先）。
-/// oneshot 关闭（/stop 摘走条目等路径）必须立即退出——关闭的通道每次
-/// poll 立即就绪，继续循环就退化成无让出的忙等烧到 60s deadline。
-/// 返回 (应答, 是否因 /stop 退出)。
-async fn wait_confirm_reply(
-    mut rx: tokio::sync::oneshot::Receiver<ConfirmReply>,
-    is_stopped: impl Fn() -> bool,
-) -> (Option<ConfirmReply>, bool) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        match tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx).await {
-            Ok(Ok(reply)) => return (Some(reply), false),
-            // 通道关闭多半是 /stop 摘走了条目——回查一次以保住审计里的拒绝原因
-            Ok(Err(_)) => return (None, is_stopped()),
-            Err(_) => {}
-        }
-        if is_stopped() {
-            return (None, true);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return (None, false);
-        }
-    }
-}
-
-/// 在途确认列表（前端 ConfirmMap 挂载时重查还原弹窗用）。
+/// 在途确认列表（主窗口 ConfirmMap 挂载时重查还原弹窗用；只含普通会话）。
+///
+/// 语音会话的确认只由语音浮窗呈现（`vc_pending_confirms`），这里过滤掉，
+/// 避免主窗口重载还原时把浮窗的确认当成多余项自动拒掉。
 ///
 /// 按入表时刻升序（FIFO）：呈现 UI 只有一格，「还原哪条」必须是确定的。
 /// remaining_secs 按后端 60s deadline 算剩余——前端倒计时不重置满格。
 #[tauri::command]
 pub fn bot_pending_confirms<R: tauri::Runtime>(app: AppHandle<R>) -> Vec<PendingConfirmView> {
-    const CONFIRM_TIMEOUT_MS: i64 = 60_000;
-    let map = crate::db::lock::lock_or_recover(confirms(&app), "bot_slash confirms");
-    let now = crate::db::now_ms();
-    let mut rows: Vec<PendingConfirmView> = map
-        .iter()
-        .map(|(id, r)| PendingConfirmView {
-            id: id.clone(),
-            tool: r.tool.clone(),
-            detail: r.detail.clone(),
-            kind: r.kind.clone(),
-            session_id: r.session_id.clone(),
-            remaining_secs: ((r.created_at_ms + CONFIRM_TIMEOUT_MS - now).max(0) / 1000) as u64,
-        })
-        .collect();
-    rows.sort_by_key(|r| r.remaining_secs);
-    rows
+    pending_confirms_for(&app, false)
 }
 
-/// `bot_pending_confirms` 的行载荷（serde camelCase 与前端对齐）。
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingConfirmView {
-    pub id: String,
-    pub tool: String,
-    pub detail: String,
-    pub kind: String,
-    pub session_id: Option<String>,
-    /// 后端 60s deadline 的剩余整秒（0 = 已到期/即将被默认拒绝）
-    pub remaining_secs: u64,
+/// 语音会话在途确认列表（浮窗进入回合时重查还原用；只含语音会话）。
+#[tauri::command]
+pub fn vc_pending_confirms<R: tauri::Runtime>(app: AppHandle<R>) -> Vec<PendingConfirmView> {
+    pending_confirms_for(&app, true)
 }
 
 /// 某会话是否有执行实例已被置位停止：/stop 后的等待类操作（确认弹窗等）
@@ -709,7 +682,7 @@ pub async fn ask_user_confirm<R: tauri::Runtime>(
         app,
         tool,
         detail,
-        CONFIRM_KIND_DANGER,
+        &ConfirmMeta::danger(),
         interactive,
         session_id,
     )
@@ -718,7 +691,7 @@ pub async fn ask_user_confirm<R: tauri::Runtime>(
 }
 
 /// 文件访问授权（Kimi CLI 风格）：白名单外路径弹三选一窗
-/// （允许一次 / 始终允许该目录 / 拒绝）。主窗口不可见/超时/后台执行 → Deny。
+/// （允许一次 / 始终允许该目录 / 拒绝）。呈现宿主不可见/超时/后台执行 → Deny。
 pub async fn ask_path_confirm<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     tool: &str,
@@ -730,7 +703,7 @@ pub async fn ask_path_confirm<R: tauri::Runtime>(
         app,
         tool,
         detail,
-        CONFIRM_KIND_FILE_ACCESS,
+        &ConfirmMeta::file_access(),
         interactive,
         session_id,
     )
@@ -748,9 +721,10 @@ pub async fn ask_path_confirm<R: tauri::Runtime>(
     }
 }
 
-/// 确认响应：允许/拒绝（前端点击后回传）；always 仅 file_access 弹窗的
-/// 「始终允许该目录」按钮会为 true，老调用（删任务两按钮）不传 → None → false。
-/// 会话归属从 ConfirmMap 条目取回：skill_confirm_result 按会话过滤。
+/// 确认响应：允许/拒绝（前端点击后回传）；always 为 true 时——file_access 弹窗
+/// 是「始终允许该目录」，UI 自动化弹窗是「始终信任此应用」（写入信任名单）。
+/// 老调用（删任务两按钮）不传 → None → false。会话归属从 ConfirmMap 条目取回：
+/// skill_confirm_result 按会话过滤。
 #[tauri::command]
 pub fn bot_confirm_response(
     app: AppHandle,
@@ -759,7 +733,12 @@ pub fn bot_confirm_response(
     always: Option<bool>,
 ) -> Result<(), String> {
     let entry = take_confirm(&app, &request_id)?;
-    let (tx, session_id) = (entry.tx, entry.session_id);
+    let crate::app_state::PendingConfirmRequest {
+        tx,
+        session_id,
+        trust_app,
+        ..
+    } = entry;
     // Skill 调度器联动：确认结果 → 本会话技能恢复 Running / 拒绝终止 / 暂停即终止
     // 确认窗绑定：request_id 就是产生这次暂停的确认窗 id——别的确认窗的答案
     // 碰巧落到这里时不会误伤这条暂停。
@@ -774,13 +753,13 @@ pub fn bot_confirm_response(
             ),
         );
     }
-    deliver_confirm(
-        tx,
-        ConfirmReply {
-            approved,
-            always: always.unwrap_or(false),
-        },
-    )
+    let always = always.unwrap_or(false);
+    if approved && always {
+        if let Some(target) = trust_app.as_ref() {
+            add_trusted_app(&app, target);
+        }
+    }
+    deliver_confirm(tx, ConfirmReply { approved, always })
 }
 
 /// 取待确认条目（不存在/已超时 → Err）。
@@ -1049,6 +1028,10 @@ mod command_result_tests {
                 tool: "test_tool".into(),
                 detail: "d".into(),
                 kind: super::CONFIRM_KIND_DANGER.into(),
+                reason: crate::vc::policy::CONFIRM_REASON_GENERIC_DANGER.into(),
+                severity: "high".into(),
+                trust_app: None,
+                voice: false,
                 created_at_ms: crate::db::now_ms(),
             },
         );
@@ -1102,10 +1085,10 @@ mod command_result_tests {
 mod voice_confirm_tests {
     use super::test_handle as mock_handle;
 
-    /// 语音会话确认路径：置前 + 审计 vc.confirm_required + 通知/浮窗接线；
-    /// 主窗口仍不可见时继续按默认拒绝，不让流程白等
+    /// 语音会话确认路径：不置前主窗口，只查浮窗可见性 + 审计 vc.confirm_required；
+    /// 浮窗不存在时按默认拒绝，不让流程白等
     #[tokio::test]
-    async fn voice_confirm_brings_main_front_and_audits() {
+    async fn voice_confirm_uses_pill_host_and_audits() {
         let app = mock_handle();
         let sid = format!("vc-confirm-{}", std::process::id());
         crate::vc::register_vc_session(&sid);
@@ -1116,7 +1099,7 @@ mod voice_confirm_tests {
             .count();
         let approved =
             super::ask_user_confirm(&app, "ui_click", "点击「发送」", true, Some(&sid)).await;
-        assert!(!approved, "主窗口不可见仍按默认拒绝");
+        assert!(!approved, "语音浮窗不可见时按默认拒绝");
         let after = std::fs::read_to_string(&log_path).unwrap_or_default();
         assert_eq!(
             after.matches("vc.confirm_required").count(),
@@ -1124,6 +1107,10 @@ mod voice_confirm_tests {
             "语音会话的确认请求必须审计 vc.confirm_required"
         );
         assert!(after.contains("confirm_skipped"), "拒绝路径照旧留痕");
+        assert!(
+            after.contains("语音浮窗不可见"),
+            "拒绝原因必须点名语音浮窗\n{after}"
+        );
         // 非语音会话不写语音确认审计
         let ordinary = format!("ordinary-{}", std::process::id());
         let _ =
@@ -1137,9 +1124,10 @@ mod voice_confirm_tests {
         crate::vc::unregister_vc_session(&sid);
     }
 
-    /// 接线守卫：语音确认必须先把主窗口置前（在可见性检查之前）并走系统通知与浮窗事件
+    /// 接线守卫：语音确认只在语音浮窗呈现（不置前主窗口、不广播 bot-confirm），
+    /// 浮窗事件带完整分级元数据；审计/通知仍走脱敏详情
     #[test]
-    fn voice_confirm_wires_front_notification_and_pill_event() {
+    fn voice_confirm_wires_pill_dialog_notification_and_audit() {
         let src = include_str!("bot_slash.rs");
         let body = src
             .split("async fn ask_confirm_inner")
@@ -1149,52 +1137,83 @@ mod voice_confirm_tests {
         let vc = body
             .find("is_vc_session")
             .expect("确认路径必须识别语音会话");
-        let front = body
-            .find("bring_main_to_front")
-            .expect("语音确认必须把主窗口带到前台");
         let visible = body
-            .find("let main_visible")
-            .expect("主窗口可见性检查必须存在");
+            .find("let host_visible")
+            .expect("呈现宿主可见性检查必须存在");
         assert!(
-            vc < front && front < visible,
-            "置前必须在主窗口可见性检查之前：vc={vc} front={front} visible={visible}"
+            vc < visible,
+            "语音判定必须在宿主可见性检查之前：vc={vc} visible={visible}"
+        );
+        assert!(
+            !body.contains("bring_main_to_front"),
+            "语音确认只由浮窗呈现，不得再把主窗口带到前台"
+        );
+        assert!(
+            body.contains("get_webview_window(host_window)"),
+            "宿主可见性必须按语音会话/普通会话分别查浮窗或主窗口"
         );
         assert!(body.contains("vc.confirm_required"), "语音确认必须留审计");
         assert!(
             body.contains("notify_voice_confirm"),
             "语音确认必须发系统通知"
         );
-        assert!(body.contains("vc-confirm"), "语音确认必须通知浮窗转待确认");
+        assert!(body.contains("vc-confirm"), "语音确认必须通知浮窗");
         assert!(
             body.contains("vc-confirm-resolved"),
             "确认收尾必须发解决事件，浮窗不得卡在待确认"
         );
         assert!(
             body.contains("private_safe_detail"),
-            "确认审计/通知/浮窗必须走脱敏详情"
+            "确认审计/通知/拒绝留痕必须走脱敏详情"
         );
+        for field in [
+            "\"detail\": detail",
+            "\"kind\": kind",
+            "\"reason\": meta.reason",
+            "\"severity\": meta.severity",
+            "\"trustApp\"",
+        ] {
+            assert!(
+                body.contains(field),
+                "vc-confirm 事件必须携带确认卡所需字段：{field}"
+            );
+        }
         let notify_pos = body.find("notify_voice_confirm").expect("通知调用");
         assert!(
             visible < notify_pos,
-            "系统通知与浮窗待确认必须在可见性检查与入表之后发"
+            "系统通知必须在宿主可见性检查与入表之后发"
         );
-        // ui_type 输入文本只能进主窗口确认框，审计/通知/浮窗行不得直接用原 detail
-        for fancy in [
-            "notify_voice_confirm(app, tool, detail)",
-            "\"detail\": short",
-        ] {
-            assert!(
-                !body.contains(fancy),
-                "确认链路不得把原始详情送通知/浮窗：{fancy}"
-            );
-        }
+        let emit_pos = body.find("\"vc-confirm\"").expect("浮窗确认事件");
+        assert!(
+            visible < emit_pos,
+            "vc-confirm 必须在宿主可见性检查与入表之后发"
+        );
+        // 通知必须使用脱敏详情；只有确认卡载荷本身用完整 detail
+        assert!(
+            body.contains("notify_voice_confirm(app, tool, &safe)"),
+            "系统通知必须发送脱敏详情"
+        );
+        assert!(
+            !body.contains("notify_voice_confirm(app, tool, detail)"),
+            "系统通知不得发送原始详情"
+        );
+        // 语音分支不广播 bot-confirm：主窗口 ConfirmMap 不得抢答或弹窗
+        let vc_branch = body
+            .split("if is_vc {")
+            .find(|s| s.contains("app.emit_to("))
+            .and_then(|s| s.split("} else {").next())
+            .expect("缺少语音确认事件分支");
+        assert!(
+            vc_branch.contains("\"vc-confirm\"") && !vc_branch.contains("\"bot-confirm\""),
+            "语音分支只能发 vc-confirm，不得广播 bot-confirm"
+        );
         assert!(
             src.contains("try_state::<tauri_plugin_notification::Notification<R>>()"),
             "系统通知走现有 notification 插件"
         );
     }
 
-    /// ui_type 输入内容在审计/通知/浮窗出口必须脱敏，其余工具保留原详情
+    /// ui_type 输入内容在审计/通知/拒绝留痕出口必须脱敏，其余工具保留原详情
     #[test]
     fn ui_type_detail_is_masked_outside_confirm_dialog() {
         let raw = "在「聊天」（应用 WeChat）的「输入框」里输入：我的密码是 hunter2";
@@ -1209,7 +1228,7 @@ mod voice_confirm_tests {
         assert!(click.contains("删除"), "非 ui_type 工具详情保持原样");
         assert_eq!(
             super::private_safe_detail("ui_type", "无分隔符的详情"),
-            "ui_type 输入内容已隐去（仅主窗口确认框可见）",
+            "ui_type 输入内容已隐去（在确认弹窗中查看）",
             "格式意外变化时宁可全隐也不泄露"
         );
     }
@@ -1355,6 +1374,10 @@ mod confirm_skill_pause_tests {
                 tool: format!("tool-{id}"),
                 detail: "d".into(),
                 kind: super::CONFIRM_KIND_DANGER.into(),
+                reason: crate::vc::policy::CONFIRM_REASON_UNTRUSTED_APP.into(),
+                severity: "normal".into(),
+                trust_app: Some(super::TrustAppTarget::new("Google Chrome", "Google Chrome")),
+                voice: false,
                 created_at_ms: now - age_ms,
             }
         };
@@ -1382,6 +1405,63 @@ mod confirm_skill_pause_tests {
             rows[2].remaining_secs > 50 && rows[2].remaining_secs <= 60,
             "刚入表 → 剩余接近 60s：{}",
             rows[2].remaining_secs
+        );
+        assert_eq!(rows[0].reason, "untrusted_app");
+        assert_eq!(rows[0].severity, "normal");
+        assert_eq!(rows[0].trust_app.as_deref(), Some("Google Chrome"));
+    }
+
+    /// 在途确认按呈现宿主分流：主窗口 ConfirmMap 只看到普通会话，语音浮窗
+    /// 只看到语音会话；两边重查还原互不抢答
+    #[test]
+    fn pending_confirms_split_voice_and_main_hosts() {
+        let app = mock_handle();
+        let now = crate::db::now_ms();
+        let mk = |tool: &str, voice: bool| {
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            crate::app_state::PendingConfirmRequest {
+                tx,
+                session_id: Some(
+                    if voice {
+                        "vc-split-sess"
+                    } else {
+                        "main-split-sess"
+                    }
+                    .into(),
+                ),
+                tool: tool.into(),
+                detail: "d".into(),
+                kind: super::CONFIRM_KIND_DANGER.into(),
+                reason: crate::vc::policy::CONFIRM_REASON_GENERIC_DANGER.into(),
+                severity: "high".into(),
+                trust_app: None,
+                voice,
+                created_at_ms: now,
+            }
+        };
+        {
+            let mut map =
+                crate::db::lock::lock_or_recover(super::confirms(&app), "bot_slash confirms");
+            map.insert("main-1".into(), mk("ui_click", false));
+            map.insert("voice-1".into(), mk("hand_off_to_chat", true));
+        }
+        let main_rows = super::bot_pending_confirms(app.clone());
+        assert_eq!(
+            main_rows
+                .iter()
+                .map(|r| r.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ui_click"],
+            "主窗口重查只能拿到普通会话确认"
+        );
+        let voice_rows = super::vc_pending_confirms(app);
+        assert_eq!(
+            voice_rows
+                .iter()
+                .map(|r| r.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["hand_off_to_chat"],
+            "语音浮窗重查只能拿到语音会话确认"
         );
     }
 }

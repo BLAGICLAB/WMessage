@@ -52,6 +52,13 @@ pub(crate) use crate::bot_anthropic::{
 pub use crate::bot_slash::{StopGuard, StopToken};
 // 危险操作确认的回执类型——只有跑 bot 流程的模块需要拿到它。
 pub(crate) use crate::bot_slash::ConfirmReply;
+// UI 确认「始终信任此应用」目标：app_state 持有待确认请求时经门面引用。
+pub(crate) use crate::bot_slash::TrustAppTarget;
+// 设置页信任应用候选命令：命令宏产物要随命令一起转出（generate_handler 按路径找）。
+pub(crate) use crate::bot_ui::{
+    __cmd__ui_trusted_app_candidates, __tauri_command_name_ui_trusted_app_candidates,
+    ui_trusted_app_candidates,
+};
 // 语音回合同热键停止走门面，族外不直接摸 bot_slash。
 pub(crate) use crate::bot_slash::{
     bot_stop, bot_stop_for_voice, clear_pending_stop, start_voice_turn_timer,

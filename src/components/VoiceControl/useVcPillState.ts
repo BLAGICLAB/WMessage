@@ -49,11 +49,19 @@ export type VcPillAsk = {
   resolved: VcPillAskResolved | null;
 };
 
-/** 语音会话中需要用户确认的动作（由 vc-confirm 投影，主窗口负责弹窗） */
-type VcPillConfirm = {
+/** 语音会话中需要用户确认的动作（由 vc-confirm 投影，浮窗确认卡内直接应答） */
+export type VcPillConfirm = {
   id: string;
   tool: string;
   detail: string;
+  /** danger | file_access */
+  kind: string;
+  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / generic_danger / file_access */
+  reason: string | null;
+  /** 分级：high = 高危；normal = 普通需确认（缺省按历史口径当高危） */
+  severity: string | null;
+  /** 仅名单外应用确认带：可点「始终信任此应用」写入名单 */
+  trustApp: string | null;
 };
 
 export type VcPillState = {
@@ -82,7 +90,7 @@ export type VcPillState = {
   handshakePending: boolean;
   /** 当前提问（提问阻塞模型轮，同一时刻至多一张；答完保留结论到下一问/回合收尾） */
   ask: VcPillAsk | null;
-  /** 当前待确认动作（浮窗转待确认，主窗口弹确认窗） */
+  /** 当前待确认动作（只由浮窗确认卡呈现并应答） */
   confirm: VcPillConfirm | null;
   /** 已请求停止、等待后端收敛：独立于 statusDetail，不被工具/状态字幕清掉 */
   stopping: boolean;
@@ -133,6 +141,10 @@ export type VcPillAction =
       id: string;
       tool: string;
       detail: string;
+      kind?: string | null;
+      reason?: string | null;
+      severity?: string | null;
+      trustApp?: string | null;
       sessionId?: string | null;
       turnId?: string | null;
     }
@@ -315,6 +327,37 @@ function normalizeAskResolvedAction(
     default:
       return null;
   }
+}
+
+type VcConfirmWire = {
+  id?: unknown;
+  tool?: unknown;
+  detail?: unknown;
+  kind?: unknown;
+  reason?: unknown;
+  severity?: unknown;
+  trustApp?: unknown;
+  sessionId?: unknown;
+  turnId?: unknown;
+};
+
+/** vc-confirm / vc_pending_confirms 行 → confirm_required 动作（字段缺失按兼容缺省） */
+function confirmRequiredAction(p: unknown): VcPillAction | null {
+  if (!p || typeof p !== "object") return null;
+  const r = p as VcConfirmWire;
+  if (typeof r.id !== "string" || typeof r.tool !== "string") return null;
+  return {
+    type: "confirm_required",
+    id: r.id,
+    tool: r.tool,
+    detail: typeof r.detail === "string" ? r.detail : "",
+    kind: typeof r.kind === "string" ? r.kind : null,
+    reason: typeof r.reason === "string" ? r.reason : null,
+    severity: typeof r.severity === "string" ? r.severity : null,
+    trustApp: typeof r.trustApp === "string" ? r.trustApp : null,
+    sessionId: typeof r.sessionId === "string" ? r.sessionId : null,
+    turnId: typeof r.turnId === "string" ? r.turnId : null,
+  };
 }
 
 export function vcPillReducer(
@@ -504,7 +547,6 @@ export function vcPillReducer(
         stopping: true,
         caption: null,
         statusDetail: "正在停止…",
-        confirm: null,
       };
     }
     case "stop_failed": {
@@ -518,12 +560,17 @@ export function vcPillReducer(
       if (action.turnId && action.turnId !== state.turnId) return state;
       const tool = action.tool.trim();
       if (!action.id || !tool) return state;
+      if (state.confirm?.id === action.id) return state;
       return {
         ...state,
         confirm: {
           id: action.id,
           tool,
           detail: action.detail.trim(),
+          kind: action.kind?.trim() || "danger",
+          reason: action.reason?.trim() || null,
+          severity: action.severity?.trim() || null,
+          trustApp: action.trustApp?.trim() || null,
         },
         statusDetail: null,
       };
@@ -838,29 +885,37 @@ export function useVcPillState() {
   useTauriListen<unknown>("vc-stop-requested", () => {
     dispatch({ type: "stop_requested" });
   });
-  useTauriListen<{
-    id?: unknown;
-    tool?: unknown;
-    detail?: unknown;
-    sessionId?: unknown;
-    turnId?: unknown;
-  }>("vc-confirm", (p) => {
-    if (p && typeof p.id === "string" && typeof p.tool === "string") {
-      dispatch({
-        type: "confirm_required",
-        id: p.id,
-        tool: p.tool,
-        detail: typeof p.detail === "string" ? p.detail : "",
-        sessionId: typeof p.sessionId === "string" ? p.sessionId : null,
-        turnId: typeof p.turnId === "string" ? p.turnId : null,
-      });
-    }
+  useTauriListen<VcConfirmWire>("vc-confirm", (p) => {
+    const action = confirmRequiredAction(p);
+    if (action) dispatch(action);
   });
   useTauriListen<{ id?: unknown }>("vc-confirm-resolved", (p) => {
     if (p && typeof p.id === "string") {
       dispatch({ type: "confirm_resolved", id: p.id });
     }
   });
+  // 进入语音回合后重查在途语音确认（事件丢失/浮窗重载兜底）；主窗口
+  // bot_pending_confirms 已按宿主分流，不会拿走或拒掉语音确认
+  const workingSession = state.phase === "working" ? state.sessionId : null;
+  useEffect(() => {
+    if (!workingSession) return;
+    let cancelled = false;
+    invoke<unknown[]>("vc_pending_confirms")
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const remaining = (row as { remainingSecs?: unknown }).remainingSecs;
+          if (typeof remaining === "number" && remaining <= 0) continue;
+          const action = confirmRequiredAction(row);
+          if (action) dispatch(action);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workingSession]);
   useTauriListen<{
     sessionId?: unknown;
     voiceTurnId?: unknown;

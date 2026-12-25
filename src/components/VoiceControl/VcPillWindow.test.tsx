@@ -231,6 +231,73 @@ describe("VcPillWindow", () => {
     });
   });
 
+  it("浮窗确认卡点确认调 bot_confirm_response（approved=true, always=null）", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我点删除" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我点删除",
+    });
+    emit("vc-confirm", {
+      id: "c1",
+      tool: "ui_click",
+      detail: "点击「删除」",
+      kind: "danger",
+      reason: "untrusted_app",
+      severity: "normal",
+      trustApp: "Google Chrome",
+      sessionId: "s1",
+      turnId: "t1",
+    });
+    const user = userEvent.setup();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    await user.click(within(card).getByRole("button", { name: "确认" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("bot_confirm_response", {
+      requestId: "c1",
+      approved: true,
+      always: null,
+    });
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+  });
+
+  it("浮窗确认卡点始终信任调 bot_confirm_response（approved=true, always=true）", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我点购买" });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我点购买",
+    });
+    emit("vc-confirm", {
+      id: "c2",
+      tool: "ui_click",
+      detail: "点击「购买」",
+      kind: "danger",
+      reason: "untrusted_app",
+      severity: "normal",
+      trustApp: "Google Chrome",
+      sessionId: "s1",
+      turnId: "t1",
+    });
+    const user = userEvent.setup();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    await user.click(
+      within(card).getByRole("button", { name: "始终信任「Google Chrome」" }),
+    );
+    expect(mocks.invokeMock).toHaveBeenCalledWith("bot_confirm_response", {
+      requestId: "c2",
+      approved: true,
+      always: true,
+    });
+  });
+
   it("vc_stop 返回 0 时恢复停止按钮可再次点击，不卡在正在停止…", async () => {
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "vc_state") return { phase: "idle" };

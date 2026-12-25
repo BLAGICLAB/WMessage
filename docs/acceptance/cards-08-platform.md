@@ -591,21 +591,25 @@
 ### ACC-P-31 · UI 自动化应用级白名单
 
 - **SPEC**：6-137
-- **层级**：L1（自动档 `src-tauri/src/bot_ui.rs` 4 例 + `src-tauri/src/bot/config/commands.rs` 1 例）+ 实机观察
-- **前置**：UI 自动化开关已开启；一个白名单外应用（如浏览器）开着窗口
+- **层级**：L1（自动档 `src-tauri/src/bot_ui/trust.rs` 2 例 + `src-tauri/src/bot_ui/tests.rs` 名单接线 + `src-tauri/src/bot_slash/confirm_meta.rs` 分级/写入 2 例 + `src/components/ConfirmMap/ConfirmMap.test.tsx` 分级/始终信任 + `src/components/SettingsPage/TrustedAppsField.test.tsx` 候选/未匹配纠正）+ 实机观察
+- **前置**：UI 自动化开关已开启；一个白名单外应用（如 Chrome，系统上报应用名 `Google Chrome`）开着窗口
 - **步骤**：
-  1. 让模型对白名单外应用窗口点击 → 弹确认，文案含应用名与「加入设置页信任应用后可免确认」。
-  2. 设置页 bot 分区「信任应用」加入该应用名（与窗口列表的 app 字段一致）→ 保存配置 → 同窗口再点击 → 免确认。
-  3. 对信任应用里的密码框 ui_type → 仍被拒（敏感输入闸独立）。
-  4. 名单里故意填错应用名 → 该应用照旧弹窗（填错等同没加，不误放行）。
+  1. 让模型对白名单外应用窗口点击 → 弹确认窗：标「需确认」+「触发原因：应用不在信任名单」，文案含应用名与「始终信任」提示。
+  2. 点确认窗「始终信任「Google Chrome」」→ 批准并写入 `uiTrustedApps`；同窗口再点击 → 免确认。
+  3. 设置页 bot 分区「信任应用」列出当前窗口应用候选，可一键加入；手动填应用标识（如 `com.google.Chrome`）也能命中免确认。
+  4. 名单里故意填错名字片段（如 `Chrome`）→ 设置页提示未匹配并可一键改为系统上报的 `Google Chrome`；未改前该应用照旧弹窗（填错等同没加，不误放行）。
+  5. 对信任应用里的密码框 ui_type → 仍被拒（敏感输入闸独立）。
+  6. 语音会话对不可逆控件 / 回车触发确认时仍标「高危」并展示原因；名单外应用 / 无标题控件为「需确认」。
 - **判据**：
-  1. 【可核对】名单是唯一免确认依据——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui.rs` 命中 ui_click 与 ui_type 两处；`grep -n "click_needs_confirm" src-tauri/src/bot_ui.rs` 判定只看名单。
-  2. 【可核对】判定按字面精确比——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui.rs` 的纯函数实现（大小写敏感、前缀同名不误配）。
-  3. 【可核对】名单清洗——`grep -n "sanitize_ui_trusted_apps" src-tauri/src/bot/config/commands.rs` 命中 save 侧；`grep -n "uiTrustedApps" src/components/SettingsPage/useSettingsVendors.tsx` 命中透传。
-  4. 【可核对】敏感闸独立——`grep -n "gate_sensitive" src-tauri/src/bot_ui.rs` 在 ui_type 仍先于确认闸执行。
-- **证据**：白名单外确认弹窗截图 + 名单编辑截图 + 敏感输入拒绝行
-- **失败处置**：免确认没生效先核对名单应用名与 list_windows 报的 app 字段是否逐字一致（含大小写）
-- **缺口补验**：**2026-12-23 第三十三批实机 PASS**：步骤 1 对白名单外应用「计算器」窗口 `ui_click` 弹确认窗「在「计算器」（应用 计算器）里点击「AXButton」。该控件没有标题，不在信任名单，每次点击都要确认；把应用「计算器」加入设置页「信任应用」名单后可免确认」（`tmp/p31-evidence.txt`、`shots/p31-untrusted-confirm.png`），点拒绝后工具返回未执行；步骤 2 设置页机器人「信任应用」加入后同窗口再点免确认执行成功（`ui.click` 行）；步骤 3 信任应用 `B33PwWin` 的密码框 `ui_type` 仍被敏感闸拒「拒绝操作：目标控件是敏感控件（AXTextField），不代填密码 / 验证码类内容。」；步骤 4 名单填错名「计算器插件」后该应用照旧弹同一确认窗（`p31-evidence.txt`）。`uiTrustedApps` 落盘 `['B33PwWin','Safari浏览器','计算器插件']`、`runtime/flags/ui-enabled.flag` 0600 32B（`shots/p31-trusted-apps.png`）。判据 1-4 通过。
+  1. 【可核对】名单是唯一免确认依据——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui/trust.rs src-tauri/src/bot_ui.rs` 命中匹配纯函数与四个动作闸接线；`grep -n "click_needs_confirm" src-tauri/src/bot_ui.rs` 判定只看名单。
+  2. 【可核对】匹配按 trim 后字面精确比——`grep -n "app_is_trusted_in" src-tauri/src/bot_ui/trust.rs` 的纯函数支持应用名或应用标识、大小写敏感、前缀同名不误配；`cargo test --lib bot_ui` 通过（含 Bundle ID 命中与配置接线）。
+  3. 【可核对】确认分级与「始终信任」——`grep -n "confirm_severity\|add_trusted_app" src-tauri/src/bot_slash/confirm_meta.rs` 命中；`npx vitest run src/components/ConfirmMap/ConfirmMap.test.tsx` 通过（需确认 / 高危 / 原因行 / 始终信任按钮回传 always=true）。
+  4. 【可核对】设置页候选与纠正——`grep -n "ui_trusted_app_candidates" src-tauri/src/bot_ui/trust.rs src/components/SettingsPage/TrustedAppsField.tsx` 命中；`npx vitest run src/components/SettingsPage/TrustedAppsField.test.tsx` 通过（候选添加、未匹配提示、一键改为系统上报应用名、读取失败报错）。
+  5. 【可核对】名单清洗与落盘——`grep -n "sanitize_ui_trusted_apps" src-tauri/src/bot/config/commands.rs` 命中 save 侧；`grep -n "uiTrustedApps" src/components/SettingsPage/useSettingsVendors.tsx src/components/SettingsPage/BotCoreSection.tsx` 命中透传。
+  6. 【可核对】敏感闸独立——`grep -n "gate_sensitive" src-tauri/src/bot_ui.rs` 在 ui_type 仍先于确认闸执行。
+- **证据**：白名单外确认弹窗截图（需确认 + 原因 + 始终信任按钮）+ 信任后免确认行 + 设置页候选与一键纠正截图 + 敏感输入拒绝行
+- **失败处置**：免确认没生效先看设置页条目是否匹配当前窗口列表（可用候选一键加入或按 Bundle ID 写）；确认窗分级不对先核对 `src-tauri/src/bot_slash/confirm_meta.rs` 的 `confirm_severity`
+- **缺口补验**：**2026-12-25 改造 L1 已过**（`cargo test --lib bot_ui`、`npx vitest run src/components/ConfirmMap/ConfirmMap.test.tsx src/components/SettingsPage/TrustedAppsField.test.tsx`），待实机复验确认窗分级 / 始终信任 / 设置页候选与一键纠正。**2026-12-23 第三十三批实机 PASS（改造前实现）**：步骤 1 对白名单外应用「计算器」窗口 `ui_click` 弹确认窗「在「计算器」（应用 计算器）里点击「AXButton」。该控件没有标题，不在信任名单，每次点击都要确认；把应用「计算器」加入设置页「信任应用」名单后可免确认」（`tmp/p31-evidence.txt`、`shots/p31-untrusted-confirm.png`），点拒绝后工具返回未执行；步骤 2 设置页机器人「信任应用」加入后同窗口再点免确认执行成功（`ui.click` 行）；步骤 3 信任应用 `B33PwWin` 的密码框 `ui_type` 仍被敏感闸拒「拒绝操作：目标控件是敏感控件（AXTextField），不代填密码 / 验证码类内容。」；步骤 4 名单填错名「计算器插件」后该应用照旧弹同一确认窗（`p31-evidence.txt`）。`uiTrustedApps` 落盘 `['B33PwWin','Safari浏览器','计算器插件']`、`runtime/flags/ui-enabled.flag` 0600 32B（`shots/p31-trusted-apps.png`）。判据 1-4 通过。
 
 ### ACC-P-32 · 静默失败转服务告警与 mac 模型解析链
 

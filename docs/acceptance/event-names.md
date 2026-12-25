@@ -269,6 +269,8 @@
 - `web.deepseek_fetch_failed`
 - `web.deepseek_fetch_used`
 - `web.jina_fallback`
+- `ui.trust_app_add_failed`
+- `ui.trust_app_added`
 - `ui_automation_flag_rejected`
 - `ui_automation_toggle`
 - `user.correction`

@@ -187,6 +187,7 @@ mod tests {
         crate::ui::UiWindow {
             id: format!("{app}-{focused}"),
             app: app.to_string(),
+            app_id: None,
             pid: 1,
             title: "窗口".into(),
             focused,

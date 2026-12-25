@@ -13,7 +13,11 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { formatCommandError } from "../../lib/errorHandler";
-import { useVcPillState, type VcPillAsk } from "./useVcPillState";
+import {
+  useVcPillState,
+  type VcPillAsk,
+  type VcPillConfirm,
+} from "./useVcPillState";
 
 export type VcPillProps = {
   onOpenSettings: () => void;
@@ -28,6 +32,12 @@ export type VcPillProps = {
     ask: VcPillAsk,
     action: "answer" | "assume",
     answer?: string,
+  ) => Promise<void>;
+  /** 浮窗确认卡回传：approved / always 经 bot_confirm_response 交回后端 */
+  onConfirmRespond?: (
+    confirm: VcPillConfirm,
+    approved: boolean,
+    always: boolean | null,
   ) => Promise<void>;
 };
 
@@ -379,6 +389,217 @@ function AskPanel({
   );
 }
 
+const CONFIRM_REASON_LABELS: Record<string, string> = {
+  untrusted_app: "应用不在信任名单",
+  untitled_control: "无标题控件",
+  irreversible_action: "不可逆动作",
+  enter_key: "回车等于确认 / 发送",
+  generic_danger: "危险操作",
+  file_access: "文件访问",
+};
+
+function confirmReasonLabel(confirm: VcPillConfirm): string {
+  const key = confirm.reason?.trim();
+  return key ? (CONFIRM_REASON_LABELS[key] ?? "") : "";
+}
+
+/** 浮窗确认卡：语音会话的确认只在浮窗呈现与应答（不弹主窗口 ConfirmMap）。
+ *  内容区可滚动（窗口上限 420×420），操作行固定在底部；非激活浮窗点按即提交。 */
+function ConfirmPanel({
+  confirm,
+  transcript,
+  sessionId,
+  stopping,
+  onRespond,
+  onStop,
+}: {
+  confirm: VcPillConfirm;
+  transcript: string;
+  sessionId: string | null;
+  stopping: boolean;
+  onRespond?: VcPillProps["onConfirmRespond"];
+  onStop: () => void;
+}) {
+  const [pending, setPending] = useState<{
+    approved: boolean;
+    always: boolean | null;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const busy = pending !== null;
+  const locked = busy || stopping;
+  const isFile = confirm.kind === "file_access";
+  const highRisk = confirm.kind === "danger" && confirm.severity !== "normal";
+  const badge = isFile ? "文件访问" : highRisk ? "高危" : "需确认";
+  const badgeClass = highRisk
+    ? "bg-red-100 text-red-700"
+    : "bg-amber-100 text-amber-700";
+  const reasonText = confirmReasonLabel(confirm);
+  const submitting = (approved: boolean, always: boolean | null) =>
+    pending?.approved === approved && pending.always === always;
+  const respond = async (approved: boolean, always: boolean | null) => {
+    if (locked || !onRespond) return;
+    setError(null);
+    setPending({ approved, always });
+    try {
+      await onRespond(confirm, approved, always);
+    } catch (e) {
+      setError(formatCommandError(e) || "提交失败，请重试");
+    } finally {
+      setPending(null);
+    }
+  };
+  const btn = "btn-sm-action nm-outset";
+  return (
+    <div
+      role="region"
+      aria-label="语音操控：待确认"
+      className="nm-card vc-pill-anim w-[360px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] font-medium text-[var(--t5)]">
+          <TriangleAlert
+            size={12}
+            aria-hidden
+            className="shrink-0 text-[var(--brand)]"
+          />
+          <span className="shrink-0" title={confirm.tool}>
+            待确认：{confirm.tool}
+          </span>
+          <span
+            data-testid="vc-pill-confirm-badge"
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${badgeClass}`}
+          >
+            {badge}
+          </span>
+          {stopping ? (
+            <span className="min-w-0 truncate text-[var(--t4)]">正在停止…</span>
+          ) : (
+            transcript && (
+              <span
+                className="min-w-0 truncate text-[var(--t4)]"
+                title={transcript}
+              >
+                {transcript}
+              </span>
+            )
+          )}
+        </div>
+        <button
+          type="button"
+          aria-label="停止生成"
+          title="停止生成"
+          className={btn}
+          onClick={onStop}
+          disabled={!sessionId || stopping}
+        >
+          停止
+        </button>
+      </div>
+      <div className="vc-pill-scroll max-h-[150px] space-y-1.5 overflow-y-auto pr-0.5">
+        {reasonText && (
+          <p
+            className="text-[11px] leading-4 text-[var(--t5)]"
+            data-testid="vc-pill-confirm-reason"
+          >
+            触发原因：{reasonText}
+          </p>
+        )}
+        <pre
+          className="nm-inset whitespace-pre-wrap break-words rounded p-2 text-[11px] leading-4 text-[var(--t2)]"
+          data-testid="vc-pill-confirm-detail"
+        >
+          {confirm.detail || "（无详情）"}
+        </pre>
+      </div>
+      <p className="text-[10px] leading-4 text-[var(--t4)]">
+        60 秒无响应将自动拒绝
+      </p>
+      {error && (
+        <p
+          role="alert"
+          title={error}
+          className="line-clamp-2 break-words text-[11px] leading-4 text-[var(--danger)]"
+        >
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--edge)] pt-2">
+        {isFile ? (
+          <>
+            <button
+              type="button"
+              className={btn}
+              disabled={locked || !onRespond}
+              aria-busy={submitting(false, null) || undefined}
+              onClick={() => void respond(false, null)}
+              data-testid="vc-pill-confirm-deny"
+            >
+              {submitting(false, null) ? "提交中…" : "拒绝"}
+            </button>
+            <button
+              type="button"
+              className={btn}
+              disabled={locked || !onRespond}
+              aria-busy={submitting(true, true) || undefined}
+              onClick={() => void respond(true, true)}
+              data-testid="vc-pill-confirm-always"
+            >
+              {submitting(true, true) ? "提交中…" : "始终允许该目录"}
+            </button>
+            <button
+              type="button"
+              className={btn}
+              disabled={locked || !onRespond}
+              aria-busy={submitting(true, null) || undefined}
+              onClick={() => void respond(true, null)}
+              data-testid="vc-pill-confirm-approve"
+            >
+              {submitting(true, null) ? "提交中…" : "允许一次"}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={btn}
+              disabled={locked || !onRespond}
+              aria-busy={submitting(false, null) || undefined}
+              onClick={() => void respond(false, null)}
+              data-testid="vc-pill-confirm-deny"
+            >
+              {submitting(false, null) ? "提交中…" : "拒绝"}
+            </button>
+            {confirm.trustApp && (
+              <button
+                type="button"
+                className={btn}
+                disabled={locked || !onRespond}
+                aria-busy={submitting(true, true) || undefined}
+                onClick={() => void respond(true, true)}
+                data-testid="vc-pill-confirm-trust-app"
+              >
+                {submitting(true, true)
+                  ? "提交中…"
+                  : `始终信任「${confirm.trustApp}」`}
+              </button>
+            )}
+            <button
+              type="button"
+              className={btn}
+              disabled={locked || !onRespond}
+              aria-busy={submitting(true, null) || undefined}
+              onClick={() => void respond(true, null)}
+              data-testid="vc-pill-confirm-approve"
+            >
+              {submitting(true, null) ? "提交中…" : "确认"}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** 语音操控状态浮窗本体（渲染在桌面独立浮窗里）。
  *  待命圆钮 → 录音条 → 识别中 → 识别文字卡片 → 执行/流式回复卡片（含提问卡）→ 完成/错误卡片；
  *  浮窗创建/销毁由后端按开关管理（voice/pill.rs），事件投影见 useVcPillState。 */
@@ -388,6 +609,7 @@ export function VcPill({
   onCancel,
   onStop,
   onAskRespond,
+  onConfirmRespond,
 }: VcPillProps) {
   const { state, dispatch, hotkey, level } = useVcPillState();
 
@@ -401,6 +623,15 @@ export function VcPill({
     onOpenMain?.(sid);
   };
   const collapse = () => dispatch({ type: "dismiss" });
+  const respondConfirm = async (
+    confirm: VcPillConfirm,
+    approved: boolean,
+    always: boolean | null,
+  ) => {
+    if (!onConfirmRespond) return;
+    await onConfirmRespond(confirm, approved, always);
+    dispatch({ type: "confirm_resolved", id: confirm.id });
+  };
   const stop = () => {
     const sid = state.sessionId;
     if (!sid) return;
@@ -539,15 +770,25 @@ export function VcPill({
         />
       );
     }
-    const pendingConfirm = state.confirm;
-    const statusLine = pendingConfirm
-      ? `待确认：${pendingConfirm.tool}（请到主窗口确认）`
-      : (state.caption ?? state.statusDetail ?? "正在思考…");
+    if (state.confirm) {
+      return (
+        <ConfirmPanel
+          key={state.confirm.id}
+          confirm={state.confirm}
+          transcript={state.transcript}
+          sessionId={state.sessionId}
+          stopping={state.stopping}
+          onRespond={onConfirmRespond ? respondConfirm : undefined}
+          onStop={stop}
+        />
+      );
+    }
+    const statusLine = state.caption ?? state.statusDetail ?? "正在思考…";
     const shown = statusLine.endsWith("…") ? statusLine : `${statusLine}…`;
     return (
       <div
         role="region"
-        aria-label={pendingConfirm ? "语音操控：待确认" : "语音操控：处理中"}
+        aria-label="语音操控：处理中"
         className="nm-card vc-pill-anim w-[360px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
       >
         <div className="flex items-start justify-between gap-2">
@@ -577,10 +818,7 @@ export function VcPill({
             aria-hidden
             className="vc-pill-rec-dot h-1.5 w-1.5 rounded-full bg-[var(--brand)]"
           />
-          <span
-            className="truncate"
-            title={pendingConfirm?.detail || shown}
-          >
+          <span className="truncate" title={shown}>
             {shown}
           </span>
         </div>

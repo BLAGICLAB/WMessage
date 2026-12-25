@@ -48,6 +48,13 @@ export function VcPillWindow() {
           const stopped = await invoke<number>("vc_stop", { sessionId });
           return typeof stopped === "number" ? stopped : 0;
         }}
+        onConfirmRespond={async (confirm, approved, always) => {
+          await invoke("bot_confirm_response", {
+            requestId: confirm.id,
+            approved,
+            always,
+          });
+        }}
         onAskRespond={async (ask, action, answer) => {
           // MCP elicitation 走独立命令（空文本 = 拒绝）；普通提问走通知表应答
           if (ask.source === "mcp_elicit") {

@@ -201,10 +201,11 @@ fn has_role(
 
 // ── 应用 / 窗口枚举 ────────────────────────────────────────────────────────
 
-/// 运行中的 GUI 应用：pid → (名称, NSRunningApplication)
+/// 运行中的 GUI 应用：pid → (名称, bundle id, NSRunningApplication)
 fn running_apps() -> Vec<(
     i32,
     String,
+    Option<String>,
     objc2::rc::Retained<objc2_app_kit::NSRunningApplication>,
 )> {
     use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
@@ -220,7 +221,12 @@ fn running_apps() -> Vec<(
             .localizedName()
             .map(|n| n.to_string())
             .unwrap_or_else(|| format!("pid {}", app.processIdentifier()));
-        out.push((app.processIdentifier(), name, app.clone()));
+        let app_id = app
+            .bundleIdentifier()
+            .map(|b| b.to_string())
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty());
+        out.push((app.processIdentifier(), name, app_id, app.clone()));
     }
     out
 }
@@ -231,7 +237,7 @@ pub fn list_windows() -> Result<Vec<UiWindow>, String> {
         return Err(crate::bot::permission_gap_notice("「辅助功能」"));
     }
     let mut out = Vec::new();
-    for (pid, name, _app) in running_apps() {
+    for (pid, name, app_id, _app) in running_apps() {
         let app_el = unsafe { AXUIElement::new_application(pid as libc::pid_t) };
         for (idx, win) in windows_of(&app_el).into_iter().enumerate() {
             let title = string_attr(&win, AX_TITLE).unwrap_or_default();
@@ -244,6 +250,7 @@ pub fn list_windows() -> Result<Vec<UiWindow>, String> {
             out.push(UiWindow {
                 id: format!("{pid}:{idx}"),
                 app: name.clone(),
+                app_id: app_id.clone(),
                 pid: pid as u32,
                 title,
                 focused,
@@ -313,7 +320,7 @@ pub fn activate_window(window_id: &str) -> Result<(), String> {
         .ok_or("窗口 id 格式应为 <pid>:<窗口序号>")?;
     let pid: i32 = pid_str.parse().map_err(|_| "窗口 id 的 pid 段无法解析")?;
     let mut found = false;
-    for (p, _name, app) in running_apps() {
+    for (p, _name, _app_id, app) in running_apps() {
         if p != pid {
             continue;
         }

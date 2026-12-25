@@ -55,6 +55,14 @@ pub(crate) struct PendingConfirmRequest {
     pub(crate) tool: String,
     pub(crate) detail: String,
     pub(crate) kind: String,
+    /// 触发原因（untrusted_app / untitled_control / irreversible_action / enter_key / generic_danger）
+    pub(crate) reason: String,
+    /// 弹窗分级（high = 高危；normal = 普通需确认）
+    pub(crate) severity: String,
+    /// UI 确认的「始终信任此应用」目标（批准且 always 时写入信任名单）
+    pub(crate) trust_app: Option<crate::bot::TrustAppTarget>,
+    /// 语音会话确认：只由语音浮窗 vc-pill 呈现与应答，主窗口 ConfirmMap 不弹
+    pub(crate) voice: bool,
     /// 入表时刻（毫秒）：后端 60s deadline 从此刻起算，重查还原要按它算
     /// 剩余时长——前端自己的倒计时重置成满 60s 是假象，用户会在「看着
     /// 还剩很多」时点到一条后端早已超时拒绝的请求上。

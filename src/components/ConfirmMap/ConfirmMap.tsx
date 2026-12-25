@@ -1,13 +1,18 @@
 //! 危险操作确认窗：监听后端 `bot-confirm` 事件，弹 modal 等用户确认/拒绝。
 //!
 //! 后端（bot_slash.rs::ask_confirm_inner）向主窗口广播 `bot-confirm`：
-//!   payload = { id, tool, detail, kind, sessionId }
+//!   payload = { id, tool, detail, kind, sessionId, reason, severity, trustApp }
 //!
 //! 前端这里 listen 这个事件 → 弹 modal + 60s 倒计时 + 确认/拒绝按钮 → 调
 //!   invoke("bot_confirm_response", { requestId, approved, always })
+//! 普通需确认（名单外应用 / 无标题控件）标「需确认」，只有不可逆 / 回车 /
+//! 其它危险操作标「高危」；名单外应用带 trustApp 时给「始终信任」按钮，
+//! 以 always=true 回传，由后端写入信任名单。
 //!
-//! 这是全窗唯一的呈现者：确认可能在任何视图下发生（任务卡执行、程序上架
+//! 普通会话的唯一呈现者：确认可能在任何视图下发生（任务卡执行、程序上架
 //! 动作等），聊天窗只切 hidden 不卸载，弹窗放在聊天窗里会不可见。
+//! 语音会话的确认只由语音浮窗 VcPill 的确认卡呈现（后端只发 vc-confirm，
+//! 不广播 bot-confirm；bot_pending_confirms 也只返回普通会话的待确认）。
 //!
 //! kind="file_access" 是白名单外路径授权，三选一（允许一次 / 始终允许该目录 / 拒绝）。
 //! 60s 无响应 → 后端自动拒绝（spec §12.7 fail-safe）。
@@ -18,18 +23,46 @@ import { X } from "lucide-react";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { Modal } from "../../ui/Modal";
 
-/// 与后端 emit 的 payload 字段对齐（bot_slash.rs:301 附近）
+/// 与后端 emit 的 payload 字段对齐（bot_slash.rs::ask_confirm_inner）
 type BotConfirmPayload = {
   id: string;
   tool: string;
   detail: string;
   kind: string; // "danger" | "file_access" | ...
   sessionId: string | null;
+  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / generic_danger */
+  reason?: string;
+  /** 分级：high = 高危；normal = 普通需确认（缺失按历史 danger 当 high） */
+  severity?: string;
+  /** 仅「应用不在信任名单」类确认带：可点「始终信任此应用」写入名单 */
+  trustApp?: string | null;
   /** 重查还原行独有：后端 60s deadline 的剩余整秒（实时事件不带） */
   remainingSecs?: number;
 };
 
 const TIMEOUT_SECS = 60;
+
+/** 只有不可逆 / 回车 / 其它危险操作标高危；信任与无标题控件是普通需确认 */
+function isHighRisk(p: BotConfirmPayload): boolean {
+  return p.kind === "danger" && p.severity !== "normal";
+}
+
+function reasonLabel(reason?: string): string {
+  switch (reason) {
+    case "untrusted_app":
+      return "应用不在信任名单";
+    case "untitled_control":
+      return "语音会话：无标题控件";
+    case "irreversible_action":
+      return "语音会话：不可逆动作";
+    case "enter_key":
+      return "语音会话：回车等于确认 / 发送";
+    case "generic_danger":
+      return "危险操作";
+    default:
+      return "";
+  }
+}
 
 export default function ConfirmMap() {
   const [pending, setPending] = useState<BotConfirmPayload | null>(null);
@@ -151,6 +184,8 @@ export default function ConfirmMap() {
 
   if (!pending) return null;
 
+  const reasonText = reasonLabel(pending.reason);
+
   return (
     <Modal
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-6"
@@ -170,11 +205,19 @@ export default function ConfirmMap() {
         <div className="flex items-center justify-between">
           <h3 id={titleId} className="text-base font-semibold text-[var(--t1)]">
             {pending.tool}
-            {pending.kind === "danger" && (
-              <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">
-                高危
-              </span>
-            )}
+            {pending.kind === "danger" &&
+              (isHighRisk(pending) ? (
+                <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                  高危
+                </span>
+              ) : (
+                <span
+                  className="ml-2 text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700"
+                  data-testid="confirm-map-normal-badge"
+                >
+                  需确认
+                </span>
+              ))}
             {pending.kind === "file_access" && (
               <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
                 文件访问
@@ -205,6 +248,15 @@ export default function ConfirmMap() {
             </button>
           </div>
         </div>
+
+        {reasonText && (
+          <p
+            className="text-xs text-[var(--t3)]"
+            data-testid="confirm-map-reason"
+          >
+            触发原因：{reasonText}
+          </p>
+        )}
 
         <pre
           className="nm-inset text-xs text-[var(--t2)] whitespace-pre-wrap break-words max-h-60 overflow-auto p-3 rounded"
@@ -251,6 +303,16 @@ export default function ConfirmMap() {
               >
                 拒绝
               </button>
+              {pending.trustApp && (
+                <button
+                  className="nm-btn px-3 py-1.5 text-xs text-[var(--t3)]"
+                  disabled={busy}
+                  onClick={() => void respond(true, true)}
+                  data-testid="confirm-map-trust-app"
+                >
+                  始终信任「{pending.trustApp}」
+                </button>
+              )}
               <button
                 className="nm-btn px-3 py-1.5 text-xs text-[var(--t1)] bg-[var(--accent)]"
                 disabled={busy}

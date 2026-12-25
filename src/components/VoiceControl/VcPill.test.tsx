@@ -822,6 +822,241 @@ describe("VcPill", () => {
       screen.queryByRole("region", { name: "语音操控：待确认" }),
     ).toBeNull();
   });
+  it("浮窗确认卡：按原因分级展示并可直接始终信任 / 拒绝 / 确认", async () => {
+    const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking("s1", "帮我点击购买按钮");
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c1",
+        tool: "ui_click",
+        detail: "在「Chrome」的「购买」按钮上点击",
+        kind: "danger",
+        reason: "untrusted_app",
+        severity: "normal",
+        trustApp: "Google Chrome",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(card.textContent).toContain("待确认：ui_click");
+    expect(
+      within(card).getByTestId("vc-pill-confirm-badge").textContent,
+    ).toBe("需确认");
+    expect(
+      within(card).getByTestId("vc-pill-confirm-reason").textContent,
+    ).toContain("应用不在信任名单");
+    expect(
+      within(card).getByTestId("vc-pill-confirm-detail").textContent,
+    ).toContain("购买");
+    const user = userEvent.setup();
+    await user.click(
+      within(card).getByRole("button", { name: "始终信任「Google Chrome」" }),
+    );
+    expect(onConfirmRespond).toHaveBeenCalledTimes(1);
+    expect(onConfirmRespond).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "c1",
+        kind: "danger",
+        reason: "untrusted_app",
+        severity: "normal",
+        trustApp: "Google Chrome",
+      }),
+      true,
+      true,
+    );
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+  });
+
+  it("浮窗确认卡：高危动作标高危且无始终信任，确认回传 approved", async () => {
+    const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c2",
+        tool: "ui_click",
+        detail: "点击「发送」",
+        kind: "danger",
+        reason: "irreversible_action",
+        severity: "high",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(
+      within(card).getByTestId("vc-pill-confirm-badge").textContent,
+    ).toBe("高危");
+    expect(within(card).getByText("触发原因：不可逆动作")).toBeInTheDocument();
+    expect(
+      within(card).queryByRole("button", { name: /始终信任/ }),
+    ).toBeNull();
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "确认" }));
+    expect(onConfirmRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c2", severity: "high" }),
+      true,
+      null,
+    );
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+  });
+
+  it("浮窗确认卡：文件访问三选一（拒绝 / 始终允许该目录 / 允许一次）", async () => {
+    const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c-file",
+        tool: "read_text_file",
+        detail: "读取白名单外路径：/tmp/a.txt",
+        kind: "file_access",
+        reason: "file_access",
+        severity: "normal",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(
+      within(card).getByTestId("vc-pill-confirm-badge").textContent,
+    ).toBe("文件访问");
+    const user = userEvent.setup();
+    await user.click(
+      within(card).getByRole("button", { name: "始终允许该目录" }),
+    );
+    expect(onConfirmRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c-file", kind: "file_access" }),
+      true,
+      true,
+    );
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+  });
+
+  it("浮窗确认卡：提交失败保留卡面并显示错误，停止中禁用按钮", async () => {
+    const onConfirmRespond = vi
+      .fn()
+      .mockRejectedValue(new Error("确认请求不存在或已超时"));
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c-err",
+        tool: "ui_click",
+        detail: "点击「删除」",
+        kind: "danger",
+        reason: "generic_danger",
+        severity: "high",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "拒绝" }));
+    expect(onConfirmRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c-err" }),
+      false,
+      null,
+    );
+    expect(await within(card).findByRole("alert")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "拒绝" })).toBeEnabled();
+
+    act(() => emit("vc-stop-requested", null));
+    expect(await screen.findByText("正在停止…")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "拒绝" })).toBeDisabled();
+  });
+
+  it("浮窗确认卡：进入回合后从 vc_pending_confirms 还原在途确认，过期与错会话忽略", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_state") return { phase: "idle" };
+      if (cmd === "vc_pending_confirms") {
+        return [
+          {
+            id: "c-other",
+            tool: "ui_click",
+            detail: "别的会话",
+            kind: "danger",
+            reason: "generic_danger",
+            severity: "high",
+            sessionId: "s-other",
+            remainingSecs: 30,
+          },
+          {
+            id: "c-restore",
+            tool: "ui_click",
+            detail: "点击「删除」",
+            kind: "danger",
+            reason: "untrusted_app",
+            severity: "normal",
+            trustApp: "Google Chrome",
+            sessionId: "s1",
+            remainingSecs: 45,
+          },
+          {
+            id: "c-expired",
+            tool: "ui_click",
+            detail: "已过期",
+            kind: "danger",
+            sessionId: "s1",
+            remainingSecs: 0,
+          },
+        ];
+      }
+      return null;
+    });
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(card.textContent).toContain("待确认：ui_click");
+    expect(
+      within(card).getByTestId("vc-pill-confirm-badge").textContent,
+    ).toBe("需确认");
+    expect(card.textContent).not.toContain("已过期");
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_pending_confirms");
+  });
+
   it("视觉降级事件在执行中与完成卡片都显示说明，错会话/旧回合忽略", async () => {
     render(<VcPill onOpenSettings={() => {}} />);
     await screen.findByRole("button", { name: "语音操控：待命中" });

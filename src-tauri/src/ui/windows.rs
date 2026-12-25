@@ -101,6 +101,7 @@ pub fn list_windows() -> Result<Vec<UiWindow>, String> {
         out.push(UiWindow {
             id: format!("{pid}:{}", hwnd.0 as isize),
             app: pid_to_app_name(pid),
+            app_id: None,
             pid: pid as u32,
             title,
             focused: is_foreground(hwnd),

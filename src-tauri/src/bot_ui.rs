@@ -27,8 +27,16 @@ use crate::bot::registry::ToolResult;
 use crate::ui::{UiNode, UiWindow};
 
 mod batch;
+mod trust;
 pub use batch::tool_ui_batch;
 pub(crate) use batch::MAX_STEPS as MAX_BATCH_STEPS;
+pub(crate) use trust::app_is_trusted;
+#[cfg(test)]
+pub(crate) use trust::app_is_trusted_in;
+pub use trust::{
+    __cmd__ui_trusted_app_candidates, __tauri_command_name_ui_trusted_app_candidates,
+    ui_trusted_app_candidates,
+};
 
 /// 控件树最大深度（默认；超出即截断——深层树在原生应用里动辄几百节点）
 const DEFAULT_MAX_DEPTH: usize = 6;
@@ -149,44 +157,45 @@ fn gate_window_unchanged(window_id: &str, gated: &UiWindow) -> Result<(), ToolRe
 /// 危险动作闸：需要确认的点击弹窗等用户点头
 ///
 /// needs_confirm 由调用方判定：应用不在信任名单（见 `click_needs_confirm`）。
+/// reason 决定弹窗分级；未信任应用带「始终信任此应用」目标。
 async fn gate_dangerous<R: tauri::Runtime>(
     app: &AppHandle<R>,
     tool: &str,
     detail: &str,
     needs_confirm: bool,
+    reason: &'static str,
+    trust_app: Option<crate::bot_slash::TrustAppTarget>,
     interactive: bool,
     session_id: Option<&str>,
 ) -> Option<ToolResult> {
     if !needs_confirm {
         return None;
     }
-    let approved =
-        crate::bot_slash::ask_user_confirm(app, tool, detail, interactive, session_id).await;
+    let approved = crate::bot_slash::ask_ui_confirm(
+        app,
+        tool,
+        detail,
+        reason,
+        trust_app,
+        interactive,
+        session_id,
+    )
+    .await;
     if approved {
         return None;
     }
     Some(ToolResult::denied("用户拒绝了这次操作，未执行。"))
 }
 
+/// 未受信任应用的信任目标（确认窗「始终信任此应用」写入系统上报的应用名）
+fn trust_target_for(window: &UiWindow, trusted: bool) -> Option<crate::bot_slash::TrustAppTarget> {
+    (!trusted).then(|| crate::bot_slash::TrustAppTarget::new(&window.app, &window.app))
+}
+
 /// 整词匹配：词元恰好等于该词（不做正则，避开 Unicode 词边界的坑）
 fn contains_word(hay: &str, needle: &str) -> bool {
     hay.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|w| w == needle)
-}
-
-/// 信任名单判定内核（纯函数可测）：应用名 trim 后字面精确比较（大小写敏感）——
-/// 应用名来自系统枚举（UiWindow.app），不是用户手打的自由文本；按字面比避免
-/// 「微信」误配「微信插件」这类前缀同名的别家应用。名单清洗在 save 侧
-/// （sanitize_ui_trusted_apps：trim/去空/去重）。
-fn app_is_trusted_in(trusted: &[String], app_name: &str) -> bool {
-    let target = app_name.trim();
-    !target.is_empty() && trusted.iter().any(|t| t == target)
-}
-
-/// 按当前加载配置判定应用是否在信任名单（ui_click / ui_type 共用接线）
-fn app_is_trusted<R: tauri::Runtime>(app: &tauri::AppHandle<R>, app_name: &str) -> bool {
-    let cfg = crate::bot::load_config(app);
-    app_is_trusted_in(&cfg.ui_trusted_apps, app_name)
 }
 
 /// 点击是否要用户确认：**应用级白名单是唯一免确认依据**——用户显式信任过的
@@ -218,7 +227,7 @@ fn click_confirm_detail(
             String::new()
         } else {
             format!(
-                "。{}不在信任名单，每次点击都要确认；把应用「{}」加入设置页「信任应用」名单后可免确认",
+                "。{}不在信任名单，每次点击都要确认；把应用「{}」加入设置页「信任应用」名单，或直接点本次确认窗的「始终信任」后可免确认",
                 if untitled { "该控件没有标题，" } else { "" },
                 app
             )
@@ -785,7 +794,7 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
     // 由哪个应用说了算。语音会话在白名单之下加一道底线：命中不可逆词表
     // （发送 / 支付 / 删除……）的控件一律确认——语音多一层识别误差，而用户的
     // 双手不在键盘上
-    let trusted = app_is_trusted(app, &w.app);
+    let trusted = app_is_trusted(app, &w);
     let vc = crate::vc::is_vc_session(session_id);
     let needs_confirm = crate::vc::policy::node_needs_confirm(trusted, vc, &node);
     let detail = click_confirm_detail(
@@ -795,11 +804,14 @@ pub async fn tool_ui_click<R: tauri::Runtime>(
         &node.role,
         trusted,
     );
+    let reason = crate::vc::policy::node_confirm_reason(trusted, vc, &node);
     if let Some(t) = gate_dangerous(
         app,
         "ui_click",
         &detail,
         needs_confirm,
+        reason,
+        trust_target_for(&w, trusted),
         interactive,
         session_id,
     )
@@ -924,7 +936,7 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
     // 危险动作闸：往「发送 / 提交」框里打字同样要确认（点了发送就是发出去）。
     // 信任名单内应用的窗口操作免确认（应用级白名单与 ui_click 同口径）；语音
     // 会话叠加不可逆底线（命中词表的控件一律确认）
-    let trusted = app_is_trusted(app, &w.app);
+    let trusted = app_is_trusted(app, &w);
     let vc = crate::vc::is_vc_session(session_id);
     let needs_confirm = crate::vc::policy::node_needs_confirm(trusted, vc, &node);
     let detail = format!(
@@ -938,11 +950,14 @@ pub async fn tool_ui_type<R: tauri::Runtime>(
         },
         crate::bot::truncate_for_log(&text, 60)
     );
+    let reason = crate::vc::policy::node_confirm_reason(trusted, vc, &node);
     if let Some(t) = gate_dangerous(
         app,
         "ui_type",
         &detail,
         needs_confirm,
+        reason,
+        trust_target_for(&w, trusted),
         interactive,
         session_id,
     )
@@ -1132,7 +1147,7 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
         return ToolResult::denied(msg);
     }
     // 危险动作闸：白名单口径 ∪（语音会话里的回车——回车等于确认 / 发送）
-    let trusted = app_is_trusted(app, &w.app);
+    let trusted = app_is_trusted(app, &w);
     let vc = crate::vc::is_vc_session(session_id);
     let detail = format!(
         "在「{}」（应用 {}）里按下 {}",
@@ -1141,11 +1156,14 @@ pub async fn tool_ui_key<R: tauri::Runtime>(
         key.display_name()
     );
     let needs_confirm = crate::vc::policy::key_needs_confirm(trusted, vc, key);
+    let reason = crate::vc::policy::key_confirm_reason(trusted, vc, key);
     if let Some(t) = gate_dangerous(
         app,
         "ui_key",
         &detail,
         needs_confirm,
+        reason,
+        trust_target_for(&w, trusted),
         interactive,
         session_id,
     )
@@ -1264,7 +1282,7 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
     }
     // 危险动作闸：滚动不改状态，随应用级白名单口径（语音会话不叠加底线——
     // 滚动不在不可逆词表语义里）
-    let trusted = app_is_trusted(app, &w.app);
+    let trusted = app_is_trusted(app, &w);
     let detail = format!(
         "在「{}」（应用 {}）里{} {} 行",
         w.title,
@@ -1277,11 +1295,18 @@ pub async fn tool_ui_scroll<R: tauri::Runtime>(
         lines
     );
     let needs_confirm = click_needs_confirm(trusted);
+    let reason = if trusted {
+        crate::vc::policy::CONFIRM_REASON_GENERIC_DANGER
+    } else {
+        crate::vc::policy::CONFIRM_REASON_UNTRUSTED_APP
+    };
     if let Some(t) = gate_dangerous(
         app,
         "ui_scroll",
         &detail,
         needs_confirm,
+        reason,
+        trust_target_for(&w, trusted),
         interactive,
         session_id,
     )

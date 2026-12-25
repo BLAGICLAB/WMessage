@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 412 个文件、约 18.8 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 414 个文件、约 18.8 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,8 +11,8 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (239) invoke_handler 命令注册清单（generate_handler!）
-├── app_state.rs (328)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
+├── startup/commands.rs (241) invoke_handler 命令注册清单（generate_handler!）
+├── app_state.rs (336)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
 ├── error.rs             CommandError 结构化错误（code=CommandErrorCode 枚举/message/recoverable），全命令统一
@@ -205,7 +205,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
-├── bot.rs (208)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
+├── bot.rs (215)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
 │                        语音参数脱敏（ui_type / ui_batch.steps / hand_off_to_chat 的文本）；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
@@ -481,8 +481,12 @@ src-tauri/src/
 │                        存储与触发路径独立（reminders 表）；与作业同一个 30s tick
 ├── due_notify.rs        任务卡截止系统通知：30s 扫描活跃任务（仿 bot_scheduler），截止前 1h 一条、
 │                        截止时刻一条（超 24h 老任务不补发，防升级/重启后轰炸）；通知失败只记日志
-├── bot_slash.rs         StopGuard/StopRegistry（/stop 按执行实例隔离；注册表已迁 app_state::AppState，
-│                        见 §2.1）、危险操作确认弹窗、机器人总开关
+├── bot_slash.rs (1467) + bot_slash/confirm_meta.rs (243)
+│                        StopGuard/StopRegistry（/stop 按执行实例隔离；注册表已迁 app_state::AppState，
+│                        见 §2.1）、危险操作确认（分级 / 触发原因 /「始终信任此应用」写入：普通会话由主窗口
+│                        ConfirmMap 呈现，语音会话只由语音浮窗 `vc-pill` 确认卡呈现并直接应答，宿主可见性
+│                        分别查 `main` / `vc-pill`；confirm_meta 另放脱敏详情、等待应答与在途确认按宿主分流）、
+│                        机器人总开关
 ├── exec_steps.rs        任务卡逐步执行模式：多子任务逐个做、用户确认「继续/重做/停」
 ├── bot/subagent_digest.rs (609) 子 agent 摘要与验收判据：build_subagent_digest / subagent_digest_block（父会话注入段）
 │                        / mark_digested（已消化记账）+ 机器判据（file_exists / file_nonempty
@@ -525,7 +529,8 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1357) + bot_ui/tests.rs (716) 桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行，
+├── bot_ui.rs (1382) + bot_ui/tests.rs (754) + bot_ui/trust.rs (150)
+│                        桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行，
 │                        共 9 件）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
 │                        ui_key（白名单键名，回车=确认）/ ui_scroll（窗口中心滚动）/ ui_batch。
@@ -540,7 +545,9 @@ src-tauri/src/
 │                        标题 / 角色 / 标识 / 描述 / 当前值（网页静态文字文案在值里）；
 │                        注入全程持全局互斥；每次动作留审计 +
 │                        动作前后各一张截图（落 AI_Gen_Files）；语音会话动作后另给树差分 +
-│                        settle 终帧截图（内存直传、按字节上限缩宽、每轮上限 4 张）
+│                        settle 终帧截图（内存直传、按字节上限缩宽、每轮上限 4 张）；
+│                        信任匹配在 bot_ui/trust.rs（应用名 / 应用标识精确匹配 + 设置页候选
+│                        ui_trusted_app_candidates）；确认分级在 vc/policy.rs + bot_slash/confirm_meta.rs
 ├── bot_ui/batch.rs (806) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
 │                        非白名单键任一即整批拒绝、零执行零步骤事件）→ 按顺序逐步调用单工具
 │                        （每步仍逐道过总开关 / 窗口 / 确认 / 前台 / 敏感控件 / 语音预算闸；
@@ -549,7 +556,7 @@ src-tauri/src/
 │                        批内步骤关闭逐步反馈，整批结束对最后成功步骤窗口附一次树差分 +
 │                        settle 终帧内存截图（模型能看图且本轮额度未用尽时）
 ├── ui/                 桌面 UI 自动化跨平台层（数据模型 + 总开关 + 平台分发）
-│   ├── ui/mod.rs (1392) UiWindow / UiNode / NodeIdentity 数据模型 + 键名白名单（UiKey /
+│   ├── ui/mod.rs (1397) UiWindow / UiNode / NodeIdentity 数据模型 + 键名白名单（UiKey /
 │   │                 parse_ui_key，不接受任意组合键）+ 总开关（ui_get_enabled /
 │   │                 ui_set_enabled：flag 内容必须与系统凭据存储里的随机令牌对得上才算开启，
 │   │                 unix 建即 0600；切换写 ui_automation_toggle、启动自检写
@@ -557,7 +564,7 @@ src-tauri/src/
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/macos.rs (1259) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   ├── ui/macos.rs (1266) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
 │   │                 Cmd 组合键 / 窗口中心滚轮）；Chromium 系应用读树前按需置
 │   │                 AXEnhancedUserInterface 并等 AXWebArea 出现；AXPress 不支持
@@ -566,7 +573,7 @@ src-tauri/src/
 │   │                 并复核 window_is_foreground；
 │   │                 需本进程获「辅助功能」权限（AXIsProcessTrusted）；
 │   │                 前台窗口按 NSWorkspace 实测（不恒为 false）
-│   └── ui/windows.rs (699) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
+│   └── ui/windows.rs (700) Windows 后端：UIAutomation 读控件树（Invoke 模式优先，
 │                     无 Invoke 才退回坐标点击）+ SendInput 注输入（Unicode / VK 键码 /
 │                     Ctrl 组合键 / MOUSEEVENTF_WHEEL 滚轮）；
 │                     控件值读 UIA ValuePattern（密码框不读，避免读出明文）；
@@ -581,7 +588,7 @@ src-tauri/src/
 │   │                 （action_shot_available / consume_action_shot，VC_MAX_ACTION_SHOTS_PER_TURN）
 │   │                 + 转交每轮预算（handoff_available / consume_handoff，
 │   │                 VC_MAX_HANDOFFS_PER_TURN；重置与注销同时清账）
-│   ├── vc/policy.rs (293) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
+│   ├── vc/policy.rs (382) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 │   ├── vc/scope.rs (87) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
 │   ├── vc/context.rs (788) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
@@ -590,12 +597,12 @@ src-tauri/src/
 │   │                 超限逐级缩宽最低 480）+ 截图与上下文文本的内存槽（stage/take/discard，
 │   │                 读后即焚）+ format_screen_context（含 ui_batch 批处理指引）+
 │   │                 无外部前台窗口时返回 Skipped（own_window / no_foreground）并给 format_skipped_context
-│   ├── vc/blocklist.rs (332) 遮蔽名单：名单内应用在前台时不开麦克风、不读树不截图
+│   ├── vc/blocklist.rs (333) 遮蔽名单：名单内应用在前台时不开麦克风、不读树不截图
 │   │                 （voice-blocklist.json；vc_blocklist_get / vc_blocklist_set）；
 │   │                 整屏截图按「任一可见窗口命中」拒绝（含非前台窗口）
 │   ├── vc/trace_shots.rs (224) 动作留痕截图（AI_Gen_Files/wm-ui-*.png，含旧 settle 文件）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear；wm-screen-*.png 同纳清理）
-│   ├── vc/fastpath.rs (930) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
+│   ├── vc/fastpath.rs (931) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
 │   │                 与滚动（上/下滚可选行数与单位，中文数字，默认 5 行 / 一页 20 行 / 上限 30 行）→
 │   │                 对应工具规则 deny/ask 回落模型 → 解析窗口目标（应用/标题精确 > 应用包含 >
 │   │                 标题包含，平票仅唯一前台可破局）→ 经 execute_tool_fast_path 走完整 dispatch
@@ -843,7 +850,7 @@ src-tauri/src/
 | `MemItem` | memory/store.rs |
 | `MetaProvider` / `MetaModel` / `MetaModelJoined` / `MetaSyncResult` | meta/mod.rs |
 | `StopGuard` | bot_slash.rs（注册表 `StopMap` 见 app_state.rs） |
-| 确认弹窗 `ConfirmMap` | app_state.rs（`confirms(app)` 访问器） |
+| 确认请求表 `ConfirmMap` | app_state.rs（`confirms(app)` 访问器；普通会话→主窗口 ConfirmMap，语音会话→`vc-pill` 确认卡，按 `voice` 分流） |
 | `AppState` / `TOOLS_TABLE` / `ToolDef` | app_state.rs:114 / bot/registry/schemas.rs:383 / bot/registry.rs:184 |
 
 ### 2.1 运行期全局状态（阶段 3 收口，2026-09-13）
@@ -1040,7 +1047,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 412 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 414 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1134,8 +1141,10 @@ flowchart TD
 - `bot_scheduler/sched_guard_tests.rs`
 - `bot_scheduler/sched_tests.rs`
 - `bot_slash.rs`
+- `bot_slash/confirm_meta.rs`
 - `bot_ui.rs`
 - `bot_ui/batch.rs`
+- `bot_ui/trust.rs`
 - `bot_ui/tests.rs`
 - `bot_web.rs`
 - `vc/config.rs`
