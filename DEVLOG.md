@@ -6,6 +6,31 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-25（周五）v0.8.0 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `ba8f76c5`）：
+- `wmessage_0.8.0_x64-setup.exe` 92,740,898 B，SHA256
+  `2ff05182020e15dd03a0377a5314da1a7f1540667cbbba1c06995aa5cf4a6e46`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.8.0 → 固定资产 URL）；Release v0.8.0
+  已建并标 Latest（v0.7.0 用户应用内检查更新可达）
+
+**覆盖范围**：v0.7.0 之后 29 个提交（14 feat / 6 fix / 8 docs / 1 chore）的语音操控
+完整落地——按住说话本地识别（cpal 采集 + Silero VAD + Kaldi 兼容 fbank / CTC ONNX
+推理）、桌面非激活浮窗与同热键停止、浮窗提问卡、语音操控独立 Agent 身份与独立语音
+会话、`ui_batch` 确定性动作批次、语音转交聊天助手（转交前确认与每轮 1 次上限）与
+语音记录页、本地命令快车道（走完整 dispatch 与审计）、操控模型与双图视觉探针
+（不能看图自动降级）、动作后截屏看图与循环内工具附图裁剪、语音输入脱敏、遮蔽名单
+可见窗口整屏拒绝、语音记录单删 / 清空与自动标题；完成两轮语音审计修复并同步
+SPEC / 验收矩阵 / 事件契约。
+
+**校验**：`stage-windows-bundle.sh` 一次过（staging 191 文件 + Windows 目标类型检查
+通过，`cargo check --bins --target x86_64-pc-windows-gnu`）；带签名密钥构建一次过
+（前端 + Rust + NSIS + `.sig`）；7z 清单 206 条，`wmessage.exe` / bge / pp-ocr-v6 /
+dotnet 侧车 / onnx 双 dll 均在，无 `_up_`、无 `.DS_Store`；语音操控 L1 自动化与全量
+门禁通过，部分实机项仍待 Windows 实测（`docs/realmachine-voice-2026-12-25.md`）；
+GitHub 资产回下载对拍逐字一致。
+
 ## 2026-12-25 语音操控动作后截屏看图
 
 此前语音会话动作后的反馈只有控件树文本/差分（树有变化时一度不附截图）：模型知道
