@@ -42,9 +42,7 @@ pub use crate::bot_model_loop::{
     parse_sse_chunk, run_model_loop, run_model_loop_core, shared_llm_client, LlmHttp, LoopTrace,
     ModelLoopDeps, ToolCallDelta, TurnStatus,
 };
-pub(crate) use crate::bot_ui::{
-    tool_activate_window, tool_ui_scroll, DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT,
-};
+pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT};
 // 语音快车道与视觉探针结构请求复用 Anthropic 适配层，族外走门面。
 pub(crate) use crate::bot_anthropic::{
     anthropic_messages_url, apply_anthropic_auth, build_anthropic_body, ANTHROPIC_VERSION,
@@ -201,7 +199,10 @@ pub(crate) use config::{
 
 // dispatch re-export
 pub(crate) use dispatch::parse_args;
-pub use dispatch::{execute_tool, execute_tool_traced, execute_tool_with_stop, ToolCallTrace};
+pub use dispatch::{
+    execute_tool, execute_tool_fast_path, execute_tool_traced, execute_tool_with_stop,
+    ToolCallTrace,
+};
 
 // tools re-export
 pub use tools::broadcast_after_mutation;

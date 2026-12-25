@@ -1,5 +1,6 @@
 //! 机器人多会话元数据
 
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime;
 use tauri::AppHandle;
@@ -246,10 +247,9 @@ pub async fn bot_session_create(
     .map_err(|e| CommandError::from(format!("会话创建线程 join 失败：{e}")))?
 }
 
-pub fn bot_session_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> CommandResult<()> {
-    let tx = conn
-        .transaction()
-        .map_err(|e| CommandError::DbError(e.to_string()))?;
+/// 在事务里删除单条会话的联动行（消息 / work_items / 终态子 agent / 在途子
+/// agent 取消 / 会话行本身）。提交与进程内清理由调用方负责。
+fn delete_session_rows(tx: &rusqlite::Transaction<'_>, id: &str) -> CommandResult<()> {
     tx.execute("DELETE FROM bot_messages WHERE session_id = ?1", [id])
         .map_err(|e| CommandError::DbError(e.to_string()))?;
     // work_items 随会话走：work_items 全仓无 DELETE、无解除命令，failed 行
@@ -275,12 +275,12 @@ pub fn bot_session_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> Co
     // 2s watcher 见到终态即停工具循环。
     //
     // 行留着不删——runner 收尾还要读它（删了 finalize 找不到行）。
-    let live = crate::db::subagents::load_live_subagents_by_session(&tx, id)
+    let live = crate::db::subagents::load_live_subagents_by_session(tx, id)
         .map_err(CommandError::DbError)?;
     let now = crate::db::now_ms();
     for row in live {
         crate::db::subagents::update_subagent_status(
-            &tx,
+            tx,
             &row.id,
             crate::db::subagents::SubagentStatus::Cancelled,
             now,
@@ -290,12 +290,159 @@ pub fn bot_session_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> Co
     }
     tx.execute("DELETE FROM bot_sessions WHERE id = ?1", [id])
         .map_err(|e| CommandError::DbError(e.to_string()))?;
+    Ok(())
+}
+
+pub fn bot_session_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> CommandResult<()> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    delete_session_rows(&tx, id)?;
     tx.commit()
         .map_err(|e| CommandError::DbError(e.to_string()))?;
     // 会话激活的休眠工具组随会话回收：进程级 HashMap 按会话号累积，无删除路径
     // 就只增不减（开关默认关不显，开了才见堆积）
     crate::bot::registry::groups::deactivate_session_groups(id);
     Ok(())
+}
+
+/// 语音记录单条删除（只在会话确实是 `session_kind='voice'` 时执行完整会话级联）
+pub fn voice_record_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> CommandResult<()> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT session_kind FROM bot_sessions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    if kind.as_deref() != Some("voice") {
+        return Err(CommandError::InvalidArgument {
+            field: "id".into(),
+            value: id.to_string(),
+            reason: "语音记录不存在".into(),
+        });
+    }
+    bot_session_delete_inner(conn, id)
+}
+
+/// 所有语音会话 id（按主键顺序，供清空与在途检查共用）
+fn voice_session_ids(conn: &rusqlite::Connection) -> CommandResult<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM bot_sessions WHERE session_kind = 'voice' ORDER BY id")
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CommandError::DbError(e.to_string()))
+}
+
+/// 全部语音记录删除（事务内一次性删除所有 `session_kind='voice'` 会话及其消息）
+pub fn voice_records_clear_inner(conn: &mut rusqlite::Connection) -> CommandResult<u64> {
+    let ids = voice_session_ids(conn)?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction()
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    for id in &ids {
+        delete_session_rows(&tx, id)?;
+    }
+    tx.commit()
+        .map_err(|e| CommandError::DbError(e.to_string()))?;
+    for id in &ids {
+        crate::bot::registry::groups::deactivate_session_groups(id);
+    }
+    Ok(ids.len() as u64)
+}
+
+/// 语音会话自动标题：只替换仍为默认占位标题的 `session_kind='voice'` 会话，
+/// 已有标题（首轮已命名或用户改名）保持不动。返回实际更新行数。
+pub fn set_voice_session_default_title_inner(
+    conn: &rusqlite::Connection,
+    id: &str,
+    default_title: &str,
+    title: &str,
+) -> Result<usize, String> {
+    conn.execute(
+        "UPDATE bot_sessions SET title = ?2 \
+         WHERE id = ?1 AND session_kind = 'voice' AND title = ?3",
+        rusqlite::params![id, title, default_title],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 删除单条语音记录（只允许 `session_kind='voice'`；语音回合执行中拒绝）
+#[tauri::command]
+pub async fn vc_voice_record_delete(app: AppHandle, id: String) -> CommandResult<()> {
+    if crate::vc::is_vc_session(Some(&id)) {
+        return Err(CommandError::VcBusy(
+            "语音回合进行中，结束后再删除这条记录".into(),
+        ));
+    }
+    let app_bg = app.clone();
+    let sid = id.clone();
+    async_runtime::spawn_blocking(move || {
+        let _g = crate::db::lock::lock_or_recover(
+            &super::DB_WRITE_LOCK,
+            "db::bot_sessions DB_WRITE_LOCK",
+        );
+        let mut conn = super::open_db(&app_bg)?;
+        voice_record_delete_inner(&mut conn, &sid)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("语音记录删除线程 join 失败：{e}")))??;
+    crate::vc::runner::forget_voice_session(&id);
+    crate::audit::write_event(
+        &app,
+        crate::audit::AuditLevel::Info,
+        "vc.voice_records_delete",
+        &[
+            ("scope", "single".to_string()),
+            ("session", id),
+            ("removed", "1".to_string()),
+            ("user", crate::ui::os_user()),
+        ],
+    );
+    Ok(())
+}
+
+/// 清空全部语音记录（有语音回合执行中时拒绝；返回删除条数）
+#[tauri::command]
+pub async fn vc_voice_records_clear(app: AppHandle) -> CommandResult<u64> {
+    let app_bg = app.clone();
+    let removed = async_runtime::spawn_blocking(move || {
+        let _g = crate::db::lock::lock_or_recover(
+            &super::DB_WRITE_LOCK,
+            "db::bot_sessions DB_WRITE_LOCK",
+        );
+        let mut conn = super::open_db(&app_bg)?;
+        let ids = voice_session_ids(&conn)?;
+        if ids.iter().any(|id| crate::vc::is_vc_session(Some(id))) {
+            return Err(CommandError::VcBusy(
+                "语音回合进行中，结束后再清空语音记录".into(),
+            ));
+        }
+        voice_records_clear_inner(&mut conn)
+    })
+    .await
+    .map_err(|e| CommandError::Internal(format!("语音记录清空线程 join 失败：{e}")))??;
+    crate::vc::runner::forget_voice_session_slot();
+    if removed > 0 {
+        crate::audit::write_event(
+            &app,
+            crate::audit::AuditLevel::Info,
+            "vc.voice_records_delete",
+            &[
+                ("scope", "all".to_string()),
+                ("removed", removed.to_string()),
+                ("user", crate::ui::os_user()),
+            ],
+        );
+    }
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -463,6 +610,40 @@ mod tests {
         assert!(body.contains("ORDER BY updated_at DESC"));
     }
 
+    /// 自动标题只替换仍为默认占位的语音会话：首轮命名后不再改，聊天会话不动
+    #[test]
+    fn default_voice_title_updates_once_and_only_voice_rows() {
+        let conn = mem_db();
+        let voice = bot_session_create_voice_inner(&conn, Some("语音操控".into())).unwrap();
+        let chat = bot_session_create_inner(&conn, Some("语音操控".into())).unwrap();
+        let n = set_voice_session_default_title_inner(&conn, &voice.id, "语音操控", "打开计算器")
+            .unwrap();
+        assert_eq!(n, 1, "默认标题的语音会话首轮应被命名");
+        let title = |id: &str| -> String {
+            conn.query_row("SELECT title FROM bot_sessions WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(title(&voice.id), "打开计算器");
+        let again =
+            set_voice_session_default_title_inner(&conn, &voice.id, "语音操控", "另一句").unwrap();
+        assert_eq!(again, 0, "已有标题不得被后续轮次覆盖");
+        assert_eq!(title(&voice.id), "打开计算器");
+        let chat_try =
+            set_voice_session_default_title_inner(&conn, &chat.id, "语音操控", "不该改").unwrap();
+        assert_eq!(chat_try, 0, "聊天会话不得被语音自动标题改写");
+        assert_eq!(title(&chat.id), "语音操控");
+    }
+
+    /// 语音记录删除/清空命令必须注册进 invoke_handler（漏注册前端调用直接报错）
+    #[test]
+    fn voice_record_delete_commands_are_registered() {
+        let startup = include_str!("../startup/commands.rs");
+        assert!(startup.contains("vc_voice_record_delete"));
+        assert!(startup.contains("vc_voice_records_clear"));
+    }
+
     /// 接线守卫：这四个会话命令不得是同步命令。
     ///
     /// Tauri v2 的同步命令在主线程执行，而 `open_db` 每次都跑全套 DDL + 迁移
@@ -473,6 +654,8 @@ mod tests {
         for name in [
             "bot_sessions_load",
             "vc_voice_sessions_load",
+            "vc_voice_record_delete",
+            "vc_voice_records_clear",
             "bot_session_create",
             "bot_session_rename",
         ] {

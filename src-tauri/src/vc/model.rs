@@ -4,9 +4,10 @@
 //!   主模型）；语音回合的模型覆盖解析仍在 `bot_model_loop::shell`，这里只负责
 //!   读写该配置项（配置写路径必须走 `update_config_file`，避免覆盖其它键与
 //!   并发丢更新）。
-//! - 视觉探针：首次使用某个模型看图前，发一张内置测试图（128×128 白底黑色
-//!   数字 7）并核对回答，判定它是否真的能看图；明确判定结果按
-//!   「协议|base_url|模型」进程内缓存，网络 / HTTP 失败不缓存。
+//! - 视觉探针：首次使用某个模型看图前，发两张内置测试图（128×128 的数字 7 与
+//!   数字 3）并核对回答，判定它是否真的能看图；明确判定结果按
+//!   「协议|base_url|模型」进程内缓存（可在设置页强制重测刷新），网络 / HTTP
+//!   失败不缓存。
 //! - 自动降级：语音回合带待附截图时先过 `decide_voice_shot`——判定不能看图
 //!   或探针失败则不注入截图、给模型补一句降级说明，并广播 `vc-vision-fallback`
 //!   让浮窗胶囊说明。模型配置解析失败时保持原行为（仍按原链路附图），避免
@@ -22,14 +23,20 @@ use tauri::AppHandle;
 use crate::bot::ApiProvider;
 use crate::error::{CommandError, CommandResult};
 
-/// 内置测试图（白底黑色数字 7，128×128 PNG）
-const PROBE_IMAGE_PNG: &[u8] = include_bytes!("probe_image.png");
-/// 探针提问：只要数字，答复可机械判定
-const PROBE_PROMPT: &str = "请只回答图片中的数字（只输出数字）。";
+/// 内置测试图（128×128 PNG）：左图白底黑色数字 7，右图浅蓝底黑色数字 3
+const PROBE_IMAGES: &[&[u8]] = &[
+    include_bytes!("probe_image.png"),
+    include_bytes!("probe_image_alt.png"),
+];
+/// 探针提问：按顺序只输出两个数字，答复可机械判定
+const PROBE_PROMPT: &str =
+    "请按从左到右的顺序回答这两张图片中的数字，只输出两个数字，用英文逗号分隔（不要写“第几张”）。";
 /// 探针输出预算：短答复足够
 const PROBE_MAX_TOKENS: u32 = 64;
 /// 探针单次请求超时（秒）
-const PROBE_TIMEOUT_SECS: u64 = 25;
+const PROBE_TIMEOUT_SECS: u64 = 8;
+/// 探针期望的两张图数字（按顺序）
+const PROBE_EXPECTED_DIGITS: [&str; 2] = ["7", "3"];
 
 /// 视觉能力判定结果（明确判定才会进缓存）
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,8 +249,46 @@ fn probe_cache_key(provider: ApiProvider, base_url: &str, model: &str) -> String
     )
 }
 
-/// 模型回复 → 能力判定（纯函数）：先认拒绝词（「无法 / 看不到 / cannot」等），
-/// 再看是否答出数字 7（ASCII 或中文「七」）；其余按未能识别处理
+/// 从探针回复里提取数字序列（纯函数）：ASCII 数字按连续串读，中文数字逐字
+/// 映射；其余字符忽略（分隔符、标点、题号说明文字不入数字序列）。
+fn extract_probe_digits(reply: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ascii_run = String::new();
+    let flush = |run: &mut String, out: &mut Vec<String>| {
+        if !run.is_empty() {
+            out.push(std::mem::take(run));
+        }
+    };
+    for ch in reply.chars() {
+        if ch.is_ascii_digit() {
+            ascii_run.push(ch);
+            continue;
+        }
+        flush(&mut ascii_run, &mut out);
+        let cn = match ch {
+            '零' | '〇' => Some("0"),
+            '一' => Some("1"),
+            '二' | '两' => Some("2"),
+            '三' => Some("3"),
+            '四' => Some("4"),
+            '五' => Some("5"),
+            '六' => Some("6"),
+            '七' => Some("7"),
+            '八' => Some("8"),
+            '九' => Some("9"),
+            _ => None,
+        };
+        if let Some(d) = cn {
+            out.push(d.to_string());
+        }
+    }
+    flush(&mut ascii_run, &mut out);
+    out
+}
+
+/// 模型回复 → 能力判定（纯函数）：先认拒绝/否定词（「无法 / 看不到 / 不是 /
+/// 没有 / cannot」等），再要求按顺序答出两张测试图的数字 7、3（ASCII 或中文
+/// 数字）；多答、少答、答错或空回复都按未能识别处理
 pub(crate) fn parse_vision_reply(reply: &str) -> VisionVerdict {
     const REFUSAL_MARKERS: &[&str] = &[
         "无法",
@@ -252,19 +297,30 @@ pub(crate) fn parse_vision_reply(reply: &str) -> VisionVerdict {
         "看不见",
         "没法",
         "不支持",
-        "没有图",
+        "没有",
         "未提供",
         "读取不了",
         "打不开",
+        "看不出",
+        "不是",
+        "不确定",
+        "不清楚",
+        "无法查看",
+        "无法识别",
         "cannot",
         "can not",
         "can't",
         "unable",
         "not support",
         "no image",
+        "no picture",
         "don't see",
         "do not see",
         "not see",
+        "is not",
+        "isn't",
+        "unsure",
+        "uncertain",
     ];
     let trimmed = reply.trim();
     let lower = trimmed.to_lowercase();
@@ -277,10 +333,16 @@ pub(crate) fn parse_vision_reply(reply: &str) -> VisionVerdict {
             ),
         };
     }
-    if trimmed.chars().any(|c| c == '7' || c == '七') {
+    let digits = extract_probe_digits(&lower);
+    let matches = digits.len() == PROBE_EXPECTED_DIGITS.len()
+        && digits
+            .iter()
+            .zip(PROBE_EXPECTED_DIGITS.iter())
+            .all(|(got, want)| got == want);
+    if matches {
         return VisionVerdict {
             sees_image: true,
-            detail: "模型能看图（识别出测试图里的数字 7）".into(),
+            detail: "模型能看图（两张测试图的数字 7、3 都识别正确）".into(),
         };
     }
     let snippet = if trimmed.is_empty() {
@@ -328,16 +390,20 @@ fn extract_anthropic_text(v: &Value) -> Option<String> {
 
 /// 发一次探针请求并取回模型文本（不读写缓存，不写审计）
 async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
-    let data_url = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(PROBE_IMAGE_PNG)
-    );
+    let mut content = vec![serde_json::json!({"type": "text", "text": PROBE_PROMPT})];
+    for png in PROBE_IMAGES {
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        content.push(serde_json::json!({
+            "type": "image_url",
+            "image_url": {"url": data_url},
+        }));
+    }
     let msgs = vec![serde_json::json!({
         "role": "user",
-        "content": [
-            {"type": "text", "text": PROBE_PROMPT},
-            {"type": "image_url", "image_url": {"url": data_url}},
-        ],
+        "content": content,
     })];
     let is_anthropic = target.provider == ApiProvider::Anthropic;
     let (url, body) = if is_anthropic {
@@ -407,21 +473,23 @@ async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
     }
 }
 
-/// 探针（带缓存）：命中缓存直接返回；未命中发请求并解析，成功判定写入缓存。
-/// 请求失败不写缓存（下次重试）。
-async fn probe_target_cached(target: &ProbeTarget) -> Result<ProbeOutcome, String> {
+/// 探针（带缓存，`force` 时忽略缓存重测）：命中缓存直接返回；未命中或强制
+/// 重测时发请求并解析，成功判定写入/覆盖缓存。请求失败不写缓存（下次重试）。
+async fn probe_target_cached(target: &ProbeTarget, force: bool) -> Result<ProbeOutcome, String> {
     let key = probe_cache_key(target.provider, &target.base_url, &target.model);
-    let cached = probe_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&key)
-        .cloned();
-    if let Some(verdict) = cached {
-        return Ok(ProbeOutcome {
-            verdict,
-            model: target.model.clone(),
-            cached: true,
-        });
+    if !force {
+        let cached = probe_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(verdict) = cached {
+            return Ok(ProbeOutcome {
+                verdict,
+                model: target.model.clone(),
+                cached: true,
+            });
+        }
     }
     let reply = call_probe_model(target).await?;
     let verdict = parse_vision_reply(&reply);
@@ -503,8 +571,9 @@ async fn probe_with_audit<R: tauri::Runtime>(
     app: &AppHandle<R>,
     target: &ProbeTarget,
     source: &str,
+    force: bool,
 ) -> Result<ProbeOutcome, String> {
-    match probe_target_cached(target).await {
+    match probe_target_cached(target, force).await {
         Ok(out) => {
             crate::audit::write_event(
                 app,
@@ -536,12 +605,15 @@ async fn probe_with_audit<R: tauri::Runtime>(
     }
 }
 
-/// 手动视觉探针命令：`model_id` 为空 = 主模型/跟随主模型
+/// 手动视觉探针命令：`model_id` 为空 = 主模型/跟随主模型；`force` 为真时
+/// 忽略缓存重新探测（设置页「测试视觉能力」走强制重测）
 #[tauri::command]
 pub async fn vc_probe_model(
     app: AppHandle,
     model_id: Option<String>,
+    force: Option<bool>,
 ) -> CommandResult<ProbeResult> {
+    let force = force.unwrap_or(false);
     let entry_id = model_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -555,7 +627,7 @@ pub async fn vc_probe_model(
     })
     .await
     .map_err(|e| CommandError::Internal(format!("视觉探针目标解析任务失败：{e}")))??;
-    match probe_with_audit(&app, &target, "manual").await {
+    match probe_with_audit(&app, &target, "manual", force).await {
         Ok(out) => Ok(ProbeResult {
             sees_image: out.verdict.sees_image,
             detail: out.verdict.detail,
@@ -601,6 +673,13 @@ pub(crate) fn clear_session_shot_decision(session_id: &str) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(session_id);
+}
+
+/// 语音会话当前是否已判定为不能看图（非语音会话/未判定返回 false）：
+/// 模型循环据此丢弃任何工具附图，避免 text-only 模型收到图片报错
+pub(crate) fn voice_vision_blocked(session_id: Option<&str>) -> bool {
+    session_id.is_some_and(|sid| crate::vc::is_vc_session(Some(sid)))
+        && cached_session_decision(session_id).is_some_and(|d| !d.attach)
 }
 
 fn verdict_decision(verdict: &VisionVerdict, model: &str) -> ShotDecision {
@@ -669,7 +748,7 @@ pub(crate) async fn decide_voice_shot<R: tauri::Runtime>(
             Ok(Some(target)) => target,
             _ => return ShotDecision::attach(),
         };
-        match probe_with_audit(app, &target, "auto").await {
+        match probe_with_audit(app, &target, "auto", false).await {
             Ok(out) => {
                 let decision = verdict_decision(&out.verdict, &target.model);
                 if let Some(detail) = decision.detail.as_deref() {
@@ -758,24 +837,42 @@ mod tests {
         }
     }
 
-    /// 回复解析：答出 7 / 七判能看；拒绝词优先判否定（即使顺带提了 7）；
-    /// 答错或空回复判否定
+    /// 回复解析：必须按顺序答出 7、3（ASCII 或中文）；拒绝/否定词优先判否定
+    /// （即使顺带提了正确答案）；只答一个、答错、多答题号或空回复都判否定
     #[test]
     fn parse_vision_reply_handles_sees_refusals_and_wrong_answers() {
-        assert!(parse_vision_reply("7").sees_image);
-        assert!(parse_vision_reply("图片里的数字是七").sees_image);
-        assert!(parse_vision_reply("The number in the image is 7.").sees_image);
+        assert!(parse_vision_reply("7,3").sees_image);
+        assert!(parse_vision_reply("7，3").sees_image);
+        assert!(parse_vision_reply("图片里的数字是七和三").sees_image);
+        assert!(parse_vision_reply("The numbers in the images are 7 and 3.").sees_image);
 
         let refused = parse_vision_reply("抱歉，我无法查看图片");
         assert!(!refused.sees_image);
         assert!(refused.detail.contains("无法查看图片"));
-        assert!(!parse_vision_reply("I cannot see images, maybe 7").sees_image);
+        assert!(!parse_vision_reply("I cannot see images, maybe 7,3").sees_image);
         assert!(!parse_vision_reply("I'm unable to view pictures").sees_image);
         assert!(!parse_vision_reply("图片里没有内容").sees_image);
+        assert!(
+            !parse_vision_reply("图片里不是数字 7").sees_image,
+            "否定句不能因为含 7 被误判为能看图"
+        );
+        assert!(
+            !parse_vision_reply("画面上没有 7").sees_image,
+            "否定句不能因为含 7 被误判为能看图"
+        );
 
         let wrong = parse_vision_reply("1");
         assert!(!wrong.sees_image);
         assert!(wrong.detail.contains("未能识别"));
+        assert!(
+            !parse_vision_reply("7").sees_image,
+            "只答出一个数字不足以判定能看图"
+        );
+        assert!(
+            !parse_vision_reply("第1张是7，第2张是3").sees_image,
+            "题号等额外数字会被当作多答，拒绝判定"
+        );
+        assert!(!parse_vision_reply("3,7").sees_image, "顺序错误同样判否定");
         let empty = parse_vision_reply("   ");
         assert!(!empty.sees_image);
         assert!(empty.detail.contains("空回复"));
@@ -860,14 +957,16 @@ mod tests {
     /// 二次调用命中缓存（不再发请求，桩线程只收一份）
     #[tokio::test]
     async fn openai_probe_reads_reply_and_caches_verdict() {
-        let (base, handle) = spawn_stub(200, r#"{"choices":[{"message":{"content":"7"}}]}"#);
+        let (base, handle) = spawn_stub(200, r#"{"choices":[{"message":{"content":"7,3"}}]}"#);
         let target = ProbeTarget {
             base_url: format!("{base}/v1"),
             model: "probe-model-openai".into(),
             provider: ApiProvider::Openai,
             api_key: "sk-test".into(),
         };
-        let first = probe_target_cached(&target).await.expect("探针应成功");
+        let first = probe_target_cached(&target, false)
+            .await
+            .expect("探针应成功");
         assert!(first.verdict.sees_image);
         assert!(!first.cached);
         assert_eq!(first.model, "probe-model-openai");
@@ -881,12 +980,61 @@ mod tests {
             .expect("多模态数组");
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[2]["type"], "image_url");
         let image_url = content[1]["image_url"]["url"].as_str().expect("data url");
+        let image_url_2 = content[2]["image_url"]["url"].as_str().expect("data url");
         assert!(image_url.starts_with("data:image/png;base64,"));
+        assert!(image_url_2.starts_with("data:image/png;base64,"));
+        assert_ne!(image_url, image_url_2, "两张测试图必须不同");
 
-        let second = probe_target_cached(&target).await.expect("缓存命中应成功");
+        let second = probe_target_cached(&target, false)
+            .await
+            .expect("缓存命中应成功");
         assert!(second.verdict.sees_image);
         assert!(second.cached, "第二次调用必须命中缓存");
+    }
+
+    /// 强制重测忽略缓存并覆盖为新判定；随后普通调用命中新缓存
+    #[tokio::test]
+    async fn forced_probe_refreshes_cached_verdict() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for body in [
+                r#"{"choices":[{"message":{"content":"无法识别"}}]}"#,
+                r#"{"choices":[{"message":{"content":"7,3"}}]}"#,
+            ] {
+                let mut req = server.recv().unwrap();
+                let mut raw = String::new();
+                req.as_reader().read_to_string(&mut raw).unwrap();
+                req.respond(tiny_http::Response::from_string(body).with_status_code(200))
+                    .unwrap();
+            }
+        });
+        let target = ProbeTarget {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: "probe-model-force".into(),
+            provider: ApiProvider::Openai,
+            api_key: String::new(),
+        };
+        let first = probe_target_cached(&target, false)
+            .await
+            .expect("首次探针应返回判定");
+        assert!(!first.verdict.sees_image);
+        assert!(!first.cached);
+
+        let refreshed = probe_target_cached(&target, true)
+            .await
+            .expect("强制重测应成功");
+        assert!(refreshed.verdict.sees_image, "强制重测必须覆盖旧缓存");
+        assert!(!refreshed.cached);
+
+        let cached = probe_target_cached(&target, false)
+            .await
+            .expect("缓存命中应成功");
+        assert!(cached.verdict.sees_image);
+        assert!(cached.cached);
+        handle.join().expect("stub 线程");
     }
 
     /// Anthropic 协议：走 /v1/messages 且图片转换为 base64 image 块；
@@ -895,7 +1043,7 @@ mod tests {
     async fn anthropic_probe_uses_messages_url_and_image_block() {
         let (base, handle) = spawn_stub(
             200,
-            r#"{"content":[{"type":"text","text":"图片中的数字是七"}]}"#,
+            r#"{"content":[{"type":"text","text":"图片中的数字是七和三"}]}"#,
         );
         let target = ProbeTarget {
             base_url: base.clone(),
@@ -903,7 +1051,9 @@ mod tests {
             provider: ApiProvider::Anthropic,
             api_key: "sk-ant-test".into(),
         };
-        let out = probe_target_cached(&target).await.expect("探针应成功");
+        let out = probe_target_cached(&target, false)
+            .await
+            .expect("探针应成功");
         assert!(out.verdict.sees_image);
         let (url, raw) = handle.join().expect("stub 线程");
         assert_eq!(url, "/v1/messages");
@@ -912,12 +1062,11 @@ mod tests {
         let blocks = sent["messages"][0]["content"]
             .as_array()
             .expect("内容块数组");
-        let image = blocks
-            .iter()
-            .find(|b| b["type"] == "image")
-            .expect("必须带 image 块");
-        assert_eq!(image["source"]["type"], "base64");
-        assert_eq!(image["source"]["media_type"], "image/png");
+        let images: Vec<_> = blocks.iter().filter(|b| b["type"] == "image").collect();
+        assert_eq!(images.len(), 2, "必须带两张测试图的 image 块");
+        assert_eq!(images[0]["source"]["type"], "base64");
+        assert_eq!(images[0]["source"]["media_type"], "image/png");
+        assert_eq!(images[1]["source"]["type"], "base64");
     }
 
     /// 上游 HTTP 失败：返回 Err 且不写缓存（连续两次都打桩，桩共用同一端口
@@ -944,9 +1093,9 @@ mod tests {
             provider: ApiProvider::Openai,
             api_key: String::new(),
         };
-        let first = probe_target_cached(&target).await.unwrap_err();
+        let first = probe_target_cached(&target, false).await.unwrap_err();
         assert!(first.contains("HTTP 400"), "错误应带状态码：{first}");
-        let second = probe_target_cached(&target).await.unwrap_err();
+        let second = probe_target_cached(&target, false).await.unwrap_err();
         assert!(second.contains("HTTP 400"), "失败不得进缓存，第二次应重试");
         handle.join().expect("stub 线程");
     }
@@ -991,6 +1140,30 @@ mod tests {
         assert!(cached_session_decision(Some(&sid)).is_none());
         remember_session_decision(None, &ShotDecision::attach());
         assert!(cached_session_decision(None).is_none(), "无会话不缓存");
+    }
+
+    /// 语音会话视觉降级判定：已缓存 attach=false 时对在册语音会话返回 true；
+    /// 非语音会话 / 未判定 / attach=true 返回 false
+    #[test]
+    fn voice_vision_blocked_only_reports_known_fallback_for_vc_session() {
+        let sid = format!("vc-vision-blocked-{}", std::process::id());
+        crate::vc::register_vc_session(&sid);
+        assert!(
+            !voice_vision_blocked(Some(&sid)),
+            "未判定前不阻断（由调用方决定是否探针）"
+        );
+        remember_session_decision(
+            Some(&sid),
+            &ShotDecision {
+                attach: false,
+                detail: Some("不能看图".into()),
+            },
+        );
+        assert!(voice_vision_blocked(Some(&sid)));
+        assert!(!voice_vision_blocked(None));
+        remember_session_decision(Some(&sid), &ShotDecision::attach());
+        assert!(!voice_vision_blocked(Some(&sid)));
+        crate::vc::unregister_vc_session(&sid);
     }
 
     /// 接线守卫：三条命令已注册、flow 在取走截图后调用决策并并入降级说明、

@@ -56,6 +56,40 @@ fn user_row_lands_with_client_id_and_event_echoes_it() {
         .find(|e| e.event == "bot-msg-upserted")
         .expect("用户行事件已广播");
     assert_eq!(ev.payload["msgId"], "cmid-1", "事件回显同 id");
+    assert_eq!(
+        ev.payload["sessionKind"], "chat",
+        "普通聊天会话事件标记 sessionKind=chat"
+    );
+}
+
+/// 语音会话的行事件标记 sessionKind=voice：语音记录页只认这类事件刷新，
+/// 聊天消息事件不再触发语音记录页无效 reload
+#[test]
+fn voice_session_row_event_marks_session_kind_voice() {
+    let app = test_handle();
+    warm_shared_db(&app);
+    let sid = format!("utx-voice-{}", uuid::Uuid::new_v4());
+    crate::vc::register_vc_session(&sid);
+    crate::bot::stream_log::begin(&sid);
+    tauri::async_runtime::block_on(user_turn_context(
+        &app,
+        Some(&sid),
+        "打开计算器",
+        "cmid-voice-1",
+        None,
+    ))
+    .expect("落行成功");
+    crate::vc::unregister_vc_session(&sid);
+    let replay = crate::bot::stream_log::replay(&sid, 0);
+    let ev = replay
+        .events
+        .iter()
+        .find(|e| e.event == "bot-msg-upserted")
+        .expect("语音会话用户行事件已广播");
+    assert_eq!(
+        ev.payload["sessionKind"], "voice",
+        "语音会话事件必须标记 sessionKind=voice"
+    );
 }
 
 /// 锚点⑩：上下文末条 = 刚落的用户行且原文照传——附件/引用块的解析是

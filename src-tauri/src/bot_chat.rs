@@ -239,24 +239,8 @@ pub(crate) async fn bot_chat_entry(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string);
-    // 本地命令快车道：整句命中「切换窗口 / 滚动」时直接走桌面工具，不调模型、
-    // 不读屏；未命中/目标不唯一回落正常语音回合（零副作用）。
-    if let (Some(turn_id), Some(sid)) = (voice_turn_id.as_deref(), session_id.as_deref()) {
-        if let Some(result) = crate::vc::fastpath::try_voice_fast_path(
-            app,
-            sid,
-            turn_id,
-            &content,
-            &client_msg_id,
-            refs_json.as_deref(),
-        )
-        .await?
-        {
-            return Ok(result);
-        }
-    }
-    // 执行停止守卫提前到会话守卫之后、语音上下文装配之前创建：同热键停止
-    // 从这一刻起就能生效，不再等屏幕上下文装配与主链路（语音回合另起超时看门狗）
+    // 执行停止守卫提前到会话守卫之后、快车道与语音上下文装配之前创建：
+    // 同热键停止从这一刻起就能生效，快车道与主链路都在守卫与看门狗之下
     let stop = StopGuard::new(app, true, session_id.clone());
     let _voice_timer = match (voice_turn_id.as_deref(), session_id.as_deref()) {
         (Some(_), Some(sid)) => Some(crate::bot::start_voice_turn_timer(
@@ -266,6 +250,23 @@ pub(crate) async fn bot_chat_entry(
         )),
         _ => None,
     };
+    // 本地命令快车道：整句命中「切换窗口 / 滚动」时经 dispatch 调用桌面工具，
+    // 不调模型、不读屏；未命中/目标不唯一回落正常语音回合（零副作用）。
+    if let (Some(turn_id), Some(sid)) = (voice_turn_id.as_deref(), session_id.as_deref()) {
+        if let Some(result) = crate::vc::fastpath::try_voice_fast_path(
+            app,
+            sid,
+            turn_id,
+            &content,
+            &client_msg_id,
+            refs_json.as_deref(),
+            &stop,
+        )
+        .await?
+        {
+            return Ok(result);
+        }
+    }
     // 语音回合：在会话守卫之后、用户行落库之前登记语音会话并装配屏幕上下文
     // （空转录 / UI 自动化总开关未开直接拒绝，零落库；没有外部前台窗口时跳过
     // 屏幕上下文并照常继续）。
@@ -483,6 +484,11 @@ pub(crate) fn emit_row_upserted<R: tauri::Runtime>(
     session_id: Option<&str>,
     row: &crate::db::BotMsgRow,
 ) {
+    let session_kind = if crate::vc::is_vc_session(session_id) {
+        "voice"
+    } else {
+        "chat"
+    };
     let payload = serde_json::json!({
         "msgId": row.msg_id,
         "role": row.role,
@@ -493,6 +499,7 @@ pub(crate) fn emit_row_upserted<R: tauri::Runtime>(
         "fileChangesJson": row.file_changes_json,
         "turnStatus": row.turn_status,
         "traceId": row.trace_id,
+        "sessionKind": session_kind,
     });
     crate::bot::stream_log::emit_recorded(app, session_id, "bot-msg-upserted", payload);
 }

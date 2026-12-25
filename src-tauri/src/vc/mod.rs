@@ -2,8 +2,9 @@
 //!
 //! 设计与依据见 `docs/VOICE-CONTROL-DESIGN-2026-12-23.md`（两档交互：按住说话 /
 //! 免提会话；不常听、不直播屏幕）。模块分四层：
-//! - 本文件：语音会话的进程级登记 + 改动类动作预算——会话在册时，桌面工具按
-//!   「语音会话口径」过闸（不可逆动作一律确认、范围收紧、预算收紧）；
+//! - 本文件：语音会话的进程级登记 + 回合预算（改动类动作 / 动作截图 / 转交
+//!   次数）——会话在册时，桌面工具按「语音会话口径」过闸（不可逆动作一律
+//!   确认、范围收紧、预算收紧）；
 //! - `policy.rs`：纯函数内核（不可逆动作词表、确认口径）；
 //! - `scope.rs`：语音会话的工具范围（纯函数）；
 //! - `context.rs` / `runner.rs`：屏幕上下文装配与一轮指令的发起。
@@ -59,6 +60,10 @@ pub fn unregister_vc_session(session_id: &str) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(session_id);
+    handoff_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(session_id);
     crate::vc::model::clear_session_shot_decision(session_id);
 }
 
@@ -87,6 +92,10 @@ pub fn reset_turn_budget(session_id: &str) {
         .expect("语音会话预算锁")
         .insert(session_id.to_string(), 0);
     action_shot_counts()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(session_id.to_string(), 0);
+    handoff_counts()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(session_id.to_string(), 0);
@@ -154,6 +163,48 @@ pub fn consume_mutating(session_id: Option<&str>) -> Result<(), String> {
             "语音会话的改动类动作预算（{} 个）已用完：一轮指令最多执行这么多点击 / 输入 / 按键。\
              如确有需要，请让用户重新下一条指令。",
             crate::bot::constants::VC_MAX_MUTATING_ACTIONS
+        ));
+    }
+    *used += 1;
+    Ok(())
+}
+
+// ── 转交聊天助手预算（每轮次数上限）───────────────────────────────────────
+
+/// 各语音会话本轮已转交聊天助手的次数（按会话记账；上限在 bot::constants）
+static VC_HANDOFF_COUNTS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+
+fn handoff_counts() -> &'static Mutex<HashMap<String, u32>> {
+    VC_HANDOFF_COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 本轮转交聊天助手是否还有额度（只查询不消费；非语音会话恒 true）
+pub fn handoff_available(session_id: Option<&str>) -> bool {
+    let Some(sid) = session_id else {
+        return true;
+    };
+    if !is_vc_session(Some(sid)) {
+        return true;
+    }
+    let m = handoff_counts().lock().unwrap_or_else(|p| p.into_inner());
+    m.get(sid).copied().unwrap_or(0) < crate::bot::constants::VC_MAX_HANDOFFS_PER_TURN
+}
+
+/// 记一次转交聊天助手；超每轮上限返回 Err。非语音会话（None / 未登记）
+/// 不计数、恒放行。
+pub fn consume_handoff(session_id: Option<&str>) -> Result<(), String> {
+    let Some(sid) = session_id else {
+        return Ok(());
+    };
+    if !is_vc_session(Some(sid)) {
+        return Ok(());
+    }
+    let mut m = handoff_counts().lock().unwrap_or_else(|p| p.into_inner());
+    let used = m.entry(sid.to_string()).or_insert(0);
+    if *used >= crate::bot::constants::VC_MAX_HANDOFFS_PER_TURN {
+        return Err(format!(
+            "本轮语音指令最多转交聊天助手 {} 次，已达上限：请让用户重新下一条指令。",
+            crate::bot::constants::VC_MAX_HANDOFFS_PER_TURN
         ));
     }
     *used += 1;
@@ -252,6 +303,42 @@ mod tests {
         assert!(consume_action_shot(None).is_ok());
         assert!(action_shot_available(Some("vc-never-registered")));
         assert!(consume_action_shot(Some("vc-never-registered")).is_ok());
+    }
+
+    /// 转交聊天助手预算：每轮上限内放行并计数，超限拒绝；重置清零；注销清账；
+    /// 非语音会话恒放行不计数
+    #[test]
+    fn handoff_budget_enforces_and_resets() {
+        let sid = format!("vc-handoff-budget-{}", std::process::id());
+        register_vc_session(&sid);
+        reset_turn_budget(&sid);
+        let max = crate::bot::constants::VC_MAX_HANDOFFS_PER_TURN;
+        for i in 0..max {
+            assert!(
+                handoff_available(Some(&sid)),
+                "第 {} 次转交之前必须还有额度",
+                i + 1
+            );
+            assert!(
+                consume_handoff(Some(&sid)).is_ok(),
+                "第 {} 次转交在上限内必须放行",
+                i + 1
+            );
+        }
+        assert!(!handoff_available(Some(&sid)), "用满后不得再转交");
+        assert!(consume_handoff(Some(&sid)).is_err(), "超出每轮上限必须拒绝");
+        reset_turn_budget(&sid);
+        assert!(handoff_available(Some(&sid)), "新一轮清零后恢复额度");
+        assert!(consume_handoff(Some(&sid)).is_ok());
+        unregister_vc_session(&sid);
+        register_vc_session(&sid);
+        assert!(handoff_available(Some(&sid)), "注销必须清掉转交计数");
+        unregister_vc_session(&sid);
+
+        assert!(handoff_available(None));
+        assert!(consume_handoff(None).is_ok());
+        assert!(handoff_available(Some("vc-never-registered")));
+        assert!(consume_handoff(Some("vc-never-registered")).is_ok());
     }
 
     /// 接线守卫：三个改动类工具必须真的消费预算（确认过了才计）。定义了没人调

@@ -835,7 +835,7 @@ describe("VoiceControlSection", () => {
             seesImage: false,
             detail: "模型回复无法查看图片：无法查看",
             model: "old-1",
-            cached: true,
+            cached: false,
           };
         }
         return null;
@@ -868,13 +868,15 @@ describe("VoiceControlSection", () => {
       expect(
         calls.some(
           (c) =>
-            c.cmd === "vc_probe_model" && c.args?.modelId === "m-vision",
+            c.cmd === "vc_probe_model" &&
+            c.args?.modelId === "m-vision" &&
+            c.args?.force === true,
         ),
       ).toBe(true),
     );
     expect(
       await screen.findByText(
-        "不能看图：模型回复无法查看图片：无法查看（缓存）",
+        "不能看图：模型回复无法查看图片：无法查看",
       ),
     ).toBeInTheDocument();
   });

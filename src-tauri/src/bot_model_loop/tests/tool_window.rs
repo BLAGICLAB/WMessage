@@ -3,8 +3,8 @@
 //! 四件验收对应四个用例：触发裁剪、护栏不越界、桩子可召回、未超阈值零改写。
 
 use crate::bot_model_loop::{
-    apply_tool_window, compact_before_round, tool_result_chars, ModelLoopDeps,
-    TOOL_WINDOW_KEEP_RECENT, TOOL_WINDOW_TRIGGER_CHARS,
+    apply_tool_window, compact_before_round, prune_old_tool_images, tool_result_chars,
+    ModelLoopDeps, TOOL_IMAGE_NOTE, TOOL_WINDOW_KEEP_RECENT, TOOL_WINDOW_TRIGGER_CHARS,
 };
 use crate::bot_slash::StopGuard;
 
@@ -263,4 +263,42 @@ fn encode_tool_images_handles_paths_and_inline_pngs() {
         .unwrap();
     assert!(url.starts_with("data:image/png;base64,"), "url: {url}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 轮内工具截图裁剪：只保留最近 N 条工具附图消息，旧图换成占位文本；
+/// 聊天历史用户自带的图片附件不得被误裁。
+#[test]
+fn prune_old_tool_images_keeps_latest_and_spares_history_attachments() {
+    let history_attachment = serde_json::json!({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "用户上传的截图"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,HISTORY"}}
+        ]
+    });
+    let tool_image = || {
+        serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": TOOL_IMAGE_NOTE},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,TOOL"}}
+            ]
+        })
+    };
+    let mut msgs = vec![history_attachment.clone()];
+    for _ in 0..3 {
+        msgs.push(tool_image());
+    }
+    prune_old_tool_images(&mut msgs, 2);
+    assert_eq!(
+        msgs[0], history_attachment,
+        "聊天历史附件不是工具附图，必须原样保留"
+    );
+    assert_eq!(msgs[1]["content"], "〔较早的工具截图已省略，避免重复发送〕");
+    assert!(msgs[2]["content"].is_array(), "最近第 1 张工具图保留");
+    assert!(msgs[3]["content"].is_array(), "最近第 2 张工具图保留");
+    // 未超过保留数时零改写
+    let before = msgs.clone();
+    prune_old_tool_images(&mut msgs, 2);
+    assert_eq!(msgs, before);
 }

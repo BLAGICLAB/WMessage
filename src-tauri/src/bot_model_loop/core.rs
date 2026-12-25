@@ -18,6 +18,55 @@ use crate::bot_skills::skill_exit_body;
 use crate::bot_slash::StopGuard;
 use crate::error::CommandError;
 
+/// 工具结果附图消息的固定首段文本：只用来识别本轮模型循环注入的附图消息，
+/// 不碰聊天历史里用户自带的图片附件
+pub(crate) const TOOL_IMAGE_NOTE: &str =
+    "〔系统附图〕以上工具返回了截图，请直接用视觉能力读取图片内容。";
+/// 被裁掉的旧工具截图占位文本
+const TOOL_IMAGE_OMITTED: &str = "〔较早的工具截图已省略，避免重复发送〕";
+/// 本轮模型循环里最多保留的最近工具截图消息数：旧图替换成占位文本，
+/// 防止多轮动作截图在后续轮次反复重发导致 token/成本线性膨胀
+const MAX_LOOP_TOOL_IMAGE_MESSAGES: usize = 2;
+
+/// 该消息是否是本轮模型循环注入的工具截图消息（role=user + 固定系统附图
+/// 首段 + 图片块）；聊天历史用户附件不会命中固定首段
+fn is_tool_image_message(msg: &serde_json::Value) -> bool {
+    if msg.get("role").and_then(|r| r.as_str()) != Some("user") {
+        return false;
+    }
+    let Some(parts) = msg.get("content").and_then(|c| c.as_array()) else {
+        return false;
+    };
+    let is_marker = parts.first().is_some_and(|p| {
+        p.get("type").and_then(|t| t.as_str()) == Some("text")
+            && p.get("text").and_then(|t| t.as_str()) == Some(TOOL_IMAGE_NOTE)
+    });
+    is_marker
+        && parts
+            .iter()
+            .any(|p| p.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+}
+
+/// 只保留最近 `keep` 条工具截图消息，更早的替换成纯文本占位。
+pub(crate) fn prune_old_tool_images(msgs: &mut [serde_json::Value], keep: usize) {
+    let idxs: Vec<usize> = msgs
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| is_tool_image_message(m))
+        .map(|(i, _)| i)
+        .collect();
+    if idxs.len() <= keep {
+        return;
+    }
+    let cut = idxs.len() - keep;
+    for &idx in &idxs[..cut] {
+        msgs[idx] = serde_json::json!({
+            "role": "user",
+            "content": TOOL_IMAGE_OMITTED,
+        });
+    }
+}
+
 /// 工具结果附图编码：路径图（screenshot 等落盘产物）与内存 PNG（语音动作后
 /// 反馈）统一转成 image_url part；读取失败/超限的条目返回 None 由调用方跳过。
 pub(super) fn encode_tool_images(
@@ -1019,6 +1068,11 @@ where
         // 把 /stop 守卫透传给 execute_tool，run_python 在途可中断；
         // turn + tool_call_id 一并下传，工具审计可按轮回放（见 bot::ToolCallTrace）
         let t_tool = std::time::Instant::now();
+        // 语音会话的识别文本脱敏值：测试 / 决策仍用原始 args，所有审计与
+        // 持久化 / 前端事件面用脱敏后的入参
+        let voice_args = crate::vc::is_vc_session(stop.session_id())
+            .then(|| crate::bot::dispatch::redact_voice_args(name, args));
+        let sink_args = voice_args.as_deref().unwrap_or(args);
         // 工具执行段的活体信号：bot-tool 只说明「要调了」，bot-tool-done 要等
         // 工具返回——中间这段（run_python 默认 120s 上限 600s、MCP 600s）此前
         // 零事件，UI 只有一个静态「…」。补一条 running 事件让前端起计时与 spinner。
@@ -1028,10 +1082,10 @@ where
                 "id": id, "name": name,
                 // sink 面同源裁剪（http_request/fetch_url 的 URL 凭据段/查询串）：
                 // 本事件经 turn_record 落 sqlite、前端也拿它显示——与 bot.log 审计行同口径
-                "args_preview": crate::bot::dispatch::sink_args_preview(name, args),
+                "args_preview": crate::bot::dispatch::sink_args_preview(name, sink_args),
             }),
         );
-        let tool_outcome = execute_tool(
+        let mut tool_outcome = execute_tool(
             name.clone(),
             args.clone(),
             crate::bot::ToolCallTrace {
@@ -1040,6 +1094,29 @@ where
             },
         )
         .await;
+        // 语音会话已判定不能看图：任何工具附图都在这里丢弃并告知模型，
+        // 避免 text-only 模型收到图片报错 / 浪费编码；screenshot 工具本体
+        // 已在采集前按会话决策拒绝，这里是统一兜底
+        let has_tool_images = !tool_outcome.images.is_empty()
+            || tool_outcome
+                .inline_images
+                .as_ref()
+                .is_some_and(|v| !v.is_empty());
+        if has_tool_images && crate::vc::model::voice_vision_blocked(stop.session_id()) {
+            tool_outcome.images.clear();
+            tool_outcome.inline_images = None;
+            tool_outcome
+                .text
+                .push_str("\n〔视觉降级〕当前模型不能看图，本次工具截图未附；请只依据文本继续。");
+            audit(
+                crate::audit::AuditLevel::Info,
+                "tool_image.skip",
+                vec![(
+                    "detail",
+                    "vision_fallback：语音会话已判定不能看图，工具附图已丢弃".to_string(),
+                )],
+            );
+        }
         let tool_ms = t_tool.elapsed().as_millis() as u64;
         let result = &tool_outcome.text;
         let refs = &tool_outcome.refs;
@@ -1113,7 +1190,7 @@ where
             // 结果文本里的「来源：」行/elicitation 回声都不得进持久化面。
             // args 走 sink_args_full（URL 型裁剪、其余 500 字）：前端「展开
             // 可看入参」按 500 字渲染，压到 80 字等于展示面持久退化
-            "args": crate::bot::dispatch::sink_args_full(name, args),
+            "args": crate::bot::dispatch::sink_args_full(name, sink_args),
             "result": crate::bot::dispatch::sink_result_text(
                 name,
                 &result.chars().take(2000).collect::<String>(),
@@ -1137,7 +1214,10 @@ where
             vec![
                 // 工具名是模型给的字符串：truncate_for_log = escape_for_log 别名（\n\r| 已转义），不可伪造日志行
                 ("tool", crate::bot::truncate_for_log(name, 60)),
-                ("args", crate::bot::dispatch::audit_args_for_log(name, args)),
+                (
+                    "args",
+                    crate::bot::dispatch::audit_args_for_log(name, sink_args),
+                ),
                 ("result", crate::bot::truncate_for_log(&result_for_log, 300)),
             ],
         );
@@ -1178,9 +1258,9 @@ where
         // OpenAI 协议 tool 消息只收文本，「工具后追加带图 user 消息」是官方视觉
         // 示例同款；Anthropic 转换器会把 [tool, user(图)] 合并成单条 user
         // [tool_result, image]（官方 tool_result 附图形态，满足严格交替）。
-        // 图片消息在本轮 msgs 驻留后续轮次：语音会话每轮动作截图有张数上限，
-        // 单次截图场景 token 可控，不做历史裁剪（循环内 msgs 生命周期只有一次
-        // 运行，与 bot_chat 附件跨轮「最后 3 条」裁剪不同源）。
+        // 图片消息会在后续轮次反复重发：只保留最近 MAX_LOOP_TOOL_IMAGE_MESSAGES
+        // 条工具截图（旧图替换成占位文本），避免多轮动作截图让成本线性膨胀；
+        // 历史里用户自带的图片附件不受影响。
         let inline_count = tool_outcome
             .inline_images
             .as_deref()
@@ -1189,7 +1269,7 @@ where
         if !tool_outcome.images.is_empty() || inline_count > 0 {
             let mut parts = vec![serde_json::json!({
                 "type": "text",
-                "text": "〔系统附图〕以上工具返回了截图，请直接用视觉能力读取图片内容。"
+                "text": TOOL_IMAGE_NOTE,
             })];
             // 单图至多 3MB（读文件 / 内存 PNG + base64）：与 bot_chat 附件链路
             // 同款包 spawn_blocking，防多图/并发会话把 async runtime 线程占死
@@ -1219,6 +1299,7 @@ where
             }
             if attached > 0 {
                 msgs.push(serde_json::json!({ "role": "user", "content": parts }));
+                prune_old_tool_images(msgs, MAX_LOOP_TOOL_IMAGE_MESSAGES);
             }
         }
     }

@@ -22,6 +22,9 @@ pub struct ToolCtx<'a> {
     pub stop: Option<&'a crate::bot_slash::StopGuard>,
     pub interactive: bool,
     pub session_id: Option<&'a str>,
+    /// 桌面动作后是否附树差分 / 截图反馈：模型循环调用为 true；
+    /// 本地命令快车道不调模型，置 false 避免无消费者的反馈开销
+    pub feedback: bool,
 }
 
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = ToolResult> + Send + 'a>>;

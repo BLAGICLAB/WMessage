@@ -1,13 +1,15 @@
 //! 语音操控本地命令快车道：高频、整句明确的指令在调模型之前直接执行。
 //!
 //! 识别出的转录先做整句匹配：命中「切换窗口 / 滚动」时不经模型循环、不读
-//! 屏幕树与截图，直接走既有桌面工具（同一套 UI 总开关 / 窗口闸 / 遮蔽名单 /
-//! 确认闸 / 审计），再按普通语音回合的顺序落行与广播事件——浮窗和语音记录页
-//! 无需特判。整句匹配不中、目标窗口找不到或有歧义时一律回落模型：宁可慢一点
-//! 让模型结合屏幕理解，也不猜着执行。
+//! 屏幕树与截图，经 dispatch 同一套钩子 / 规则闸 / 审计 / trace 调用既有桌面
+//! 工具（只关闭动作反馈——快车道不调模型，无需回灌差分与截图），再按普通语音
+//! 回合的顺序落行与广播事件——浮窗和语音记录页无需特判。整句匹配不中、目标
+//! 窗口找不到或有歧义时一律回落模型：宁可慢一点让模型结合屏幕理解，也不猜着
+//! 执行。
 //!
-//! 停止不在快车道里：按住热键或浮窗「停止」在录音之前就拦住了在途回合，
-//! 同样不调用模型。
+//! 停止与超时覆盖快车道：入口在尝试快车道之前就创建 StopGuard 与语音回合
+//! 超时看门狗；快车道在落行前检查停止标志（停止时不执行动作，回落模型循环
+//! 走标准停止出口），落行后若收到停止请求则跳过动作直接收尾。
 
 use tauri::AppHandle;
 
@@ -500,19 +502,27 @@ async fn write_row<R: tauri::Runtime>(
     Ok(())
 }
 
-/// 语音回合入口的本地命令尝试：返回 `Some` 表示已完成（不调模型），
-/// `None` 表示未命中可执行命令（回落正常语音模型回合，零副作用）。
-pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
+/// 快车道预检通过后的执行任务：动作与审计用的命令名。
+struct FastPathJob {
+    action: FastAction,
+    command_name: &'static str,
+}
+
+/// 快车道预检（runtime 泛型，MockRuntime 可直测）：整句解析 → 停止标志 →
+/// UI 总开关 → 规则闸 → 窗口枚举与目标解析 → 停止标志复查。
+/// 任一前置不满足都零副作用回落/报错；返回 `Some` 才进入落行与执行。
+async fn fast_path_preflight<R: tauri::Runtime>(
     app: &AppHandle<R>,
-    session_id: &str,
-    turn_id: &str,
     content: &str,
-    client_msg_id: &str,
-    refs_json: Option<&str>,
-) -> CommandResult<Option<crate::bot::BotChatResult>> {
+    stop: &crate::bot::StopGuard,
+) -> CommandResult<Option<FastPathJob>> {
     let Some(cmd) = parse_fast_command(content) else {
         return Ok(None);
     };
+    // 已收到停止：不产生任何副作用，回落正常语音回合走标准停止出口
+    if stop.stopped() {
+        return Ok(None);
+    }
     if !crate::ui::ui_enabled(app).await {
         return Err(CommandError::VcUiAutomationOff);
     }
@@ -530,8 +540,40 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
     let Some(action) = resolve_action(cmd, &windows) else {
         return Ok(None);
     };
+    // 等窗口枚举回来期间可能已收到停止：仍在落行前，保持零副作用回落
+    if stop.stopped() {
+        return Ok(None);
+    }
+    Ok(Some(FastPathJob {
+        action,
+        command_name,
+    }))
+}
+
+/// 语音回合入口的本地命令尝试：返回 `Some` 表示已完成（不调模型），
+/// `None` 表示未命中可执行命令（回落正常语音模型回合，零副作用）。
+/// dispatch 绑定 Wry AppHandle，故本入口与 bot_chat_entry 同为具体 runtime。
+pub(crate) async fn try_voice_fast_path(
+    app: &AppHandle,
+    session_id: &str,
+    turn_id: &str,
+    content: &str,
+    client_msg_id: &str,
+    refs_json: Option<&str>,
+    stop: &crate::bot::StopGuard,
+) -> CommandResult<Option<crate::bot::BotChatResult>> {
+    let Some(job) = fast_path_preflight(app, content, stop).await? else {
+        return Ok(None);
+    };
+    let FastPathJob {
+        action,
+        command_name,
+    } = job;
     let started = std::time::Instant::now();
     let _vc_guard = crate::vc::runner::begin_vc_fast_turn(app, session_id, content);
+    crate::vc::runner::retitle_voice_session(app, session_id, content)
+        .await
+        .map_err(CommandError::Internal)?;
     crate::voice::bind_tracked_turn(turn_id, session_id);
     let _fence = crate::voice::VoiceTurnFence::bind(turn_id, session_id);
     let mut voice_guard = crate::voice::VoiceTurnGuard::new(app.clone(), turn_id, session_id);
@@ -544,46 +586,63 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
         refs_json,
     )
     .await?;
-    let (reply, outcome) = match action {
-        FastAction::SwitchWindow(w) => {
-            let args = serde_json::json!({ "windowId": w.id }).to_string();
-            let res = crate::bot::tool_activate_window(app, &args, Some(session_id), false).await;
-            let outcome = status_label(res.status);
-            let text = if res.status.is_success() {
-                format!("已切换到「{}」（{}）", w.title, w.app)
-            } else {
-                res.text
-            };
-            (text, outcome)
-        }
-        FastAction::Scroll {
-            window,
-            direction,
-            lines,
-        } => {
-            let dir = match direction {
-                ScrollDirection::Up => "up",
-                ScrollDirection::Down => "down",
-            };
-            let args = serde_json::json!({
-                "windowId": window.id,
-                "direction": dir,
-                "lines": lines,
-            })
-            .to_string();
-            let res = crate::bot::tool_ui_scroll(app, &args, true, Some(session_id), false).await;
-            let outcome = status_label(res.status);
-            let text = if res.status.is_success() {
-                format!(
-                    "已{} {} 行（窗口「{}」）",
-                    if dir == "up" { "上滚" } else { "下滚" },
-                    lines,
-                    window.title
+    let trace = crate::bot::ToolCallTrace {
+        turn: None,
+        tool_call_id: Some(format!("fastpath-{turn_id}")),
+    };
+    let (reply, outcome) = if stop.stopped() {
+        ("⏹ 已停止".to_string(), "stopped")
+    } else {
+        match action {
+            FastAction::SwitchWindow(w) => {
+                let args = serde_json::json!({ "windowId": w.id }).to_string();
+                let res = crate::bot::execute_tool_fast_path(
+                    app,
+                    "activate_window",
+                    &args,
+                    Some(stop),
+                    &trace,
                 )
-            } else {
-                res.text
-            };
-            (text, outcome)
+                .await;
+                let outcome = status_label(res.status);
+                let text = if res.status.is_success() {
+                    format!("已切换到「{}」（{}）", w.title, w.app)
+                } else {
+                    res.text
+                };
+                (text, outcome)
+            }
+            FastAction::Scroll {
+                window,
+                direction,
+                lines,
+            } => {
+                let dir = match direction {
+                    ScrollDirection::Up => "up",
+                    ScrollDirection::Down => "down",
+                };
+                let args = serde_json::json!({
+                    "windowId": window.id,
+                    "direction": dir,
+                    "lines": lines,
+                })
+                .to_string();
+                let res =
+                    crate::bot::execute_tool_fast_path(app, "ui_scroll", &args, Some(stop), &trace)
+                        .await;
+                let outcome = status_label(res.status);
+                let text = if res.status.is_success() {
+                    format!(
+                        "已{} {} 行（窗口「{}」）",
+                        if dir == "up" { "上滚" } else { "下滚" },
+                        lines,
+                        window.title
+                    )
+                } else {
+                    res.text
+                };
+                (text, outcome)
+            }
         }
     };
     // 与正常回合同序：终态先广播（浮窗进入 done 等终稿），助手行随后补齐正文
@@ -776,7 +835,8 @@ mod tests {
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let sid = format!("vc-fast-none-{}", std::process::id());
-        let res = try_voice_fast_path(&handle, &sid, "turn-none", "帮我整理桌面", "m1", None).await;
+        let stop = crate::bot::StopGuard::new(&handle, true, Some(sid.clone()));
+        let res = fast_path_preflight(&handle, "帮我整理桌面", &stop).await;
         assert!(res.is_ok(), "未命中必须安静回落");
         assert!(res.unwrap().is_none());
         assert!(!crate::vc::is_vc_session(Some(&sid)));
@@ -793,7 +853,8 @@ mod tests {
         let dir = crate::paths::flags_dir(&handle);
         let _ = std::fs::remove_file(dir.join("ui-enabled.flag"));
         let sid = format!("vc-fast-uioff-{}", std::process::id());
-        let res = try_voice_fast_path(&handle, &sid, "turn-off", "往下滚", "m1", None).await;
+        let stop = crate::bot::StopGuard::new(&handle, true, Some(sid.clone()));
+        let res = fast_path_preflight(&handle, "往下滚", &stop).await;
         match res {
             Err(CommandError::VcUiAutomationOff) => {}
             Err(_) => panic!("UI 总开关未开必须按 VcUiAutomationOff 拒绝"),
@@ -802,19 +863,35 @@ mod tests {
         assert!(!crate::vc::is_vc_session(Some(&sid)));
     }
 
+    /// 停止标志已置位：快车道在落行前安静回落，不执行动作、不登记会话
+    #[tokio::test]
+    async fn stopped_turn_falls_back_without_side_effects() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let sid = format!("vc-fast-stopped-{}", std::process::id());
+        let stop = crate::bot::StopGuard::new(&handle, true, Some(sid.clone()));
+        stop.force_stop();
+        let res = fast_path_preflight(&handle, "往下滚", &stop).await;
+        assert!(res.is_ok());
+        assert!(res.unwrap().is_none(), "停止后必须回落正常语音回合");
+        assert!(!crate::vc::is_vc_session(Some(&sid)));
+    }
+
     #[test]
-    fn production_code_wires_fast_path_to_existing_tools_and_events() {
+    fn production_code_wires_fast_path_to_dispatch_gates_and_events() {
         let src = include_str!("fastpath.rs");
         let prod = src.split("#[cfg(test)]").next().expect("生产段");
         for needle in [
             "begin_vc_fast_turn",
+            "retitle_voice_session",
             "bind_tracked_turn",
             "VoiceTurnFence::bind",
             "VoiceTurnGuard::new",
             "finish_completed_unconditional",
             "emit_row_upserted",
-            "tool_activate_window",
-            "tool_ui_scroll",
+            "execute_tool_fast_path",
+            "ToolCallTrace",
+            "StopGuard",
             "vc.fast_path",
             "ui_enabled",
             "tool_rule_for",
@@ -822,6 +899,11 @@ mod tests {
         ] {
             assert!(prod.contains(needle), "快车道生产代码必须接线 {needle}");
         }
+        assert!(
+            !prod.contains("crate::bot::tool_activate_window(")
+                && !prod.contains("crate::bot::tool_ui_scroll("),
+            "快车道不得再直调桌面工具绕过 dispatch 钩子与审计"
+        );
         let chat = include_str!("../bot_chat.rs");
         let entry = chat
             .split("pub(crate) async fn bot_chat_entry(")
@@ -837,5 +919,12 @@ mod tests {
         );
         let guard = entry.find("ChatGuard::acquire").expect("会话守卫");
         assert!(guard < fast, "快车道必须在会话防重入守卫之后");
+        let stop = entry
+            .find("StopGuard::new")
+            .expect("bot_chat_entry 必须创建停止守卫");
+        assert!(
+            stop < fast,
+            "停止守卫与超时看门狗必须在快车道之前创建，快车道才受停止约束"
+        );
     }
 }

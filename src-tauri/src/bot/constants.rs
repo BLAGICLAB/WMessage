@@ -334,6 +334,11 @@ pub const SUBAGENT_STALL_TIMEOUT_SECS: u64 = 600;
 /// 调用安全网紧两个量级——跑飞了要能停。
 pub const VC_MAX_MUTATING_ACTIONS: u32 = 12;
 
+/// 语音会话一轮语音指令最多转交聊天助手的次数：转交会启动拥有完整聊天
+/// 工具面的后台会话，每轮只放行一次，防止语音回合连续转交绕过语音档
+/// 收窄的能力面。
+pub const VC_MAX_HANDOFFS_PER_TURN: u32 = 1;
+
 /// 语音会话一轮里动作后反馈截图最多附几张（含批量结束后的终帧）。
 /// 与单张字节上限一起把每轮视觉上下文的内存与 token 开销框住。
 pub const VC_MAX_ACTION_SHOTS_PER_TURN: u32 = 4;

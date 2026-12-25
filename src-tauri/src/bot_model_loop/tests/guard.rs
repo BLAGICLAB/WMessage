@@ -1066,7 +1066,7 @@ fn tool_in_flight_flip_tracks_event_names() {
 fn tool_events_route_args_and_result_through_sink() {
     let core = prod_src();
     assert!(
-        core.contains("\"args\": crate::bot::dispatch::sink_args_full(name, args)"),
+        core.contains("\"args\": crate::bot::dispatch::sink_args_full(name, sink_args)"),
         "bot-tool-done 的 args 必须走 sink_args_full（URL 型裁剪，其余 500 字）"
     );
     assert!(
@@ -1074,8 +1074,12 @@ fn tool_events_route_args_and_result_through_sink() {
         "bot-tool-done 的 result 必须走 sink_result_text"
     );
     assert!(
-        core.contains("\"args_preview\": crate::bot::dispatch::sink_args_preview(name, args)"),
+        core.contains("\"args_preview\": crate::bot::dispatch::sink_args_preview(name, sink_args)"),
         "bot-tool-running 的 args_preview 同口径（打断时以 running 行形态落库）"
+    );
+    assert!(
+        core.contains("redact_voice_args(name, args)"),
+        "语音会话的入参必须先经 redact_voice_args 再进工具事件"
     );
 }
 

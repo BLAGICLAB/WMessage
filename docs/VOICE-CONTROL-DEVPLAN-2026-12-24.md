@@ -7,7 +7,7 @@
 
 > **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
 >
-> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）。
+> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）；上轮只读审计 P1（N-01 转交确认与每轮 1 次上限）与 P2/P3（N-02~N-06、N-08、N-09）整改已落地工作区（未提交），见 §11.1 与台账 §三对应行。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -278,3 +278,16 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 - 定向：`vc::context` 14、`vc::model` 10、`vc::tests` 5、`bot_ui::tests` 23、`bot_ui::batch` 6、`bot_model_loop::tests::tool_window` 10、`bot_chat::image_attach` 6、`prompts::voice` 3 通过；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；全量门禁结果见提交与交付说明。
 - **未实机覆盖（如实声明）**：真实语音动作后附图视觉效果、每轮 4 张上限耗尽与批量终帧、真实窗口图片大小与逐级缩宽、模型视觉核对纠错场景尚未在运行中的 Tauri 实机验证；Windows 未验证。
+
+### 11.1 上轮只读审计 P2/P3 整改（2026-12-25，工作区未提交）
+
+> 状态：**已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-142/6-144/6-146~6-150，验收卡 ACC-P-36/38/40~44。
+
+- 视觉探针：双图 7 与 3（新增 `vc/probe_image_alt.png`）、按序严格判定、8 秒超时；`vc_probe_model(app, model_id, force)` 与设置页手动 `force: true` 忽略缓存重测，成功覆写、失败保留旧缓存（`vc::model` 12 例、`VoiceControlSection.test.tsx` 25 例）。
+- 快车道：`vc/fastpath.rs` 抽 `fast_path_preflight` 并改走 `bot/dispatch.rs::execute_tool_fast_path` 完整 dispatch（只关动作反馈 `feedback=false`）；`bot_chat.rs` 在快车道之前创建 `StopGuard` 与语音计时器，落行前停止输出「⏹ 已停止」并记 `result=stopped`，命中后自动改写会话标题（`vc::fastpath` 9 例、`bot::dispatch` 41 例、`bot_chat::user_turn_tests` 15 例）。
+- 视觉降级：`bot_desktop::tool_screenshot` 对 `voice_vision_blocked` 语音会话采集前拒绝并审计 `vc.capture_skipped reason=vision_fallback`；`bot_model_loop/core.rs` 注入前统一兜底清空 `images` / `inline_images` 并追加〔视觉降级〕说明与 `tool_image.skip`（`bot_desktop` 13 例）。
+- 循环裁剪与脱敏：循环内工具附图只保留最近 2 条（`MAX_LOOP_TOOL_IMAGE_MESSAGES` / `prune_old_tool_images`，`tool_window` 11 例）；`bot/dispatch.rs::redact_voice_args` 脱敏 `ui_type` / `ui_batch` 步骤 / `hand_off_to_chat` 入参并贯穿事件、trace 与审计。
+- 隐私与记录：`blocked_visible_app` 任一可见窗口命中整屏拒绝（`vc::blocklist` 6 例）；`trace_shots` 纳入 `wm-screen-*.png`（4 例）；`vc_voice_record_delete` / `vc_voice_records_clear` 单删/清空、仅 voice、`VcBusy` 在途拒绝、审计 `vc.voice_records_delete`（`db::bot_sessions` 8 例、`db::tests::session` 4 例）；语音会话默认标题自动改写（`vc::runner` 9 例）；`bot-msg-upserted` 带 `sessionKind`、记录页删除/清空/重试（`VoiceRecordsPage.test.tsx` 10 例）。
+- 纯搬移拆分：`voice/tests.rs`、`voice/hotkey_tests.rs`、`src/components/VoiceControl/voiceControlModel.ts`（`verify_pure_move*.py` 通过）。
+
+**未实机覆盖（如实声明）**：以上均为 L1 自动化与静态守卫通过；真实视觉探针能/不能看图、快车道经 dispatch 的实时 trace、screenshot 视觉降级、记录页单删/清空与自动标题尚未在运行中的 Tauri 实机复验，Windows 未验证。

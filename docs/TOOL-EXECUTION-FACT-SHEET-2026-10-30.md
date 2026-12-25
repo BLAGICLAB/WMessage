@@ -149,7 +149,7 @@
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
 | `list_windows` / `activate_window` / `ui_inspect` / `ui_click` / `ui_type` / `wait_for_element` | 宿主进程内（**驱动别的应用**） | **能操作已登录窗口**——点「发送 / 提交 / 支付 / 删除」 | ① 独立开关「允许机器人操作桌面界面」默认关闭；② 这类按钮前弹确认，用户拒绝不重试；③ 密码 / 验证码不代填；④ 确认通过后先把目标窗口置回前台再注入（确认弹窗挂在主窗口里，会抢走前台）；⑤ Chromium 系应用读树按需开启网页无障碍树（AXEnhancedUserInterface，应用会话级）；⑥ `ui_click` 对不支持 AXPress 的控件（网页静态文字 / 文本框）退回坐标点击（要求窗口在前台）；⑦ `activate_window` 的 NSRunningApplication.activate 不生效时回退 AXFrontmost + AXRaise 并复核前台 | 无 |
-| `screenshot` | **子进程**：macOS `screencapture` / Windows `silent_cmd` 拉 PowerShell | 主显示器全屏 | 屏幕录制权限；PNG 落 AI_Gen_Files | 无（命令名固定，不是模型给的） |
+| `screenshot` | **子进程**：macOS `screencapture` / Windows `silent_cmd` 拉 PowerShell | 主显示器全屏 | 屏幕录制权限；PNG 落 AI_Gen_Files；语音会话下任一可见窗口命中遮蔽名单整屏拒绝（`blocked_visible_app`，fail-closed），视觉降级（不能看图）时采集前拒绝并审计 `vc.capture_skipped reason=vision_fallback` | 无（命令名固定，不是模型给的） |
 | `open_url` | 宿主进程内 | 把链接丢给系统浏览器（仅公网 http/https） | 公网地址 | 无 |
 | `reveal_path` | 宿主进程内 | 在访达/资源管理器显示文件 | 白名单目录内 | 无 |
 | `clipboard_write` | 宿主进程内 | 写系统剪贴板 | — | 无 |
@@ -187,7 +187,7 @@
 
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
-| `hand_off_to_chat` | 宿主进程内（新建聊天会话并后台起聊天回合） | 写本机 DB（新建 `session_kind='chat'` 会话）+ 后台调聊天模型（模型可见完整聊天工具面） | 仅语音档 schema 可见（`VOICE_ONLY_TOOLS`，聊天/组挂载/子 agent 清单不露）；工具本体守卫要求调用会话是 `VC_SESSIONS` 在册语音会话，非语音硬拒并记 `voice.handoff_denied`；`request` 必填（4000 字符上限）、`context` 可选（2000 字符上限）按字符裁剪；建会话/后台失败（含 busy）记 `voice.handoff_failed` | 无（后台聊天回合走聊天档自身安全闸与确认） |
+| `hand_off_to_chat` | 宿主进程内（用户确认后新建聊天会话并后台起聊天回合） | 写本机 DB（新建 `session_kind='chat'` 会话）+ 后台调聊天模型（模型可见完整聊天工具面） | 仅语音档 schema 可见（`VOICE_ONLY_TOOLS`，聊天/组挂载/子 agent 清单不露）；工具本体守卫要求调用会话是 `VC_SESSIONS` 在册语音会话，非语音硬拒并记 `voice.handoff_denied`；每轮语音指令最多转交 1 次（`VC_MAX_HANDOFFS_PER_TURN`，超限直接拒并记 `voice.handoff_denied` reason=turn_limit）；转交前强制走 `bot_slash::ask_user_confirm`（语音会话置前 + 系统通知 + 浮窗待确认；确认详情展示任务预览与是否附带上下文；拒绝/超时/主窗口不可见记 `voice.handoff_rejected`，批准后才扣额度并建会话）；`request` 必填（4000 字符上限）、`context` 可选（2000 字符上限）按字符裁剪；建会话失败向模型返回错误并记 `voice.handoff_failed`，后台回合失败（含 busy）只记 `voice.handoff_failed`（语音回合已收尾） | 语音会话确认闸（主窗口置前/系统通知/浮窗待确认）；后台聊天回合走聊天档自身安全闸与确认 |
 
 ## 四、事实表 B：py 沙箱的能力矩阵
 
@@ -247,17 +247,31 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   统一判定源（`bot_web/destination.rs::user_configured_hosts`）——用户配的出口天然属
   信任域，不再另立第二套账。
 - **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
-  整句命中「切窗口 / 滚动」时，不调模型直接调用工具本体（`bot_ui::tool_activate_window` /
-  `tool_ui_scroll`）。仍过工具本体的总开关 / 窗口闸 / 遮蔽名单 / 确认闸 / 语音预算 / 动作
-  留痕审计，并先查 per-tool 规则表（`tool_rule_for`：`deny` / `ask` 回落正常模型回合，由
-  dispatch 0.6 规则闸拒绝或弹确认）；但不在 dispatch 链上，因此不触发 L4 `pre_tool` 钩子与
-  技能 `allowed-tools`，也不落 `tool.call` / `tool.return` 配对审计（只记 `vc.turn_start`
-  带 `fast=true` 与 `vc.fast_path`）。这是「不调模型」的直接代价，如实登记。
+  整句命中「切窗口 / 滚动」时，不调模型，先经 `fast_path_preflight` 预检（整句解析、UI 总
+  开关、per-tool 规则 deny/ask 回落）再调用 `dispatch::execute_tool_fast_path` 走完整
+  dispatch（与正常工具同源：0 `tool.call` 记账、0.5 L4 `pre_tool` 钩子、0.55 技能
+  `allowed-tools`、0.57 休眠组、0.6 per-tool 规则、0.58 语音范围闸、入参 JSON 闸与
+  `tool.return` 配对，trace span 带 `fastpath-<turnId>`），只把 `feedback` 置 false 关闭
+  动作反馈；`bot_chat` 在尝试快车道之前已创建 `StopGuard` 与语音计时器，落行前停止输出
+  「⏹ 已停止」并记 `vc.fast_path result=stopped`（零工具执行），命中后调
+  `retitle_voice_session` 自动改写标题并保持落行/广播同正常回合。仍是「不调模型」，但
+  不再绕过 dispatch 链。
 - **语音操控操控模型与视觉探针**（2026-12-25，`vc/model.rs`）：操控模型设置读写走配置写锁
   （`vc_voice_model_get/set`，审计 `vc.voice_model_change`）；视觉探针是独立 HTTP 调用
-  （`vc_probe_model` / 自动判定，复用共享 LLM 客户端与既有鉴权/厂商验证解析），不在
-  dispatch 链、不落 `tool.call` / `tool.return`；降级只改本轮消息装配（不附截图、追加减说明），
-  不新增动作通道；探针只发内置测试图，不发用户屏幕截图。
+  （`vc_probe_model(modelId?, force?)` / 自动判定，复用共享 LLM 客户端与既有鉴权/厂商验证
+  解析），探针发两张内置数字图并按顺序核对 7 与 3（拒绝词优先，8 秒超时），`force=true`
+  手动重测忽略缓存、成功覆写旧缓存、失败保留旧缓存；不在 dispatch 链、不落 `tool.call` /
+  `tool.return`；降级只改本轮消息装配（不附截图、追加〔视觉降级〕说明），不新增动作通道；
+  探针只发内置测试图，不发用户屏幕截图。语音会话视觉降级时另有两道兜底：`screenshot`
+  采集前拒绝并审计 `vc.capture_skipped reason=vision_fallback`，模型循环注入图片前清空
+  `images` / `inline_images` 并追加降级说明与审计 `tool_image.skip`（detail 以
+  `vision_fallback：` 开头）。
+- **工具附图循环裁剪与语音入参脱敏**（2026-12-25，`bot_model_loop/core.rs` /
+  `bot/dispatch.rs`）：模型循环内工具附图消息只保留最近 2 条（`MAX_LOOP_TOOL_IMAGE_MESSAGES`），
+  更早的替换为「〔较早的工具截图已省略，避免重复发送〕」纯文本占位，历史用户附件不受影响；
+  语音会话的 `ui_type` 文本、`ui_batch` 步骤文本与 `hand_off_to_chat` 任务/背景在 `tool.call`
+  入参预览、裸 JSON 闸日志、trace span、`bot-tool-running` / `bot-tool-done` 与主循环审计中
+  统一脱敏为「〔语音输入已脱敏〕」，实际执行与模型可见结果仍用原文。
 - `src-tauri/src/.mimosa/` 是钩子基线快照（已 gitignore），里面留着旧文案属正常，核查时
   要排除。
 

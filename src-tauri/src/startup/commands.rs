@@ -127,6 +127,8 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         crate::db::bot_history::bot_history_clear,
         crate::db::bot_sessions::bot_sessions_load,
         crate::db::bot_sessions::vc_voice_sessions_load,
+        crate::db::bot_sessions::vc_voice_record_delete,
+        crate::db::bot_sessions::vc_voice_records_clear,
         crate::db::bot_sessions::bot_session_create,
         crate::db::bot_sessions::bot_session_delete,
         crate::db::bot_sessions::bot_session_rename,

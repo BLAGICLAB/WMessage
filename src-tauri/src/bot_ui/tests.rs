@@ -699,14 +699,18 @@ fn action_feedback_is_inline_and_wired_to_actions() {
         "批量结束必须对最后成功窗口附一次终帧反馈"
     );
     let fast = include_str!("../vc/fastpath.rs");
-    for tool in ["tool_activate_window(app", "tool_ui_scroll(app"] {
-        let line = fast
-            .lines()
-            .find(|l| l.contains(tool))
-            .unwrap_or_else(|| panic!("本地快车道必须调用 {tool}"));
-        assert!(
-            line.contains(", false)"),
-            "本地快车道不调模型，{tool} 必须关闭动作反馈：{line}"
-        );
-    }
+    let fast_prod = fast.split("#[cfg(test)]").next().expect("快车道生产段");
+    assert!(
+        fast_prod.contains("execute_tool_fast_path"),
+        "本地快车道必须经 dispatch 统一入口执行（钩子 / 审计 / trace 与规则闸同一套）"
+    );
+    assert!(
+        !fast_prod.contains("crate::bot::tool_activate_window(")
+            && !fast_prod.contains("crate::bot::tool_ui_scroll("),
+        "本地快车道不得直调桌面工具绕过 dispatch"
+    );
+    assert!(
+        fast_prod.contains("None") && fast_prod.contains("turn: None"),
+        "快车道不是模型轮次，trace 不得伪造 turn"
+    );
 }

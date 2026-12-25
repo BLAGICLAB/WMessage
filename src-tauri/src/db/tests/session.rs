@@ -206,3 +206,67 @@ fn deleting_a_session_cascades_work_items() {
     assert_eq!(left, 0, "work_items 必须随会话删除（否则聚合面永久报警）");
     fs::remove_dir_all(&dir).ok();
 }
+
+/// 语音记录单条删除与清空：只动 session_kind='voice' 的会话及其消息，
+/// 删聊天 id 必须被拒，清空后聊天会话与消息原样保留
+#[test]
+fn voice_records_delete_and_clear_only_touch_voice_sessions() {
+    let (dir, conn) = setup_bhs_db();
+    let mut conn = conn;
+    conn.execute(
+        "ALTER TABLE bot_sessions ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'chat'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO bot_sessions (id, title, created_at, updated_at, is_subagent, session_kind)
+         VALUES ('v1', '语音操控', 1000, 1000, 0, 'voice'),
+                ('v2', '语音操控', 1000, 1000, 0, 'voice'),
+                ('c1', '聊天', 1000, 1000, 0, 'chat');
+         INSERT INTO bot_messages (session_id, role, content, created_at)
+         VALUES ('v1', 'user', 'v1 识别', 1000),
+                ('v2', 'user', 'v2 识别', 1000),
+                ('c1', 'user', '聊天', 1000);",
+    )
+    .unwrap();
+
+    assert!(
+        matches!(
+            voice_record_delete_inner(&mut conn, "c1"),
+            Err(crate::error::CommandError::InvalidArgument { .. })
+        ),
+        "非语音会话不得走语音记录删除"
+    );
+    voice_record_delete_inner(&mut conn, "v1").unwrap();
+    let count = |conn: &rusqlite::Connection, table: &str, where_sql: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE {where_sql}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(&conn, "bot_sessions", "id = 'v1'"), 0);
+    assert_eq!(count(&conn, "bot_messages", "session_id = 'v1'"), 0);
+    assert_eq!(
+        count(&conn, "bot_sessions", "id = 'c1'"),
+        1,
+        "聊天会话不受影响"
+    );
+
+    assert_eq!(voice_records_clear_inner(&mut conn).unwrap(), 1);
+    assert_eq!(count(&conn, "bot_sessions", "session_kind = 'voice'"), 0);
+    assert_eq!(count(&conn, "bot_messages", "session_id IN ('v1','v2')"), 0);
+    assert_eq!(
+        count(&conn, "bot_sessions", "id = 'c1'"),
+        1,
+        "聊天会话仍保留"
+    );
+    assert_eq!(
+        count(&conn, "bot_messages", "session_id = 'c1'"),
+        1,
+        "聊天消息仍保留"
+    );
+    assert_eq!(voice_records_clear_inner(&mut conn).unwrap(), 0);
+    fs::remove_dir_all(&dir).ok();
+}

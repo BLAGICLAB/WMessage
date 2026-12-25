@@ -81,6 +81,45 @@ pub(crate) fn audit_args_for_log(name: &str, args: &str) -> String {
     }
 }
 
+/// 语音会话的入参脱敏（审计 / 工具事件 / 快照落库面共用）：ui_type 的输入
+/// 文本、ui_batch 步骤里的输入文本、hand_off_to_chat 的任务与上下文都可能
+/// 来自识别文本，替换为占位符；其它工具原样返回。
+pub(crate) fn redact_voice_args(name: &str, args: &str) -> String {
+    if !matches!(name, "ui_type" | "ui_batch" | "hand_off_to_chat") {
+        return args.to_string();
+    }
+    let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str::<serde_json::Value>(args)
+    else {
+        return args.to_string();
+    };
+    let mask = |key: &str, obj: &mut serde_json::Map<String, serde_json::Value>| {
+        if obj.get(key).is_some_and(|v| v.is_string()) {
+            obj.insert(
+                key.to_string(),
+                serde_json::Value::String("〔语音输入已脱敏〕".to_string()),
+            );
+        }
+    };
+    match name {
+        "ui_type" => mask("text", &mut obj),
+        "ui_batch" => {
+            if let Some(steps) = obj.get_mut("steps").and_then(|s| s.as_array_mut()) {
+                for step in steps {
+                    if let Some(step_obj) = step.as_object_mut() {
+                        mask("text", step_obj);
+                    }
+                }
+            }
+        }
+        "hand_off_to_chat" => {
+            mask("request", &mut obj);
+            mask("context", &mut obj);
+        }
+        _ => {}
+    }
+    serde_json::to_string(&serde_json::Value::Object(obj)).unwrap_or_else(|_| args.to_string())
+}
+
 /// bot-tool-done 事件（前端入参详情 + turn_record 落库）的入参口径：
 /// URL 型工具照旧走 sink 同源裁剪（查询串/凭据段不进持久化面），其余工具
 /// 500 字截断——与审计面（audit_args_for_log）同口径，UI 展开与重启还原
@@ -246,6 +285,7 @@ pub async fn execute_tool(
         args,
         None,
         true,
+        true,
         session_id,
         &ToolCallTrace::default(),
     )
@@ -275,6 +315,21 @@ pub async fn execute_tool_traced(
     traced_impl(app, name, args, stop, trace).await
 }
 
+/// 本地命令快车道入口：与模型循环走同一套 dispatch（pre/post_tool 钩子、
+/// tool.call / tool.return 审计、trace span、规则与语音范围闸），只关闭
+/// 动作后树差分 / 截图反馈——快车道不把结果回灌给模型，反馈无人消费。
+pub async fn execute_tool_fast_path(
+    app: &AppHandle,
+    name: &str,
+    args: &str,
+    stop: Option<&crate::bot_slash::StopGuard>,
+    trace: &ToolCallTrace,
+) -> crate::bot::registry::ToolResult {
+    let interactive = stop.map(|s| s.is_interactive()).unwrap_or(true);
+    let session_id = stop.and_then(|s| s.session_id());
+    execute_tool_impl(app, name, args, stop, interactive, false, session_id, trace).await
+}
+
 /// execute_tool / execute_tool_with_stop / execute_tool_traced 的共同内核：
 /// 交互属性与会话归属从 StopGuard 取（无守卫 = 后台调度器路径不会出现——
 /// 调度器走 run_task_in_chat 也持 StopGuard；None 仅 DSL 调度器遗留路径）。
@@ -287,7 +342,7 @@ async fn traced_impl(
 ) -> crate::bot::registry::ToolResult {
     let interactive = stop.map(|s| s.is_interactive()).unwrap_or(true);
     let session_id = stop.and_then(|s| s.session_id());
-    execute_tool_impl(app, name, args, stop, interactive, session_id, trace).await
+    execute_tool_impl(app, name, args, stop, interactive, true, session_id, trace).await
 }
 
 /// 钩子 Interrupt 早退的审计事件序列（纯函数：事件名 + kv + 顺序可单测）。
@@ -582,13 +637,17 @@ async fn execute_tool_impl(
     args: &str,
     stop: Option<&crate::bot_slash::StopGuard>,
     interactive: bool,
+    feedback: bool,
     session_id: Option<&str>,
     trace: &ToolCallTrace,
 ) -> crate::bot::registry::ToolResult {
     let start = std::time::Instant::now();
     // 0. tool.call 结构化（含 session_id / turn / tool_call_id，供整轮回放）。
-    // 入参预览走 sink_args_preview：http_request 的查询串不进任何审计面。
-    let args_preview = sink_args_preview(name, args);
+    // 入参预览走 sink_args_preview：http_request 的查询串不进任何审计面；
+    // 语音会话里的输入文本 / 转交正文在 sink 面前先脱敏。
+    let voice_args = crate::vc::is_vc_session(session_id).then(|| redact_voice_args(name, args));
+    let sink_args = voice_args.as_deref().unwrap_or(args);
+    let args_preview = sink_args_preview(name, sink_args);
     let mut call_kv: Vec<(&str, String)> =
         vec![("tool", name.to_string()), ("args_preview", args_preview)];
     call_kv.extend(trace_kv(trace, session_id));
@@ -758,6 +817,7 @@ async fn execute_tool_impl(
         stop,
         interactive,
         session_id,
+        feedback,
     };
     // 入参 JSON 闸：坏 arguments 不进工具（模型拿回可自查的报错 + 审计留痕）。
     // 位置在全部闸之后——规则 deny、子 agent 白名单、预算的拒绝原因比
@@ -767,7 +827,7 @@ async fn execute_tool_impl(
             ("tool", name.to_string()),
             // URL 型工具的入参前 80 字必含完整 URL（凭据段/查询串）：
             // 与模块头 sink 纪律同源，不许裸截断
-            ("args_preview", sink_args_preview(name, args)),
+            ("args_preview", sink_args_preview(name, sink_args)),
         ];
         bad_kv.extend(trace_kv(trace, session_id));
         crate::audit::write_event(
@@ -931,7 +991,7 @@ async fn execute_tool_impl(
                 app,
                 name,
                 "args",
-                sink_args_preview(name, args),
+                sink_args_preview(name, sink_args),
             ),
             result: crate::trace_sink::clamp_span_text(
                 app,
@@ -1183,5 +1243,39 @@ mod sink_redaction_tests {
             out.contains("https://example.com/p?q=1"),
             "正文第三方链接不裁：{out}"
         );
+    }
+
+    /// 语音会话入参脱敏：ui_type / ui_batch 的 text 与 hand_off_to_chat 的
+    /// request/context 替换占位符，其它工具与其它字段原样保留
+    #[test]
+    fn redact_voice_args_masks_dictated_text_only() {
+        let ui = redact_voice_args(
+            "ui_type",
+            r#"{"windowId":"1:0","target":"搜索框","text":"我的身份证号"}"#,
+        );
+        assert!(!ui.contains("身份证号"), "输入文本不得残留：{ui}");
+        assert!(ui.contains("〔语音输入已脱敏〕"));
+        assert!(ui.contains("搜索框"), "非敏感参数保留：{ui}");
+
+        let batch = redact_voice_args(
+            "ui_batch",
+            r#"{"steps":[{"action":"ui_type","text":"秘密一"},{"action":"ui_click","target":"发送"}]}"#,
+        );
+        assert!(
+            !batch.contains("秘密一"),
+            "步骤里的输入文本也要脱敏：{batch}"
+        );
+        assert!(batch.contains("发送"));
+
+        let handoff = redact_voice_args(
+            "hand_off_to_chat",
+            r#"{"request":"帮我订机票","context":"屏幕上的订单号"}"#,
+        );
+        assert!(!handoff.contains("订机票") && !handoff.contains("订单号"));
+        assert!(handoff.contains("〔语音输入已脱敏〕"));
+
+        let other = r#"{"path":"a.txt"}"#;
+        assert_eq!(redact_voice_args("edit_file", other), other);
+        assert_eq!(redact_voice_args("ui_type", "not json"), "not json");
     }
 }

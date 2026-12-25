@@ -45,6 +45,7 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
     if !crate::ui::ui_enabled(app).await {
         return Err("语音操控以「允许机器人操作桌面界面」开关为前置：请先到设置页打开它。".into());
     }
+    retitle_voice_session(app, session_id, transcript).await?;
     let outcome = context::assemble(app).await?;
     crate::vc::register_vc_session(session_id);
     crate::vc::reset_turn_budget(session_id);
@@ -96,6 +97,11 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
 /// （语音是短交互，旧上下文不该一直带着；旧会话行仍留在库里）。
 const VOICE_SESSION_IDLE_MS: i64 = 10 * 60 * 1000;
 
+/// 新建语音会话的默认占位标题；首轮转录落库前按转录改写为摘要标题。
+const VOICE_SESSION_DEFAULT_TITLE: &str = "语音操控";
+/// 自动标题字符上限（超长第 20 位用省略号）
+const VOICE_SESSION_TITLE_MAX_CHARS: usize = 20;
+
 /// 进程级当前语音会话槽：会话 id + 最近一次取用时刻（epoch ms）
 struct VoiceSessionSlot {
     id: String,
@@ -106,6 +112,59 @@ static VOICE_SESSION_SLOT: OnceLock<Mutex<Option<VoiceSessionSlot>>> = OnceLock:
 
 fn voice_session_slot() -> &'static Mutex<Option<VoiceSessionSlot>> {
     VOICE_SESSION_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// 语音会话自动标题：取转录首个非空行，压掉首尾空白并限长 20 字符
+/// （超长取前 19 字符加省略号）；全空白返回 None（保留默认标题）。
+fn voice_session_title(transcript: &str) -> Option<String> {
+    let line = transcript.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= VOICE_SESSION_TITLE_MAX_CHARS {
+        Some(line.to_string())
+    } else {
+        let mut out: String = chars[..VOICE_SESSION_TITLE_MAX_CHARS - 1].iter().collect();
+        out.push('…');
+        Some(out)
+    }
+}
+
+/// 首轮语音转录落到会话标题：只改仍是默认占位标题的 voice 会话，失败上抛。
+pub(crate) async fn retitle_voice_session<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    transcript: &str,
+) -> Result<(), String> {
+    let Some(title) = voice_session_title(transcript) else {
+        return Ok(());
+    };
+    let sid = session_id.to_string();
+    crate::db::lock::with_write_conn(app, move |conn| {
+        crate::db::bot_sessions::set_voice_session_default_title_inner(
+            conn,
+            &sid,
+            VOICE_SESSION_DEFAULT_TITLE,
+            &title,
+        )
+        .map(|_| ())
+    })
+    .await
+}
+
+/// 当前语音会话槽里若是被删的这条就清掉（下一条指令重新建会话）
+pub(crate) fn forget_voice_session(id: &str) {
+    let mut slot = voice_session_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if slot.as_ref().is_some_and(|s| s.id == id) {
+        *slot = None;
+    }
+}
+
+/// 清空全部语音记录时同时清掉进程级会话槽
+pub(crate) fn forget_voice_session_slot() {
+    *voice_session_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// 语音会话选择（纯逻辑 + 两个 I/O 闭包，单测锚点）：
@@ -155,8 +214,11 @@ pub async fn vc_voice_session(app: AppHandle) -> CommandResult<String> {
                     .is_ok()
                 },
                 || {
-                    crate::db::bot_session_create_voice_inner(&conn, Some("语音操控".into()))
-                        .map(|s| s.id)
+                    crate::db::bot_session_create_voice_inner(
+                        &conn,
+                        Some(VOICE_SESSION_DEFAULT_TITLE.into()),
+                    )
+                    .map(|s| s.id)
                 },
             )
             .map_err(CommandError::DbError)?
@@ -225,6 +287,10 @@ mod tests {
             body.contains("ContextOutcome::Ready(ctx)")
                 && body.contains("ContextOutcome::Skipped(reason)"),
             "begin 必须分别处理有上下文与跳过两种情况"
+        );
+        assert!(
+            body.contains("retitle_voice_session(app, session_id, transcript)"),
+            "begin 必须按首轮转录改写默认会话标题"
         );
         let guard = src
             .split("impl Drop for VcTurnGuard")
@@ -317,6 +383,58 @@ mod tests {
             inject_call.contains("vc_screen.as_deref()"),
             "build_injection 必须接收屏幕上下文"
         );
+    }
+
+    /// 自动标题：取首个非空行，空白返回 None，超长压到 20 字符（末尾省略号）
+    #[test]
+    fn voice_session_title_uses_first_nonempty_line_and_truncates() {
+        assert_eq!(
+            voice_session_title("  打开计算器  ").as_deref(),
+            Some("打开计算器")
+        );
+        assert_eq!(
+            voice_session_title("\n  \n 第一行\n第二行").as_deref(),
+            Some("第一行")
+        );
+        assert_eq!(voice_session_title("   \n\t "), None);
+        let long = "长".repeat(30);
+        let title = voice_session_title(&long).expect("非空转录要有标题");
+        assert_eq!(title.chars().count(), VOICE_SESSION_TITLE_MAX_CHARS);
+        assert!(title.ends_with('…'));
+        assert_eq!(
+            title
+                .chars()
+                .take(VOICE_SESSION_TITLE_MAX_CHARS - 1)
+                .collect::<String>(),
+            "长".repeat(VOICE_SESSION_TITLE_MAX_CHARS - 1)
+        );
+    }
+
+    /// 删除语音记录时清掉进程会话槽（匹配才清；清空全部无条件清）
+    #[test]
+    fn forget_voice_session_clears_only_matching_slot() {
+        let slot = voice_session_slot();
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(VoiceSessionSlot {
+            id: "v1".into(),
+            last_used_ms: 1,
+        });
+        forget_voice_session("v2");
+        assert_eq!(
+            slot.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|s| s.id.as_str()),
+            Some("v1"),
+            "删别的会话不得清当前槽"
+        );
+        forget_voice_session("v1");
+        assert!(slot.lock().unwrap_or_else(|p| p.into_inner()).is_none());
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(VoiceSessionSlot {
+            id: "v2".into(),
+            last_used_ms: 2,
+        });
+        forget_voice_session_slot();
+        assert!(slot.lock().unwrap_or_else(|p| p.into_inner()).is_none());
     }
 
     /// 快车道登记：只登记会话 / 清零预算 / 记 turn_start，不读屏不起截图；

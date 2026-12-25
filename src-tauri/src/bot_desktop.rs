@@ -475,9 +475,10 @@ pub fn onboarding_probe() -> serde_json::Value {
 
 /// 截取主显示器画面 → AI_Gen_Files/wm-screen-<时间戳>.png，返回路径。
 /// 模型拿到路径后可接着 ocr_image 读屏上文字（读屏上内容不需要视觉模型）。
-pub async fn tool_screenshot(app: &AppHandle, _args: &str) -> ToolResult {
-    // 遮蔽名单：前台应用命中就整屏截图也拒绝；名单读不出来同样拒绝（fail-closed）
-    match crate::vc::blocklist::blocked_focused_app(app) {
+pub async fn tool_screenshot(app: &AppHandle, _args: &str, session_id: Option<&str>) -> ToolResult {
+    // 遮蔽名单：整屏会拍到后台窗口，名单内应用任意窗口可见就拒绝；
+    // 名单读不出来同样拒绝（fail-closed）
+    match crate::vc::blocklist::blocked_visible_app(app) {
         Ok(Some(name)) => {
             crate::audit::write_event(
                 app,
@@ -492,6 +493,25 @@ pub async fn tool_screenshot(app: &AppHandle, _args: &str) -> ToolResult {
         Ok(None) => {}
         Err(e) => {
             return ToolResult::denied(format!("读取遮蔽名单失败，为保护隐私不截图：{e}"));
+        }
+    }
+    // 语音会话视觉降级：模型已判定不能看图时直接拒绝截图，避免产生无助的
+    // 落盘产物与 text-only 模型收到图片后报错
+    if crate::vc::is_vc_session(session_id) {
+        let (decision, _) = crate::vc::model::ensure_voice_shot_decision(app, session_id).await;
+        if !decision.attach {
+            crate::audit::write_event(
+                app,
+                crate::audit::AuditLevel::Info,
+                "vc.capture_skipped",
+                &[
+                    ("session", session_id.unwrap_or("").to_string()),
+                    ("reason", "vision_fallback".to_string()),
+                ],
+            );
+            return ToolResult::denied(
+                "当前模型不支持看图，语音会话已降级为只用控件树文本：不截图。请继续用 ui_inspect 等控件树工具定位与操作。",
+            );
         }
     }
     // 纳秒时间戳防同毫秒并发同名覆盖（多核/线程池瞬间可撞同毫秒）
@@ -829,23 +849,32 @@ mod tests {
         }
     }
 
-    /// 遮蔽名单：整屏截图前必须查前台应用，命中/读取失败都拒绝且不触发采集
+    /// 遮蔽名单与视觉降级：整屏截图前必须查任意可见窗口遮蔽名单，命中/读取
+    /// 失败都拒绝；语音会话已判定不能看图时不截屏；两者都在真正采集之前
     #[test]
-    fn screenshot_respects_blocklist_fail_closed() {
+    fn screenshot_respects_blocklist_and_vision_fallback() {
         let src = desktop_src_before_tests();
         let shot = src
             .split("pub async fn tool_screenshot(")
             .nth(1)
             .expect("tool_screenshot 必须存在");
         let check_at = shot
-            .find("blocked_focused_app(app)")
-            .expect("截图前必须查遮蔽名单");
+            .find("blocked_visible_app(app)")
+            .expect("截图前必须查可见窗口遮蔽名单");
+        let vision_at = shot
+            .find("ensure_voice_shot_decision")
+            .expect("语音会话截图前必须看视觉决策");
         let capture_at = shot.find("platform_capture").expect("截图实现");
         assert!(check_at < capture_at, "查遮蔽名单必须在真正截屏之前");
+        assert!(vision_at < capture_at, "视觉降级闸必须在真正截屏之前");
         assert!(shot.contains("vc.blocked_app_skip"), "命中必须留审计");
         assert!(
             shot.contains("读取遮蔽名单失败"),
             "读取失败必须 fail-closed"
+        );
+        assert!(
+            shot.contains("vision_fallback"),
+            "视觉降级跳过截图必须留审计"
         );
     }
 }

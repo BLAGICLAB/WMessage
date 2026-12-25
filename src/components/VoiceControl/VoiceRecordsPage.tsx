@@ -9,6 +9,7 @@ import { formatMonthDayTime } from "../../format";
 import { formatCommandError } from "../../lib/errorHandler";
 import { useRaceSeq } from "../../lib/useRaceSeq";
 import { useTauriListen } from "../../lib/useTauriListen";
+import { useConfirm } from "../../lib/useConfirm";
 import type { BotHistoryRow } from "../../lib/botHistory";
 
 type VoiceSession = {
@@ -46,6 +47,9 @@ export function VoiceRecordsPage({
   const [loadError, setLoadError] = useState("");
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const confirm = useConfirm();
 
   // 会话列表与历史各用独立竞态令牌：一次事件同时刷新两处时互不作废
   const sessionsRace = useRaceSeq();
@@ -126,27 +130,102 @@ export function VoiceRecordsPage({
     loadHistory(selectedId);
   }, [selectedId, loadHistory, historyRace]);
 
-  // 语音在途落库 / 新会话首条消息都靠 bot-msg-upserted 驱动刷新
-  useTauriListen<{ sessionId?: string }>("bot-msg-upserted", (payload) => {
-    loadSessions();
-    const sid = payload?.sessionId;
-    if (sid && sid === selectedIdRef.current) loadHistory(sid);
-  });
+  // 语音在途落库 / 新会话首条消息都靠 bot-msg-upserted 驱动刷新；
+  // 只认 sessionKind='voice' 的事件，聊天消息不触发本页无效刷新
+  useTauriListen<{ sessionId?: string; sessionKind?: string }>(
+    "bot-msg-upserted",
+    (payload) => {
+      if (payload?.sessionKind !== "voice") return;
+      loadSessions();
+      const sid = payload?.sessionId;
+      if (sid && sid === selectedIdRef.current) loadHistory(sid);
+    },
+  );
 
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const messages = visibleRows(rows);
 
+  const deleteSelected = async () => {
+    if (!selected || busy) return;
+    setActionError("");
+    const ok = await confirm(`删除这条语音记录？\n\n${selected.title}`);
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await invoke("vc_voice_record_delete", { id: selected.id });
+      setSessions((prev) => prev.filter((s) => s.id !== selected.id));
+      setSelectedId((cur) => (cur === selected.id ? null : cur));
+      setRows([]);
+      setHistoryLoaded(false);
+      setHistoryError("");
+      loadSessions();
+    } catch (e) {
+      setActionError(formatCommandError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearAll = async () => {
+    if (sessions.length === 0 || busy) return;
+    setActionError("");
+    const ok = await confirm(
+      `清空全部语音记录？共 ${sessions.length} 条，删除后不可恢复。`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await invoke<number>("vc_voice_records_clear");
+      setSessions([]);
+      setSelectedId(null);
+      setRows([]);
+      setHistoryLoaded(false);
+      setHistoryError("");
+      loadSessions();
+    } catch (e) {
+      setActionError(formatCommandError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
-      <div>
-        <h2 className="text-lg font-semibold text-[var(--t1)]">语音记录</h2>
-        <p className="mt-1 text-xs text-[var(--t5)]">
-          语音操控的指令与回复；复杂任务转交给聊天助手后会在聊天里继续执行
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-[var(--t1)]">语音记录</h2>
+          <p className="mt-1 text-xs text-[var(--t5)]">
+            语音操控的指令与回复；复杂任务转交给聊天助手后会在聊天里继续执行
+          </p>
+        </div>
+        {sessions.length > 0 && (
+          <button
+            type="button"
+            className="btn-sm-action shrink-0 nm-outset"
+            onClick={() => void clearAll()}
+            disabled={busy}
+          >
+            {busy ? "…" : "清空全部"}
+          </button>
+        )}
       </div>
       {loadError && (
+        <div className="flex items-center gap-2">
+          <p role="alert" className="min-w-0 text-xs text-[var(--danger)]">
+            语音记录加载失败：{loadError}
+          </p>
+          <button
+            type="button"
+            className="btn-sm-action shrink-0 nm-outset"
+            onClick={() => loadSessions()}
+          >
+            重试
+          </button>
+        </div>
+      )}
+      {actionError && (
         <p role="alert" className="text-xs text-[var(--danger)]">
-          语音记录加载失败：{loadError}
+          语音记录删除失败：{actionError}
         </p>
       )}
       {!loaded ? (
@@ -206,17 +285,36 @@ export function VoiceRecordsPage({
             className="nm-card flex min-w-0 flex-1 flex-col p-4"
           >
             {selected && (
-              <p
-                className="shrink-0 border-b border-[var(--edge)] pb-2 text-sm font-medium text-[var(--t1)]"
-                title={selected.title}
-              >
-                {selected.title}
-              </p>
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--edge)] pb-2">
+                <p
+                  className="min-w-0 truncate text-sm font-medium text-[var(--t1)]"
+                  title={selected.title}
+                >
+                  {selected.title}
+                </p>
+                <button
+                  type="button"
+                  className="btn-sm-action shrink-0 nm-outset"
+                  onClick={() => void deleteSelected()}
+                  disabled={busy}
+                >
+                  {busy ? "…" : "删除这条"}
+                </button>
+              </div>
             )}
             {historyError ? (
-              <p role="alert" className="mt-4 text-xs text-[var(--danger)]">
-                语音记录详情加载失败：{historyError}
-              </p>
+              <div className="mt-4 flex items-center gap-2">
+                <p role="alert" className="min-w-0 text-xs text-[var(--danger)]">
+                  语音记录详情加载失败：{historyError}
+                </p>
+                <button
+                  type="button"
+                  className="btn-sm-action shrink-0 nm-outset"
+                  onClick={() => selectedId && loadHistory(selectedId)}
+                >
+                  重试
+                </button>
+              </div>
             ) : !historyLoaded ? (
               <p className="mt-6 text-center text-xs text-[var(--t5)]">
                 加载中…

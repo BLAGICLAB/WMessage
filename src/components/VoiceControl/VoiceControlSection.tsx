@@ -2,196 +2,32 @@ import { useEffect, useState } from "react";
 import { Check, Mic, Monitor, TriangleAlert } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
-import { handleCommandError, formatCommandError } from "../../lib/errorHandler";
+import { handleCommandError } from "../../lib/errorHandler";
 
-/** 后端 vc_model_status 的返回（camelCase 对齐） */
-type ModelStatus = {
-  silero: boolean;
-  sensevoice: boolean;
-  sensevoiceTokens: boolean;
-  ready: boolean;
-};
-
-/** 模型行的状态字段（排除汇总 ready，避免下表和类型漂移） */
-type ModelKey = Exclude<keyof ModelStatus, "ready">;
-
-/** 后端 MicPermission 的线协议（snake_case） */
-type MicPermission = "granted" | "denied" | "restricted" | "not_determined";
-
-type ModelRow = {
-  /** 读取 vc_model_status 的字段（camelCase） */
-  key: ModelKey;
-  /** vc_model_download 的 wire key（与后端 MODELS 一致） */
-  downloadKey: string;
-  label: string;
-  size: string;
-};
-
-const MODEL_ROWS: ModelRow[] = [
-  {
-    key: "silero",
-    downloadKey: "silero",
-    label: "语音活动检测（Silero VAD）",
-    size: "约 1.2MB",
-  },
-  {
-    key: "sensevoice",
-    downloadKey: "sensevoice",
-    label: "语音识别（SenseVoice-Small int8）",
-    size: "约 239MB",
-  },
-  {
-    key: "sensevoiceTokens",
-    downloadKey: "sensevoice_tokens",
-    label: "识别词表（tokens.txt）",
-    size: "约 0.3MB",
-  },
-];
-
-const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = {
-  not_determined: "未授权",
-  denied: "已拒绝",
-  restricted: "受限",
-};
-
-type Progress = { file: string; got: number; total: number };
-
-type ShotsInfo = { count: number; bytes: number };
-
-function isShotsInfo(v: unknown): v is ShotsInfo {
-  if (!v || typeof v !== "object") return false;
-  const info = v as { count?: unknown; bytes?: unknown };
-  return typeof info.count === "number" && typeof info.bytes === "number";
-}
-
-type VoiceModelOption = {
-  id: string;
-  label: string;
-  model: string;
-  provider: string;
-  enabled: boolean;
-  vendor: string | null;
-};
-
-type VoiceModelInfo = { current: string | null; options: VoiceModelOption[] };
-
-type ProbeResult = {
-  seesImage: boolean;
-  detail: string;
-  model: string;
-  cached: boolean;
-};
-
-function normalizeVoiceModelOption(v: unknown): VoiceModelOption | null {
-  if (!v || typeof v !== "object") return null;
-  const o = v as Record<string, unknown>;
-  if (
-    typeof o.id !== "string" ||
-    typeof o.label !== "string" ||
-    typeof o.model !== "string" ||
-    typeof o.provider !== "string" ||
-    typeof o.enabled !== "boolean"
-  ) {
-    return null;
-  }
-  return {
-    id: o.id,
-    label: o.label,
-    model: o.model,
-    provider: o.provider,
-    enabled: o.enabled,
-    vendor: typeof o.vendor === "string" ? o.vendor : null,
-  };
-}
-
-function normalizeVoiceModelInfo(v: unknown): VoiceModelInfo | null {
-  if (!v || typeof v !== "object") return null;
-  const o = v as { current?: unknown; options?: unknown };
-  if (!(o.current === null || typeof o.current === "string")) return null;
-  if (!Array.isArray(o.options)) return null;
-  const options: VoiceModelOption[] = [];
-  for (const item of o.options) {
-    const opt = normalizeVoiceModelOption(item);
-    if (opt) options.push(opt);
-  }
-  return {
-    current:
-      typeof o.current === "string" && o.current.trim().length > 0
-        ? o.current
-        : null,
-    options,
-  };
-}
-
-function isProbeResult(v: unknown): v is ProbeResult {
-  if (!v || typeof v !== "object") return false;
-  const o = v as Record<string, unknown>;
-  return (
-    typeof o.seesImage === "boolean" &&
-    typeof o.detail === "string" &&
-    typeof o.model === "string" &&
-    typeof o.cached === "boolean"
-  );
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-type HotkeyPreset = { shortcut: string; display: string; label: string };
-
-/** 后端 vc_hotkey_get / vc_hotkey_set 的返回（camelCase 对齐） */
-type HotkeyInfo = {
-  shortcut: string;
-  display: string;
-  defaultShortcut: string;
-  defaultDisplay: string;
-  legacyShortcut: string;
-  legacyDisplay: string;
-  presets: HotkeyPreset[];
-  isDefault: boolean;
-  registered: boolean;
-  error: string | null;
-  warnings: string[];
-};
-
-function errorText(e: unknown, fallback: string): string {
-  return formatCommandError(e) || fallback;
-}
-
-/** 把键盘事件拼成与后端 Shortcut::from_str 兼容的组合字符串；
- *  纯修饰键按键返回 null（继续等主键），主键名用 KeyboardEvent.code
- *  （KeyQ / Digit1 / F5 / Space 等与后端 Code 名称一致）。 */
-function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
-  if (["Control", "Alt", "Shift", "Meta", "OS", "AltGraph"].includes(e.key)) {
-    return null;
-  }
-  if (!e.code) return null;
-  const mods: string[] = [];
-  if (e.shiftKey) mods.push("shift");
-  if (e.ctrlKey) mods.push("control");
-  if (e.altKey) mods.push("alt");
-  if (e.metaKey) mods.push("super");
-  return [...mods, e.code].join("+");
-}
-
-function isHotkeyInfo(v: unknown): v is HotkeyInfo {
-  return (
-    !!v &&
-    typeof v === "object" &&
-    "shortcut" in v &&
-    "display" in v &&
-    Array.isArray((v as { presets?: unknown }).presets)
-  );
-}
-
-/** 只有按钮尺寸槽位与内联状态共用同一套字体/高度，避免状态切换时字号跳动 */
-const STATUS_SLOT = "btn-sm-action nm-inset";
-const STATUS_SLOT_OK = `${STATUS_SLOT} text-[var(--success)]`;
-
+import {
+  MODEL_ROWS,
+  MIC_TAGS,
+  isShotsInfo,
+  normalizeVoiceModelInfo,
+  isProbeResult,
+  formatBytes,
+  errorText,
+  comboFromKeyboardEvent,
+  isHotkeyInfo,
+  STATUS_SLOT,
+  STATUS_SLOT_OK,
+} from "./voiceControlModel";
+import type {
+  ModelStatus,
+  ModelKey,
+  MicPermission,
+  ModelRow,
+  Progress,
+  ShotsInfo,
+  VoiceModelInfo,
+  ProbeResult,
+  HotkeyInfo,
+} from "./voiceControlModel";
 /** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 按住说话热键 +
  *  语音内核（模型下载）+ 前置状态（UI 总开关 / 麦克风权限）+ 口径说明。 */
 export function VoiceControlSection({
@@ -370,6 +206,7 @@ export function VoiceControlSection({
     try {
       const raw = await invoke<unknown>("vc_probe_model", {
         modelId: modelInfo.current ?? null,
+        force: true,
       });
       if (isProbeResult(raw)) {
         setProbeResult(raw);
@@ -830,8 +667,8 @@ export function VoiceControlSection({
         </h2>
         <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
           语音操控可指定独立模型（默认跟随聊天当前模型），仅对语音回合生效。
-          首次用某个模型看图前会自动做视觉探针并缓存判定；不能看图的模型自动降级为只用控件树文本，
-          并在浮窗胶囊里说明。
+          首次用某个模型看图前会自动做视觉探针并缓存判定；点「测试视觉能力」会忽略缓存重新探测。
+          不能看图的模型自动降级为只用控件树文本，并在浮窗胶囊里说明。
         </p>
 
         {modelInfo ? (
@@ -935,7 +772,8 @@ export function VoiceControlSection({
       <div className="nm-card p-5">
         <h2 className="text-lg font-semibold text-[var(--t1)]">隐私与留痕</h2>
         <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
-          遮蔽名单：名单内的应用在前台时，按下热键不会打开麦克风，也不读取界面或截图。
+          遮蔽名单：名单内的应用在前台时，按下热键不会打开麦克风；名单内应用的窗口仍可见时，
+          窗口清单会隐藏它、窗口操作被拒，整屏截图也会被拒。
           每行填一个应用名（整名匹配、大小写不敏感）。
         </p>
         <label
@@ -1001,7 +839,7 @@ export function VoiceControlSection({
         <div className="mt-4 space-y-2 border-t border-[var(--edge)] pt-3">
           <div className="flex items-center justify-between gap-3">
             <p className="min-w-0 text-sm text-[var(--t4)]">
-              动作留痕截图（AI_Gen_Files/wm-ui-*.png）
+              动作留痕与截图产物（AI_Gen_Files/wm-ui-*.png、wm-screen-*.png）
               {shotsInfo && (
                 <span className="ml-1.5 text-xs text-[var(--t5)]">
                   {shotsInfo.count} 张 · {formatBytes(shotsInfo.bytes)}
@@ -1165,10 +1003,13 @@ export function VoiceControlSection({
       <div className="nm-card p-5">
         <h2 className="text-lg font-semibold text-[var(--t1)]">口径说明</h2>
         <p className="mt-2 text-xs leading-5 text-[var(--t5)]">
-          识别全程本地推理、不出本机（模型经镜像源下载一次）。只看前台应用窗口，
-          命中遮蔽名单的应用不开麦克风、不读界面也不截图；操控模型与视觉探针可在上方设置并测试，诊断卡随后续批次提供。
-          识别文本落在聊天会话里（与打字消息同等对待），发给模型的窗口截图只在内存；
-          动作留痕截图可在上方查看占用并一键清除。审计只记动作元数据，不记识别文本。
+          识别全程本地推理、不出本机（模型经镜像源下载一次）。屏幕上下文只读前台应用窗口的控件树与窗口截图；
+          执行中模型可按需调用 list_windows（列出其它窗口标题，遮蔽名单内的应用会隐藏）与 screenshot（截取主显示器全屏，
+          屏幕上有遮蔽名单内应用的窗口时拒绝）。名单内的应用在前台时不开麦克风、不读界面也不截图；
+          操控模型与视觉探针可在上方设置并测试，诊断卡随后续批次提供。
+          识别文本保存在独立的语音记录里（与打字消息同等对待，可在语音记录页按条或全部删除）；发给模型的窗口截图只在内存，
+          动作留痕与 screenshot 产物（wm-ui-*.png、wm-screen-*.png）落在 AI_Gen_Files，可在上方查看占用并一键清除。
+          审计与工具调用记录记工具名、耗时与结果摘要，不记完整转录文本；语音会话里 ui_type / ui_batch 的输入文本与转交聊天助手的任务正文会脱敏。
         </p>
       </div>
     </div>

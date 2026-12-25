@@ -58,6 +58,17 @@ pub(crate) fn focused_blocked_in(
         .map(|w| w.app.clone())
 }
 
+/// 从窗口清单里找命中遮蔽名单的任意可见窗口应用名（不要求在前台）：
+/// 整屏截图会连带拍到后台窗口，名单内应用只要还开着窗口就拒绝整屏截图
+pub(crate) fn visible_blocked_in(
+    wins: &[crate::ui::UiWindow],
+    blocked: &[String],
+) -> Option<String> {
+    wins.iter()
+        .find(|w| app_is_blocked(&w.app, blocked))
+        .map(|w| w.app.clone())
+}
+
 /// 读取遮蔽名单：文件缺失按空名单；读盘 / 解析失败返回 Err（调用方
 /// fail-closed，隐私开关坏了不能静默当成「没配名单」）
 pub(crate) fn blocked_apps_with<R: tauri::Runtime>(
@@ -85,6 +96,18 @@ pub(crate) fn blocked_focused_app<R: tauri::Runtime>(
     }
     let wins = crate::ui::list_windows()?;
     Ok(focused_blocked_in(&wins, &blocked))
+}
+
+/// 任意窗口应用命中遮蔽名单（名单为空跳过枚举；名单读取失败上抛 fail-closed）
+pub(crate) fn blocked_visible_app<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<String>, String> {
+    let blocked = blocked_apps_with(app)?;
+    if blocked.is_empty() {
+        return Ok(None);
+    }
+    let wins = crate::ui::list_windows()?;
+    Ok(visible_blocked_in(&wins, &blocked))
 }
 
 /// 工具层遮蔽闸：按应用名核对遮蔽名单，命中或名单读不出来都返回拒绝文案
@@ -207,6 +230,20 @@ mod tests {
         assert_eq!(focused_blocked_in(&wins, &[]), None);
     }
 
+    /// 整屏截图用可见窗口判定：名单内应用不在前台但只要窗口可见也命中
+    #[test]
+    fn visible_blocked_in_matches_any_window_not_just_focused() {
+        let wins = vec![
+            win("Finder", false),
+            win("微信", false),
+            win("Safari", true),
+        ];
+        let blocked = vec!["微信".into()];
+        assert_eq!(visible_blocked_in(&wins, &blocked).as_deref(), Some("微信"));
+        assert_eq!(visible_blocked_in(&wins, &["笔记".into()]), None);
+        assert_eq!(visible_blocked_in(&wins, &[]), None);
+    }
+
     #[test]
     fn blocklist_round_trips_and_audits_only_on_change() {
         let _g = BLOCKLIST_TEST_LOCK
@@ -288,8 +325,8 @@ mod tests {
         );
         let desktop = include_str!("../bot_desktop.rs");
         assert!(
-            desktop.contains("blocked_focused_app(app)"),
-            "整屏截图前必须查遮蔽名单"
+            desktop.contains("blocked_visible_app(app)"),
+            "整屏截图前必须查可见窗口遮蔽名单"
         );
     }
 }
