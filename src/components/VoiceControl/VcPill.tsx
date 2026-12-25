@@ -584,6 +584,11 @@ export function VcPill({
             {shown}
           </span>
         </div>
+        {state.visionNote && (
+          <p className="text-[11px] leading-5 text-[var(--t5)]" role="note">
+            {state.visionNote}
+          </p>
+        )}
         {state.ask?.resolved && <ResolvedAskRow ask={state.ask} />}
         <ReplyArea text={state.reply} placeholder="等待回复…" follow />
         <div className="flex items-center justify-end border-t border-[var(--edge)] pt-2">
@@ -626,6 +631,11 @@ export function VcPill({
         </div>
         <div className="border-t border-[var(--edge)] pt-2">
           <ReplyArea text={state.reply} placeholder={placeholder} />
+          {state.visionNote && (
+            <p className="mt-1.5 text-[11px] leading-5 text-[var(--t5)]" role="note">
+              {state.visionNote}
+            </p>
+          )}
         </div>
         <div className="flex items-center justify-between gap-2 border-t border-[var(--edge)] pt-2 text-[11px]">
           <span className="min-w-0 truncate text-[var(--t5)]" title={outcomeLabel}>

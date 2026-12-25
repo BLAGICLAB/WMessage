@@ -1,6 +1,6 @@
 //! 注入面单测：注入块并入末条消息 + 前缀稳定性（缓存命中的前提）。
 
-use super::inject::{build_history_msgs, build_injection, merge_injection};
+use super::inject::{append_last_user_note, build_history_msgs, build_injection, merge_injection};
 use super::ChatMsg;
 use serde_json::Value;
 
@@ -159,4 +159,37 @@ fn injected_message_is_the_last_entry() {
     let out = build_history_msgs(&history, &contents, Some("## 记忆"));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0]["role"], "user");
+}
+
+/// 视觉降级说明并入末条用户消息：纯文本接在末尾（用户原话仍在前半段），
+/// 多模态块数组追加一个 text 块、原图片块不动；只动末条用户消息
+#[test]
+fn append_last_user_note_handles_text_and_multimodal_last_user() {
+    let mut msgs = vec![
+        serde_json::json!({"role": "user", "content": "第一轮"}),
+        serde_json::json!({"role": "assistant", "content": "回答"}),
+        serde_json::json!({"role": "user", "content": "本轮"}),
+    ];
+    let note = "\n\n〔视觉降级〕当前模型不支持看图。";
+    append_last_user_note(&mut msgs, note);
+    assert_eq!(msgs[0]["content"], "第一轮", "前面消息不得被改");
+    assert_eq!(msgs[1]["content"], "回答", "助手消息不得被改");
+    assert_eq!(
+        msgs[2]["content"],
+        "本轮\n\n〔视觉降级〕当前模型不支持看图。"
+    );
+
+    let mut multimodal = vec![serde_json::json!({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "本轮"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+        ]
+    })];
+    append_last_user_note(&mut multimodal, "〔视觉降级〕只用树文本");
+    let blocks = multimodal[0]["content"].as_array().expect("仍为块数组");
+    assert_eq!(blocks.len(), 3, "追加一个 text 块");
+    assert_eq!(blocks[1]["type"], "image_url", "原图片块不动");
+    assert_eq!(blocks[2]["type"], "text");
+    assert_eq!(blocks[2]["text"], "〔视觉降级〕只用树文本");
 }

@@ -86,6 +86,8 @@ export type VcPillState = {
   confirm: VcPillConfirm | null;
   /** 已请求停止、等待后端收敛：独立于 statusDetail，不被工具/状态字幕清掉 */
   stopping: boolean;
+  /** 视觉降级说明（模型不能看图或探针失败时由 vc-vision-fallback 写入，保留到完成卡片） */
+  visionNote: string | null;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -107,6 +109,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   ask: null,
   confirm: null,
   stopping: false,
+  visionNote: null,
 };
 
 export type VcPillAction =
@@ -177,6 +180,12 @@ export type VcPillAction =
       questionId: string;
       action: VcPillAskResolvedAction;
       answer?: string | null;
+    }
+  | {
+      type: "vision_fallback";
+      sessionId: string;
+      voiceTurnId?: string | null;
+      detail?: string | null;
     }
   | { type: "dismiss" };
 
@@ -410,6 +419,7 @@ export function vcPillReducer(
         final: fromTimeout ? false : state.final,
         awaitingFinal: false,
         lastDeltaSeq: fromTimeout ? 0 : state.lastDeltaSeq,
+        visionNote: fromTimeout ? null : state.visionNote,
       };
     }
     case "turn_rejected": {
@@ -435,6 +445,7 @@ export function vcPillReducer(
         awaitingFinal: false,
         ask: null,
         confirm: null,
+        visionNote: null,
         error: {
           code: action.reason,
           message: action.message,
@@ -641,6 +652,16 @@ export function vcPillReducer(
         },
       };
     }
+    case "vision_fallback": {
+      if (state.phase !== "working") return state;
+      if (!matchesSession(state, action.sessionId)) return state;
+      if (!matchesTurn(state, action.voiceTurnId)) return state;
+      const detail = action.detail?.trim();
+      return {
+        ...state,
+        visionNote: detail || "当前模型不支持看图，本轮只用控件树文本",
+      };
+    }
     case "bot_turn_status": {
       if (!matchesSession(state, action.sessionId)) return state;
       const status = action.status;
@@ -838,6 +859,20 @@ export function useVcPillState() {
   useTauriListen<{ id?: unknown }>("vc-confirm-resolved", (p) => {
     if (p && typeof p.id === "string") {
       dispatch({ type: "confirm_resolved", id: p.id });
+    }
+  });
+  useTauriListen<{
+    sessionId?: unknown;
+    voiceTurnId?: unknown;
+    detail?: unknown;
+  }>("vc-vision-fallback", (p) => {
+    if (p && typeof p.sessionId === "string") {
+      dispatch({
+        type: "vision_fallback",
+        sessionId: p.sessionId,
+        voiceTurnId: typeof p.voiceTurnId === "string" ? p.voiceTurnId : null,
+        detail: typeof p.detail === "string" ? p.detail : null,
+      });
     }
   });
   useTauriListen<{ turnId?: unknown; text?: unknown }>(

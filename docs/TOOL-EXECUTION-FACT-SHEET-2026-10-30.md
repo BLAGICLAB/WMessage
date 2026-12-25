@@ -253,6 +253,11 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   dispatch 0.6 规则闸拒绝或弹确认）；但不在 dispatch 链上，因此不触发 L4 `pre_tool` 钩子与
   技能 `allowed-tools`，也不落 `tool.call` / `tool.return` 配对审计（只记 `vc.turn_start`
   带 `fast=true` 与 `vc.fast_path`）。这是「不调模型」的直接代价，如实登记。
+- **语音操控操控模型与视觉探针**（2026-12-25，`vc/model.rs`）：操控模型设置读写走配置写锁
+  （`vc_voice_model_get/set`，审计 `vc.voice_model_change`）；视觉探针是独立 HTTP 调用
+  （`vc_probe_model` / 自动判定，复用共享 LLM 客户端与既有鉴权/厂商验证解析），不在
+  dispatch 链、不落 `tool.call` / `tool.return`；降级只改本轮消息装配（不附截图、追加减说明），
+  不新增动作通道；探针只发内置测试图，不发用户屏幕截图。
 - `src-tauri/src/.mimosa/` 是钩子基线快照（已 gitignore），里面留着旧文案属正常，核查时
   要排除。
 

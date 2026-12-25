@@ -822,4 +822,53 @@ describe("VcPill", () => {
       screen.queryByRole("region", { name: "语音操控：待确认" }),
     ).toBeNull();
   });
+  it("视觉降级事件在执行中与完成卡片都显示说明，错会话/旧回合忽略", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+
+    act(() =>
+      emit("vc-vision-fallback", {
+        sessionId: "s2",
+        voiceTurnId: "t1",
+        detail: "别的会话",
+      }),
+    );
+    expect(within(working).queryByText("别的会话")).toBeNull();
+
+    act(() =>
+      emit("vc-vision-fallback", {
+        sessionId: "s1",
+        voiceTurnId: "t0",
+        detail: "旧回合",
+      }),
+    );
+    expect(within(working).queryByText("旧回合")).toBeNull();
+
+    const note = "当前模型（x）不支持看图，本轮只用控件树文本";
+    act(() =>
+      emit("vc-vision-fallback", {
+        sessionId: "s1",
+        voiceTurnId: "t1",
+        detail: note,
+      }),
+    );
+    expect(await within(working).findByText(note)).toBeInTheDocument();
+
+    act(() =>
+      emit("bot-turn-status", {
+        sessionId: "s1",
+        status: "completed",
+        detail: "",
+      }),
+    );
+    const done = await screen.findByRole("region", {
+      name: "语音操控：完成",
+    });
+    expect(within(done).getByText(note)).toBeInTheDocument();
+  });
+
 });

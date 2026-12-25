@@ -79,6 +79,27 @@ pub(super) fn merge_injection(content: &Value, injection: &str) -> Value {
     }
 }
 
+/// 末条用户消息追加一段说明（纯函数）：视觉降级等本轮补充约束不另起消息，
+/// 保持「末条 = 本轮用户发言」的结构（Anthropic 交替约束与前缀缓存都不动）。
+/// content 是字符串接在末尾，是多模态块数组追加一个 text 块；
+/// 找不到用户消息或其它形态时原样不动。
+pub(super) fn append_last_user_note(msgs: &mut [Value], note: &str) {
+    let Some(last) = msgs
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+    else {
+        return;
+    };
+    match last.get_mut("content") {
+        Some(Value::String(s)) => s.push_str(note),
+        Some(Value::Array(blocks)) => {
+            blocks.push(serde_json::json!({"type": "text", "text": note}));
+        }
+        _ => {}
+    }
+}
+
 /// 历史消息 → 请求消息数组（纯函数）。
 ///
 /// - `contents[i]`：第 i 条历史消息的最终 content（纯文本字符串或多模态块数组）

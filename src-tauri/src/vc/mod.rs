@@ -23,6 +23,7 @@ pub mod blocklist;
 pub mod config;
 pub mod context;
 pub mod fastpath;
+pub mod model;
 pub mod policy;
 pub mod runner;
 pub mod scope;

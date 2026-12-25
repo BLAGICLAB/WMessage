@@ -64,6 +64,76 @@ function isShotsInfo(v: unknown): v is ShotsInfo {
   return typeof info.count === "number" && typeof info.bytes === "number";
 }
 
+type VoiceModelOption = {
+  id: string;
+  label: string;
+  model: string;
+  provider: string;
+  enabled: boolean;
+  vendor: string | null;
+};
+
+type VoiceModelInfo = { current: string | null; options: VoiceModelOption[] };
+
+type ProbeResult = {
+  seesImage: boolean;
+  detail: string;
+  model: string;
+  cached: boolean;
+};
+
+function normalizeVoiceModelOption(v: unknown): VoiceModelOption | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  if (
+    typeof o.id !== "string" ||
+    typeof o.label !== "string" ||
+    typeof o.model !== "string" ||
+    typeof o.provider !== "string" ||
+    typeof o.enabled !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    id: o.id,
+    label: o.label,
+    model: o.model,
+    provider: o.provider,
+    enabled: o.enabled,
+    vendor: typeof o.vendor === "string" ? o.vendor : null,
+  };
+}
+
+function normalizeVoiceModelInfo(v: unknown): VoiceModelInfo | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as { current?: unknown; options?: unknown };
+  if (!(o.current === null || typeof o.current === "string")) return null;
+  if (!Array.isArray(o.options)) return null;
+  const options: VoiceModelOption[] = [];
+  for (const item of o.options) {
+    const opt = normalizeVoiceModelOption(item);
+    if (opt) options.push(opt);
+  }
+  return {
+    current:
+      typeof o.current === "string" && o.current.trim().length > 0
+        ? o.current
+        : null,
+    options,
+  };
+}
+
+function isProbeResult(v: unknown): v is ProbeResult {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.seesImage === "boolean" &&
+    typeof o.detail === "string" &&
+    typeof o.model === "string" &&
+    typeof o.cached === "boolean"
+  );
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
@@ -161,6 +231,12 @@ export function VoiceControlSection({
   const [shotsBusy, setShotsBusy] = useState(false);
   const [shotsMsg, setShotsMsg] = useState("");
   const [shotsError, setShotsError] = useState("");
+  const [modelInfo, setModelInfo] = useState<VoiceModelInfo | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeError, setProbeError] = useState("");
+  const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
 
   const refreshBlocklist = async (): Promise<boolean> => {
     try {
@@ -243,6 +319,67 @@ export function VoiceControlSection({
       setShotsError(errorText(e, "清除留痕截图失败，请重试"));
     } finally {
       setShotsBusy(false);
+    }
+  };
+
+  const refreshVoiceModel = async (): Promise<boolean> => {
+    try {
+      const raw = await invoke<unknown>("vc_voice_model_get");
+      const info = normalizeVoiceModelInfo(raw);
+      if (info) {
+        setModelInfo(info);
+      } else {
+        // 返回形状异常时按空选项兜底，避免单卡异常拖垮整个设置分区
+        setModelInfo({ current: null, options: [] });
+      }
+      setModelError("");
+      return true;
+    } catch (e) {
+      setModelInfo(null);
+      setModelError(errorText(e, "读取操控模型设置失败，请重试"));
+      return false;
+    }
+  };
+
+  const changeVoiceModel = async (entryId: string) => {
+    setModelBusy(true);
+    setModelError("");
+    setProbeResult(null);
+    setProbeError("");
+    try {
+      const next = await invoke<unknown>("vc_voice_model_set", {
+        entryId: entryId || null,
+      });
+      const current =
+        typeof next === "string" && next.trim().length > 0 ? next : null;
+      setModelInfo((prev) =>
+        prev ? { ...prev, current } : { current, options: [] },
+      );
+    } catch (e) {
+      setModelError(errorText(e, "保存操控模型失败，请重试"));
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const runProbe = async () => {
+    if (!modelInfo) return;
+    setProbeBusy(true);
+    setProbeError("");
+    setProbeResult(null);
+    try {
+      const raw = await invoke<unknown>("vc_probe_model", {
+        modelId: modelInfo.current ?? null,
+      });
+      if (isProbeResult(raw)) {
+        setProbeResult(raw);
+      } else {
+        setProbeError("视觉探针返回格式异常，请重试");
+      }
+    } catch (e) {
+      setProbeError(errorText(e, "视觉探针失败，请检查模型配置与网络后重试"));
+    } finally {
+      setProbeBusy(false);
     }
   };
 
@@ -339,6 +476,7 @@ export function VoiceControlSection({
     void refreshAutoCollapse();
     void refreshBlocklist();
     void refreshShots();
+    void refreshVoiceModel();
     // 去系统设置勾选后切回本窗口即刷新授权态，不用重进设置页
     const onFocus = () => {
       void refreshMic();
@@ -687,6 +825,114 @@ export function VoiceControlSection({
       </div>
 
       <div className="nm-card p-5">
+        <h2 className="text-lg font-semibold text-[var(--t1)]">
+          操控模型与视觉探针
+        </h2>
+        <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
+          语音操控可指定独立模型（默认跟随聊天当前模型），仅对语音回合生效。
+          首次用某个模型看图前会自动做视觉探针并缓存判定；不能看图的模型自动降级为只用控件树文本，
+          并在浮窗胶囊里说明。
+        </p>
+
+        {modelInfo ? (
+          <>
+            <label
+              htmlFor="vc-model-select"
+              className="mt-4 block text-sm font-medium text-[var(--t2)]"
+            >
+              操控模型
+            </label>
+            <select
+              id="vc-model-select"
+              className="nm-inset mt-1.5 w-full rounded-md px-2.5 py-1.5 text-sm text-[var(--t1)]"
+              value={modelInfo.current ?? ""}
+              onChange={(e) => void changeVoiceModel(e.target.value)}
+              disabled={modelBusy}
+            >
+              <option value="">跟随主模型</option>
+              {modelInfo.current &&
+                !modelInfo.options.some((o) => o.id === modelInfo.current) && (
+                  <option value={modelInfo.current}>
+                    当前条目已不存在（{modelInfo.current}）
+                  </option>
+                )}
+              {modelInfo.options.map((opt) => (
+                <option
+                  key={`${opt.provider}:${opt.id}`}
+                  value={opt.id}
+                  disabled={!opt.enabled}
+                >
+                  {opt.label}（{opt.model} · {opt.provider}）
+                  {opt.enabled ? "" : " · 已停用"}
+                </option>
+              ))}
+            </select>
+            {modelError && (
+              <p
+                className="mt-2 text-xs leading-5 text-[var(--danger)]"
+                role="alert"
+              >
+                {modelError}
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn-sm-action nm-outset"
+                onClick={() => void runProbe()}
+                disabled={probeBusy}
+              >
+                {probeBusy ? "测试中…" : "测试视觉能力"}
+              </button>
+              {probeResult && (
+                <span
+                  className={`text-xs leading-5 ${
+                    probeResult.seesImage
+                      ? "text-[var(--success)]"
+                      : "text-[var(--danger)]"
+                  }`}
+                  role="status"
+                >
+                  {probeResult.seesImage ? "能看图" : "不能看图"}：
+                  {probeResult.detail}
+                  {probeResult.cached ? "（缓存）" : ""}
+                </span>
+              )}
+            </div>
+            {probeError && (
+              <p
+                className="mt-2 text-xs leading-5 text-[var(--danger)]"
+                role="alert"
+              >
+                {probeError}
+              </p>
+            )}
+          </>
+        ) : modelError ? (
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <p
+              className="min-w-0 text-xs leading-5 text-[var(--danger)]"
+              role="alert"
+            >
+              {modelError}
+            </p>
+            <button
+              type="button"
+              className="btn-sm-action nm-outset"
+              onClick={() => void refreshVoiceModel()}
+            >
+              重试
+            </button>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs text-[var(--t5)]" role="status">
+            读取操控模型设置中…
+          </p>
+        )}
+      </div>
+
+      <div className="nm-card p-5">
         <h2 className="text-lg font-semibold text-[var(--t1)]">隐私与留痕</h2>
         <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
           遮蔽名单：名单内的应用在前台时，按下热键不会打开麦克风，也不读取界面或截图。
@@ -920,7 +1166,7 @@ export function VoiceControlSection({
         <h2 className="text-lg font-semibold text-[var(--t1)]">口径说明</h2>
         <p className="mt-2 text-xs leading-5 text-[var(--t5)]">
           识别全程本地推理、不出本机（模型经镜像源下载一次）。只看前台应用窗口，
-          命中遮蔽名单的应用不开麦克风、不读界面也不截图；操控模型与诊断随后续批次提供。
+          命中遮蔽名单的应用不开麦克风、不读界面也不截图；操控模型与视觉探针可在上方设置并测试，诊断卡随后续批次提供。
           识别文本落在聊天会话里（与打字消息同等对待），发给模型的窗口截图只在内存；
           动作留痕截图可在上方查看占用并一键清除。审计只记动作元数据，不记识别文本。
         </p>

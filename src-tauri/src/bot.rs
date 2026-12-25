@@ -33,7 +33,8 @@ pub use crate::bot_chat::{BotChatResult, ChatMsg, TaskExecOrigin, TaskRef};
 // 记忆整理要拿对话摘要来做合并；逐步执行要自己拼上下文、挂执行闸、
 // 标记任务归属——chat 侧只对外转出这五个。
 pub(crate) use crate::bot_chat::{
-    build_task_block, gen_dir_rule, set_bot_assigned, summarize_messages, ExecGuard,
+    build_task_block, emit_row_upserted, gen_dir_rule, set_bot_assigned, summarize_messages,
+    ExecGuard,
 };
 // 屏幕上下文装配复用桌面工具同一套树深度 / 节点上限口径。
 pub use crate::bot_model_loop::{
@@ -41,7 +42,13 @@ pub use crate::bot_model_loop::{
     parse_sse_chunk, run_model_loop, run_model_loop_core, shared_llm_client, LlmHttp, LoopTrace,
     ModelLoopDeps, ToolCallDelta, TurnStatus,
 };
-pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT};
+pub(crate) use crate::bot_ui::{
+    tool_activate_window, tool_ui_scroll, DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT,
+};
+// 语音快车道与视觉探针结构请求复用 Anthropic 适配层，族外走门面。
+pub(crate) use crate::bot_anthropic::{
+    anthropic_messages_url, apply_anthropic_auth, build_anthropic_body, ANTHROPIC_VERSION,
+};
 // bot_slash 是私有模块，集成测试（tests/llm_integration.rs）驱动
 // run_model_loop_core 需要构造停止守卫，此处转出口径唯一公开。
 pub use crate::bot_slash::{StopGuard, StopToken};
@@ -56,7 +63,8 @@ pub(crate) use crate::bot_slash::{
 pub use crate::bot_fs::{resolve_with_perm, FileChangeReceipt};
 // 文件读上限、内容哈希与 diff 生成：trace 侧与读盘类工具共用。
 pub(crate) use crate::bot_fs::{
-    build_unified_diff, sha256_hex, sha256_hex_bytes, strip_verbatim, READ_MAX_BYTES,
+    build_unified_diff, sha256_hex, sha256_hex_bytes, strip_verbatim, tool_rule_for,
+    ToolRuleAction, READ_MAX_BYTES,
 };
 // 回收站上下文：回滚侧把被创建文件移入废纸篓时复用同一 NSFileManager 口径。
 /// 族外（ui/）引用桌面权限披露走门面——bot 命名空间门禁禁深层路径。

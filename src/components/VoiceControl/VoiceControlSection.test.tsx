@@ -796,4 +796,113 @@ describe("VoiceControlSection", () => {
     );
     expect(await screen.findByText(/状态：已注册/)).toBeInTheDocument();
   });
+  it("操控模型与视觉探针：选择条目保存并调用探针显示结果", async () => {
+    const modelInfo = {
+      current: null,
+      options: [
+        {
+          id: "m-vision",
+          label: "视觉模型",
+          model: "gpt-4o",
+          provider: "openai",
+          enabled: true,
+          vendor: "openai",
+        },
+        {
+          id: "m-off",
+          label: "停用模型",
+          model: "old-1",
+          provider: "anthropic",
+          enabled: false,
+          vendor: null,
+        },
+      ],
+    };
+    const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "vc_model_status") return noModels;
+        if (cmd === "vc_mic_permission") return "granted";
+        if (cmd === "vc_hotkey_get") return hotkeyInfo;
+        if (cmd === "vc_auto_collapse_get") return false;
+        if (cmd === "vc_blocklist_get") return [];
+        if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+        if (cmd === "vc_voice_model_get") return modelInfo;
+        if (cmd === "vc_voice_model_set") return args?.entryId ?? null;
+        if (cmd === "vc_probe_model") {
+          return {
+            seesImage: false,
+            detail: "模型回复无法查看图片：无法查看",
+            model: "old-1",
+            cached: true,
+          };
+        }
+        return null;
+      },
+    );
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const select = await screen.findByLabelText("操控模型");
+    expect(select).toHaveValue("");
+    expect(screen.getByRole("option", { name: /停用模型/ })).toBeDisabled();
+    fireEvent.change(select, { target: { value: "m-vision" } });
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "vc_voice_model_set" && c.args?.entryId === "m-vision",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(select).toHaveValue("m-vision"));
+
+    fireEvent.click(screen.getByRole("button", { name: "测试视觉能力" }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.cmd === "vc_probe_model" && c.args?.modelId === "m-vision",
+        ),
+      ).toBe(true),
+    );
+    expect(
+      await screen.findByText(
+        "不能看图：模型回复无法查看图片：无法查看（缓存）",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("视觉探针失败显示错误提示", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      if (cmd === "vc_voice_model_get") return { current: null, options: [] };
+      if (cmd === "vc_probe_model") throw new Error("网络不可用");
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    await screen.findByLabelText("操控模型");
+    fireEvent.click(screen.getByRole("button", { name: "测试视觉能力" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("网络不可用");
+  });
+
 });

@@ -449,8 +449,8 @@ fn fast_tool_name(cmd: &FastCommand) -> &'static str {
 
 /// per-tool 授权规则（设置页规则卡）放行才走快车道：deny / ask 一律回落正常
 /// 模型回合，由 dispatch 规则闸拒绝或弹确认，快车道不替用户绕过显式规则。
-pub(crate) fn rule_permits_fast_path(rule: Option<crate::bot_fs::ToolRuleAction>) -> bool {
-    matches!(rule, None | Some(crate::bot_fs::ToolRuleAction::Allow))
+pub(crate) fn rule_permits_fast_path(rule: Option<crate::bot::ToolRuleAction>) -> bool {
+    matches!(rule, None | Some(crate::bot::ToolRuleAction::Allow))
 }
 
 fn status_label(status: ToolStatus) -> &'static str {
@@ -496,7 +496,7 @@ async fn write_row<R: tauri::Runtime>(
     })
     .await
     .map_err(CommandError::DbError)?;
-    crate::bot_chat::emit_row_upserted(app, Some(session_id), &row_for_event);
+    crate::bot::emit_row_upserted(app, Some(session_id), &row_for_event);
     Ok(())
 }
 
@@ -509,14 +509,14 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
     content: &str,
     client_msg_id: &str,
     refs_json: Option<&str>,
-) -> CommandResult<Option<crate::bot_chat::BotChatResult>> {
+) -> CommandResult<Option<crate::bot::BotChatResult>> {
     let Some(cmd) = parse_fast_command(content) else {
         return Ok(None);
     };
     if !crate::ui::ui_enabled(app).await {
         return Err(CommandError::VcUiAutomationOff);
     }
-    if !rule_permits_fast_path(crate::bot_fs::tool_rule_for(app, fast_tool_name(&cmd))) {
+    if !rule_permits_fast_path(crate::bot::tool_rule_for(app, fast_tool_name(&cmd))) {
         return Ok(None);
     }
     let windows = match tauri::async_runtime::spawn_blocking(crate::ui::list_windows).await {
@@ -547,7 +547,7 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
     let (reply, outcome) = match action {
         FastAction::SwitchWindow(w) => {
             let args = serde_json::json!({ "windowId": w.id }).to_string();
-            let res = crate::bot_ui::tool_activate_window(app, &args).await;
+            let res = crate::bot::tool_activate_window(app, &args).await;
             let outcome = status_label(res.status);
             let text = if res.status.is_success() {
                 format!("已切换到「{}」（{}）", w.title, w.app)
@@ -571,7 +571,7 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
                 "lines": lines,
             })
             .to_string();
-            let res = crate::bot_ui::tool_ui_scroll(app, &args, true, Some(session_id)).await;
+            let res = crate::bot::tool_ui_scroll(app, &args, true, Some(session_id)).await;
             let outcome = status_label(res.status);
             let text = if res.status.is_success() {
                 format!(
@@ -600,7 +600,7 @@ pub(crate) async fn try_voice_fast_path<R: tauri::Runtime>(
             ("ms", started.elapsed().as_millis().to_string()),
         ],
     );
-    Ok(Some(crate::bot_chat::BotChatResult {
+    Ok(Some(crate::bot::BotChatResult {
         text: reply,
         task_refs: Vec::new(),
         busy: false,
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn per_tool_rules_deny_or_ask_fall_back_to_model() {
-        use crate::bot_fs::ToolRuleAction;
+        use crate::bot::ToolRuleAction;
         assert!(rule_permits_fast_path(None));
         assert!(rule_permits_fast_path(Some(ToolRuleAction::Allow)));
         assert!(

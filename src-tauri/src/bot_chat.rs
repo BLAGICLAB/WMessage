@@ -862,7 +862,7 @@ pub(crate) use flow::TurnOrigin;
 // busy 零落行入口（bot_chat_entry）生产路径就要这三个：enabled 闸、busy 兜底
 // 结果、自持守卫后的主链入口
 use flow::{bot_chat_guarded, busy_chat_result, require_bot_enabled};
-use inject::{build_history_msgs, build_injection};
+use inject::{append_last_user_note, build_history_msgs, build_injection};
 // 出处池（bot_model_loop::evidence）按这两根锚剥离并进用户消息的注入段
 pub(crate) use inject::{MERGED_INJECTION_BOUNDARY, MERGED_INJECTION_HEAD};
 #[cfg(test)]

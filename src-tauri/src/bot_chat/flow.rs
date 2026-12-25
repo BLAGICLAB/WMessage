@@ -755,24 +755,32 @@ pub(super) async fn bot_chat_guarded(
         if let Some(png) =
             crate::vc::context::take_pending_shot(session_id.as_deref().unwrap_or(""))
         {
-            if let Some(part) = image_part_from_png_bytes(&png) {
-                let last_user = msgs
-                    .iter_mut()
-                    .rev()
-                    .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"));
-                if let Some(text) = last_user
-                    .as_ref()
-                    .and_then(|m| m.get("content"))
-                    .and_then(|c| c.as_str())
-                    .map(|s| s.to_string())
-                {
-                    if let Some(m) = last_user {
-                        m["content"] = serde_json::json!([
-                            {"type": "text", "text": text},
-                            part
-                        ]);
+            let decision = crate::vc::model::decide_voice_shot(&app, session_id.as_deref()).await;
+            if decision.attach {
+                if let Some(part) = image_part_from_png_bytes(&png) {
+                    let last_user = msgs
+                        .iter_mut()
+                        .rev()
+                        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"));
+                    if let Some(text) = last_user
+                        .as_ref()
+                        .and_then(|m| m.get("content"))
+                        .and_then(|c| c.as_str())
+                        .map(|s| s.to_string())
+                    {
+                        if let Some(m) = last_user {
+                            m["content"] = serde_json::json!([
+                                {"type": "text", "text": text},
+                                part
+                            ]);
+                        }
                     }
                 }
+            } else if let Some(detail) = decision.detail.as_deref() {
+                let note = format!(
+                    "\n\n〔视觉降级〕{detail}。请只依据控件树文本定位控件，不要假设能看到截图。"
+                );
+                append_last_user_note(&mut msgs, &note);
             }
         }
     }

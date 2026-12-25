@@ -1,6 +1,6 @@
 # ACC-P · 语音操控（L2 实机卡）
 
-> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 7 条功能（6-142 ~ 6-148），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-42）。
+> 覆盖 `SPEC.md`「6. 数据、集成与平台」新增的语音操控 8 条功能（6-142 ~ 6-149），对应矩阵 `docs/acceptance/matrix.csv` 的 D6 域（ACC-P-36 ~ ACC-P-43）。
 > 判据写法与证据规范见 `docs/ACCEPTANCE-PLAN-2026-10-30.md`；审计事件名取自 `docs/acceptance/event-names.md` 白名单。
 > 数据目录（macOS）：`~/Library/Application Support/com.renshi.wmessage/`。下文的 `<data_dir>` 指该目录；模型目录也可用环境变量 `WMESSAGE_VOICE_MODEL_DIR` 覆盖。
 > 日志检索统一写法：`grep -F "<事件名>" "<data_dir>/bot.log" | tail -20`。
@@ -148,3 +148,24 @@
 - **证据**：浮窗与语音记录页截图 + `bot.log` 中 `vc.turn_start`/`vc.fast_path` grep + 未命中回落模型回合日志 + 关闭 UI 总开关错误码
 - **失败处置**：说了指令仍进模型先查整句是否命中（长句、带宾语「把页面往下滚」或多步指令当前回落模型）与 `bot_chat` 是否带 `voiceTurnId`；命中但窗口没动看 `vc.fast_path` 的 `result` 与工具层拒绝/遮蔽原因；滚动找不到目标确认有前台外部窗口（不含 wmessage 自身窗口）
 - **缺口补验**：**L1 已过**（`vc::fastpath` 8 例、`vc::runner` 7 例、`voice::tests::voice_turn_guard`）；缺实机：真实语音走快车道切窗口/滚动不调模型、未命中与窗口歧义回落模型、UI 总开关未开 `VC_UI_AUTOMATION_OFF` 拒绝
+
+### ACC-P-43 · 语音操控操控模型设置与视觉探针
+
+- **SPEC**：6-149
+- **层级**：L1+L2（L1 自动化 + L2 实机）
+- **前置**：语音操控已开、UI 自动化总开关已开、麦克风与语音模型就绪、模型库至少有一个能看图的视觉模型与一个不能看图的模型；可观察 `bot.log`、设置页、`bot-config.json`、语音胶囊浮窗与语音记录页
+- **步骤**：
+  1. 设置页 → 语音操控 → 「操控模型与视觉探针」：确认下拉首项为「跟随主模型」并列出模型库条目（停用条目禁用且带「已停用」）；选择一个非空条目：确认 `bot-config.json` 的 `voice_model_id` 写入该条目 id、`bot.log` 出现 `vc.voice_model_change`；再选回「跟随主模型」确认键值清空；把 `voice_model_id` 手工改成库中不存在的 id 后打开设置页：确认显示「当前条目已不存在（id）」且对不存在/停用条目的保存被拒（`InvalidArgument`，`field=entryId`）；重复保存当前已选条目不再新增 `vc.voice_model_change`。
+  2. 点「测试视觉能力」：对能看图的模型确认结果文案为「能看图：…识别出测试图里的数字 7」，`bot.log` 出现 `vc.probe_model`（`source=manual`、`sees_image=true`）；再点一次确认结果标注「（缓存）」且审计 `cached=true`；换不能看图的模型确认显示「不能看图：…」；制造一次网络/HTTP 失败（如临时把该厂商 base URL 改成不可达地址或断网）确认探针报错（`role=alert` 文案含失败原因），恢复后再点可重新探测成功且不沿用失败缓存。
+  3. 把操控模型设为探针判定不能看图的模型，按住热键说一条真实语音指令（如「打开设置」）：确认本轮不向模型附加截图、`bot.log` 出现 `vc.probe_model`（`source=auto`）与 `vc.vision_fallback`，模型仍凭控件树文本完成或如实汇报；浮窗执行中卡片与完成卡片显示「当前模型（…）不支持看图，本轮只用控件树文本」，会话末条用户消息带〔视觉降级〕说明。
+  4. 把操控模型切回能看图的模型（或「跟随主模型」）再发起一次语音：确认恢复附带截图、不再出现 `vc.vision_fallback` 与降级说明；新一轮语音开始时上一轮降级说明已清空。
+  5. 制造一次探针失败（不可达 base URL 或超时）后发起语音：确认本轮保守降级且浮窗显示「视觉探针失败（…），本轮只用控件树文本」，恢复后下一轮自动重试探测并恢复正常；再把 `voice_model_id` 指向缺 key 或厂商未验证的条目：确认目标解析失败保持原行为（照常尝试附图，不发降级说明）。
+- **判据**：
+  1. 【可核对】`cargo test --lib vc::model` 通过（回复判定拒绝词优先与数字 7/七、条目顺序与停用标记、非法/停用条目拒绝、探针缓存键归一化、OpenAI/Anthropic 图文请求与响应解析、失败不缓存、降级决策与说明、三命令注册/接线/事件字面量 9 例）；`cargo test --lib bot_chat::inject` 通过（10 例，含末条用户消息文本与多模态形态追加降级说明）；`grep -n "vc_voice_model_get\|vc_voice_model_set\|vc_probe_model" src-tauri/src/vc/model.rs src-tauri/src/startup/commands.rs src/components/VoiceControl/VoiceControlSection.tsx` 命中。
+  2. 【可审计】改操控模型落 `vc.voice_model_change`、每次探测落 `vc.probe_model`、自动降级落 `vc.vision_fallback`（`grep -n "vc.voice_model_change\|vc.probe_model\|vc.vision_fallback" src-tauri/src/vc/model.rs` 命中）；设置保存保留 `voice_model_id`（`grep -n "voice_model_id" src-tauri/src/bot/config/commands/sanitize.rs src-tauri/src/vc/model.rs` 命中）。
+  3. 【可观测】降级说明同时落审计与前端广播：`grep -n "vc-vision-fallback" src-tauri/src/vc/model.rs src/components/VoiceControl/useVcPillState.ts` 命中；浮窗执行中与完成卡片都渲染说明（`grep -n "visionNote" src/components/VoiceControl/useVcPillState.ts src/components/VoiceControl/VcPill.tsx` 命中），且仅同会话同 turn 生效、保留到完成卡片、新一轮清空（`npx vitest run src/components/VoiceControl/useVcPillState.test.ts src/components/VoiceControl/VcPill.test.tsx` 通过）。
+  4. 【可核对】截图判定接线在取到待附截图之后：`grep -n "decide_voice_shot\|append_last_user_note\|take_pending_shot" src-tauri/src/bot_chat/flow.rs` 命中（三者行号依次递增）；两种降级文案由 `grep -n "当前模型\|视觉探针失败\|只用控件树文本" src-tauri/src/vc/model.rs` 命中。
+  5. 【可核对】设置页操控模型与视觉探针卡：`npx vitest run src/components/VoiceControl/VoiceControlSection.test.tsx` 通过（下拉列出跟随主模型与条目、选择触发 `vc_voice_model_set`、探针能/不能看图与缓存标记、探针失败提示与加载失败重试）；`npx tsc --noEmit` 通过。
+- **证据**：设置页操控模型下拉与探针结果截图 + `bot-config.json` 中 `voice_model_id` 片段 + `bot.log` 中 `vc.voice_model_change` / `vc.probe_model` / `vc.vision_fallback` grep + 不能看图模型语音回合请求（无图片部件）与浮窗降级说明截图
+- **失败处置**：探针结果不对先核对内置探针图与回复判定（`cargo test --lib vc::model`）；一直不降级先查 `voice_model_id` 是否指向可用条目、厂商是否已验证（解析失败按原行为附图）与缓存命中；浮窗不显示说明先查 `vc-vision-fallback` 的 `sessionId` / `voiceTurnId` 是否与当前回合匹配
+- **缺口补验**：**L1 已过**（`vc::model` 9 例、`bot_chat::inject` 10 例、`VoiceControlSection.test.tsx` / `useVcPillState.test.ts` / `VcPill.test.tsx` 共 71 例、`npx tsc --noEmit`）；缺实机：设置页选模型与探针能/不能看图（含缓存与失败不缓存）、真实语音回合不能看图自动降级只用树文本与浮窗说明、探针失败降级与恢复重试、解析失败保持原行为、设置保存不丢 `voice_model_id`

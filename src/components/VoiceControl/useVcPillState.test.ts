@@ -875,4 +875,50 @@ describe("vcPillReducer", () => {
     expect(resolved.confirm).toBeNull();
     expect(resolved.phase).toBe("working");
   });
+  it("视觉降级说明按会话与 turn 围栏写入并保留到完成态，新一轮清空", () => {
+    let s = run([transcript("t1", "帮我点发送"), accepted("t1", "s1", "帮我点发送")]);
+    s = vcPillReducer(s, {
+      type: "vision_fallback",
+      sessionId: "s2",
+      detail: "别的会话",
+    });
+    expect(s.visionNote).toBeNull();
+    s = vcPillReducer(s, {
+      type: "vision_fallback",
+      sessionId: "s1",
+      voiceTurnId: "t0",
+      detail: "旧回合",
+    });
+    expect(s.visionNote).toBeNull();
+
+    s = vcPillReducer(s, {
+      type: "vision_fallback",
+      sessionId: "s1",
+      voiceTurnId: "t1",
+      detail: "当前模型（x）不支持看图，本轮只用控件树文本",
+    });
+    expect(s.visionNote).toBe("当前模型（x）不支持看图，本轮只用控件树文本");
+
+    s = vcPillReducer(s, {
+      type: "bot_turn_status",
+      sessionId: "s1",
+      status: "completed",
+      detail: "",
+    });
+    expect(s.phase).toBe("done");
+    expect(s.visionNote).toBe("当前模型（x）不支持看图，本轮只用控件树文本");
+
+    // 新一轮转录重置状态（说明不跨轮残留）
+    s = vcPillReducer(s, transcript("t2", "下一轮"));
+    expect(s.visionNote).toBeNull();
+
+    // 非 working 阶段到达的降级事件忽略
+    const idle = vcPillReducer(INITIAL_VC_PILL_STATE, {
+      type: "vision_fallback",
+      sessionId: "s1",
+      detail: "迟到",
+    });
+    expect(idle.visionNote).toBeNull();
+  });
+
 })
