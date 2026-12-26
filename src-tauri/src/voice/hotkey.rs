@@ -411,6 +411,9 @@ struct SettingsFile {
     /// 完成后自动收起浮窗（默认关；旧版配置缺该字段时按 false 解析）
     #[serde(rename = "autoCollapse", default)]
     auto_collapse: bool,
+    /// 语音鼠标操作免确认（默认关；开启后语音会话 ui_mouse 不再弹任何确认）
+    #[serde(rename = "mouseAutoApprove", default)]
+    mouse_auto_approve: bool,
 }
 
 /// 只读自动收起开关的宽松视图：热键字段缺失/非法不影响该开关的读取
@@ -418,6 +421,13 @@ struct SettingsFile {
 struct AutoCollapseDoc {
     #[serde(rename = "autoCollapse", default)]
     auto_collapse: bool,
+}
+
+/// 只读鼠标免确认开关的宽松视图：热键字段缺失/非法不影响该开关的读取
+#[derive(serde::Deserialize)]
+struct MouseAutoApproveDoc {
+    #[serde(rename = "mouseAutoApprove", default)]
+    mouse_auto_approve: bool,
 }
 
 /// 完成后自动收起（默认关）：配置文件缺失或损坏都按关闭处理
@@ -435,6 +445,26 @@ pub(crate) fn auto_collapse_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bo
         Ok(doc) => doc.auto_collapse,
         Err(e) => {
             log::warn!(target: "voice::hotkey", "自动收起配置解析失败，按关闭处理：{e}");
+            false
+        }
+    }
+}
+
+/// 语音会话的 ui_mouse 是否全部免确认（默认关）：配置文件缺失或损坏都按关闭处理
+pub(crate) fn mouse_auto_approve_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    let path = settings_path(app);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            log::warn!(target: "voice::hotkey", "读取鼠标免确认配置失败，按关闭处理：{e}");
+            return false;
+        }
+    };
+    match serde_json::from_str::<MouseAutoApproveDoc>(&raw) {
+        Ok(doc) => doc.mouse_auto_approve,
+        Err(e) => {
+            log::warn!(target: "voice::hotkey", "鼠标免确认配置解析失败，按关闭处理：{e}");
             false
         }
     }
@@ -492,14 +522,16 @@ fn write_settings<R: tauri::Runtime>(
     app: &AppHandle<R>,
     sc: Shortcut,
     auto_collapse: bool,
+    mouse_auto_approve: bool,
 ) -> CommandResult<()> {
-    write_settings_raw(app, &sc.into_string(), auto_collapse)
+    write_settings_raw(app, &sc.into_string(), auto_collapse, mouse_auto_approve)
 }
 
 fn write_settings_raw<R: tauri::Runtime>(
     app: &AppHandle<R>,
     hotkey: &str,
     auto_collapse: bool,
+    mouse_auto_approve: bool,
 ) -> CommandResult<()> {
     let path = settings_path(app);
     if let Some(parent) = path.parent() {
@@ -510,6 +542,7 @@ fn write_settings_raw<R: tauri::Runtime>(
         version: SETTINGS_VERSION,
         hotkey: hotkey.to_string(),
         auto_collapse,
+        mouse_auto_approve,
     })
     .map_err(|e| CommandError::IoError(format!("序列化热键配置失败：{e}")))?;
     crate::db::atomic_write(&path, &body)
@@ -710,6 +743,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
     let sc = parse_user_input(platform, raw)?;
     let current = configured_shortcut(app, platform);
     let auto_collapse = auto_collapse_enabled(app);
+    let mouse_auto_approve = mouse_auto_approve_enabled(app);
     if sc == current {
         if crate::vc::config::vc_enabled_with(app) {
             ensure_registered_inner(app, platform)?;
@@ -727,7 +761,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
             Err(detail) => return Err(hotkey_taken_error(platform, sc, detail)),
         }
     }
-    if let Err(e) = write_settings(app, sc, auto_collapse) {
+    if let Err(e) = write_settings(app, sc, auto_collapse, mouse_auto_approve) {
         if registered_now {
             if let Err(ue) = unregister_with(app, sc) {
                 log::warn!(target: "voice::hotkey", "回滚注销新热键失败：{ue}");
@@ -744,7 +778,7 @@ fn set_hotkey_locked<R: tauri::Runtime>(
                             log::warn!(target: "voice::hotkey", "回滚注销新热键失败：{ue}");
                         }
                     }
-                    if let Err(we) = write_settings(app, old, auto_collapse) {
+                    if let Err(we) = write_settings(app, old, auto_collapse, mouse_auto_approve) {
                         log::warn!(
                             target: "voice::hotkey",
                             "回滚热键配置失败：{}",
@@ -821,7 +855,7 @@ pub(crate) fn set_auto_collapse_with<R: tauri::Runtime>(
     }
     let raw =
         stored_hotkey_raw(app).unwrap_or_else(|| default_for(Platform::current()).into_string());
-    write_settings_raw(app, &raw, enabled)?;
+    write_settings_raw(app, &raw, enabled, mouse_auto_approve_enabled(app))?;
     crate::audit::write_event(
         app,
         crate::audit::AuditLevel::Info,
@@ -858,6 +892,52 @@ pub async fn vc_auto_collapse_set<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || set_auto_collapse_with(&app, enabled))
         .await
         .map_err(|e| CommandError::IoError(format!("修改自动收起设置任务失败：{e}")))?
+}
+
+/// 设置「鼠标操作免确认」：落盘后留审计；同值幂等不写审计。
+/// 工具层每次执行 ui_mouse 时按该配置读取（默认关 = 只留不可逆与未信任应用确认）。
+pub(crate) fn set_mouse_auto_approve_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<bool> {
+    let _guard = op_lock();
+    let before = mouse_auto_approve_enabled(app);
+    if before == enabled {
+        return Ok(enabled);
+    }
+    let auto_collapse = auto_collapse_enabled(app);
+    let raw =
+        stored_hotkey_raw(app).unwrap_or_else(|| default_for(Platform::current()).into_string());
+    write_settings_raw(app, &raw, auto_collapse, enabled)?;
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.mouse_auto_approve_change",
+        &[
+            ("enabled", enabled.to_string()),
+            ("user", crate::ui::os_user()),
+        ],
+    );
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn vc_mouse_auto_approve_get<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || Ok(mouse_auto_approve_enabled(&app)))
+        .await
+        .map_err(|e| CommandError::IoError(format!("读取鼠标免确认设置任务失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn vc_mouse_auto_approve_set<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || set_mouse_auto_approve_with(&app, enabled))
+        .await
+        .map_err(|e| CommandError::IoError(format!("修改鼠标免确认设置任务失败：{e}")))?
 }
 
 #[cfg(test)]

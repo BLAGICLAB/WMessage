@@ -96,6 +96,8 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         crate::voice::hotkey::vc_hotkey_set,
         crate::voice::hotkey::vc_auto_collapse_get,
         crate::voice::hotkey::vc_auto_collapse_set,
+        crate::voice::hotkey::vc_mouse_auto_approve_get,
+        crate::voice::hotkey::vc_mouse_auto_approve_set,
         crate::voice::models::vc_model_status,
         crate::voice::models::vc_model_download,
         crate::voice::permission::vc_mic_permission,

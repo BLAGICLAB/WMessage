@@ -34,6 +34,12 @@ pub(crate) fn app_is_trusted<R: tauri::Runtime>(app: &AppHandle<R>, window: &UiW
     window_is_trusted(&cfg.ui_trusted_apps, window)
 }
 
+/// 按当前加载配置判定应用显示名是否在信任名单（整屏命中只有应用名、无 bundle id）
+pub(crate) fn app_name_is_trusted<R: tauri::Runtime>(app: &AppHandle<R>, app_name: &str) -> bool {
+    let cfg = crate::bot::load_config(app);
+    app_is_trusted_in(&cfg.ui_trusted_apps, app_name, None)
+}
+
 /// 设置页候选：当前可接管窗口里去重后的应用
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +127,9 @@ mod tests {
         assert!(!app_is_trusted_in(&trusted, "Google Chrome", None));
         assert!(!app_is_trusted_in(&[], "微信", None));
         assert!(!app_is_trusted_in(&["".to_string()], "微信", None));
+        // 整屏命中只带应用名：显示名精确匹配即可命中，不做大小写/子串放宽
+        assert!(app_is_trusted_in(&trusted, "Finder", None));
+        assert!(!app_is_trusted_in(&trusted, "find", None));
     }
 
     #[test]

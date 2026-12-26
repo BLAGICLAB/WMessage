@@ -1454,7 +1454,7 @@ html.vc-pill-window body {
 }
 
 /* 语音操控 agent 专用鼠标浮窗（?window=vc-cursor）：透明点击穿透，只显示
-   独立光标与点击 / 拖拽涟漪；箭头热点与后端窗口偏移 (8, 6) 对齐。 */
+   独立光标与点击 / 拖拽涟漪；箭头热点与后端窗口偏移 (30, 28) 对齐。 */
 html.vc-cursor-window,
 html.vc-cursor-window body,
 html.vc-cursor-window #root {
@@ -1467,51 +1467,49 @@ html.vc-cursor-window body {
 }
 .vc-agent-cursor {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 96px;
+  height: 96px;
   pointer-events: none;
-  opacity: 0.96;
-  transition: opacity var(--dur-card) var(--ease-out);
-}
-.vc-agent-cursor--idle {
-  opacity: 0;
+  opacity: 1;
 }
 .vc-agent-cursor-arrow {
   position: absolute;
   left: 0;
   top: 0;
-  width: 32px;
-  height: 32px;
-  fill: #fff;
-  stroke: #111827;
-  stroke-width: 1.4;
+  width: 96px;
+  height: 96px;
+  fill: #2563eb;
+  stroke: #ffffff;
+  stroke-width: 3;
   stroke-linejoin: round;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
-  transform-origin: 8px 6px;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.55))
+    drop-shadow(0 0 3px rgba(255, 255, 255, 0.55));
+  transform-origin: 30px 28px;
   transition: transform var(--dur-chip) var(--ease-out);
 }
 .vc-agent-cursor--click .vc-agent-cursor-arrow,
 .vc-agent-cursor--right-click .vc-agent-cursor-arrow,
 .vc-agent-cursor--middle-click .vc-agent-cursor-arrow {
-  transform: scale(0.82);
+  transform: scale(0.86);
 }
 .vc-agent-cursor--drag .vc-agent-cursor-arrow,
 .vc-agent-cursor--scroll-up .vc-agent-cursor-arrow,
 .vc-agent-cursor--scroll-down .vc-agent-cursor-arrow {
-  transform: scale(0.92);
+  transform: scale(0.94);
 }
 .vc-agent-cursor-ring {
   position: absolute;
-  left: 8px;
-  top: 6px;
-  width: 16px;
-  height: 16px;
-  margin-left: -8px;
-  margin-top: -8px;
+  left: 30px;
+  top: 28px;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
   border-radius: 9999px;
-  border: 2px solid rgba(59, 130, 246, 0.9);
-  background: rgba(59, 130, 246, 0.18);
-  transform: scale(0.6);
+  border: 3px solid rgba(37, 99, 235, 0.95);
+  background: rgba(37, 99, 235, 0.22);
+  transform: scale(0.55);
   opacity: 0.95;
   animation: vc-agent-cursor-pulse 480ms ease-out forwards;
 }

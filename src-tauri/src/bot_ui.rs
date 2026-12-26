@@ -33,13 +33,13 @@ mod trust;
 pub use batch::tool_ui_batch;
 pub(crate) use batch::MAX_STEPS as MAX_BATCH_STEPS;
 pub use mouse::tool_ui_mouse;
-pub(crate) use trust::app_is_trusted;
 #[cfg(test)]
 pub(crate) use trust::app_is_trusted_in;
 pub use trust::{
     __cmd__ui_trusted_app_candidates, __tauri_command_name_ui_trusted_app_candidates,
     ui_trusted_app_candidates,
 };
+pub(crate) use trust::{app_is_trusted, app_name_is_trusted};
 
 /// 控件树最大深度（默认；超出即截断——深层树在原生应用里动辄几百节点）
 const DEFAULT_MAX_DEPTH: usize = 6;

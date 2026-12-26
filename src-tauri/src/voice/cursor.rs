@@ -16,12 +16,14 @@ const CURSOR_LABEL: &str = "vc-cursor";
 /// 前端入口查询参数：`main.tsx` 据此分流渲染光标浮窗而不是主应用
 const CURSOR_ENTRY: &str = "index.html?window=vc-cursor";
 /// 光标浮窗尺寸（逻辑像素）
-const CURSOR_SIZE: f64 = 44.0;
-/// 光标箭头热点相对窗口左上角的偏移（与前端 SVG 箭头尖端对齐）
-const HOTSPOT_X: f64 = 8.0;
-const HOTSPOT_Y: f64 = 6.0;
-/// 动作结束后的空闲隐藏延迟（毫秒）
-const IDLE_HIDE_MS: u64 = 1500;
+const CURSOR_SIZE: f64 = 96.0;
+/// 光标箭头热点相对窗口左上角的偏移（与前端 96×96 SVG 箭头尖端对齐；
+/// 四周留白同时容纳点击涟漪外扩与阴影，不被浮窗裁切）
+const HOTSPOT_X: f64 = 30.0;
+const HOTSPOT_Y: f64 = 28.0;
+/// 动作结束后光标保持可见的停留时长（毫秒）：给用户看清蓝色箭头与完整涟漪，
+/// 停留结束才广播 idle 并隐藏浮窗
+const IDLE_HIDE_MS: u64 = 3000;
 /// 代次：每次 begin 递增；finish 的延迟隐藏只在代次未变时执行，避免新动作的
 /// 光标刚出现就被上一轮的空闲隐藏收掉。
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -57,9 +59,8 @@ pub(crate) fn set_state<R: tauri::Runtime>(app: &AppHandle<R>, state: &str) {
     emit_state(app, state);
 }
 
-/// 动作结束：先广播 idle，再在空闲延迟后隐藏浮窗（期间有新动作则取消隐藏）
+/// 动作结束：光标保持可见停留，期满后广播 idle 并隐藏浮窗（期间有新动作则取消隐藏）
 pub(crate) fn finish<R: tauri::Runtime>(app: &AppHandle<R>) {
-    emit_state(app, "idle");
     let gen = GENERATION.load(Ordering::SeqCst);
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -73,6 +74,7 @@ pub(crate) fn finish<R: tauri::Runtime>(app: &AppHandle<R>) {
                 return;
             }
             if let Some(window) = app_for_main.get_webview_window(CURSOR_LABEL) {
+                emit_state(&app_for_main, "idle");
                 if let Err(e) = window.hide() {
                     log::warn!(target: "voice::cursor", "隐藏 agent 光标浮窗失败：{e}");
                 }
@@ -155,8 +157,10 @@ fn show_or_create<R: tauri::Runtime>(app: &AppHandle<R>, x: f64, y: f64) {
 
 #[cfg(windows)]
 fn place<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, x: f64, y: f64) {
-    let px = (x - HOTSPOT_X).round() as i32;
-    let py = (y - HOTSPOT_Y).round() as i32;
+    // x / y 与窗口位置都是物理像素，热点偏移按窗口 DPI 缩放后再减
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let px = (x - HOTSPOT_X * scale).round() as i32;
+    let py = (y - HOTSPOT_Y * scale).round() as i32;
     if let Err(e) = window.set_position(tauri::PhysicalPosition::new(px, py)) {
         log::warn!(target: "voice::cursor", "移动 agent 光标浮窗失败：{e}");
     }
@@ -254,6 +258,8 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    use super::IDLE_HIDE_MS;
+
     /// 光标浮窗必须是透明置顶、点击穿透、不抢焦点的独立小窗
     #[test]
     fn cursor_window_is_transparent_click_through_overlay() {
@@ -271,6 +277,10 @@ mod tests {
             "window=vc-cursor",
             "set_ignore_cursor_events(true)",
             "vc-cursor-visual",
+            "const CURSOR_SIZE: f64 = 96.0;",
+            "const HOTSPOT_X: f64 = 30.0;",
+            "const HOTSPOT_Y: f64 = 28.0;",
+            "const IDLE_HIDE_MS: u64 = 3000;",
             "setIgnoresMouseEvents(true)",
             "NSStatusWindowLevel",
             "WS_EX_NOACTIVATE",
@@ -307,6 +317,53 @@ mod tests {
         assert!(
             component.contains("vc-cursor-visual"),
             "前端必须监听 vc-cursor-visual 事件"
+        );
+        assert!(
+            component.contains("viewBox=\"0 0 96 96\"") && component.contains("width=\"96\""),
+            "前端光标必须与 96×96 浮窗同尺寸"
+        );
+        let css = include_str!("../../../src/ui/main.css");
+        assert!(
+            css.contains(".vc-agent-cursor-arrow") && css.contains("fill: #2563eb"),
+            "agent 光标必须是蓝色大号箭头样式"
+        );
+        assert!(
+            css.contains("width: 96px;") && css.contains("stroke: #ffffff"),
+            "agent 光标浮窗尺寸与白色描边样式必须和热点常量对齐"
+        );
+    }
+
+    /// 动作结束后光标必须保持可见，等涟漪播完再由延迟隐藏收口：
+    /// 空闲态 CSS 不能把箭头淡没，idle 只能在停留结束隐藏浮窗时广播
+    #[test]
+    fn cursor_stays_visible_after_action_until_idle_hide() {
+        const {
+            assert!(
+                IDLE_HIDE_MS >= 2_500,
+                "动作结束后光标停留太短，用户来不及看到"
+            );
+        }
+        let css = include_str!("../../../src/ui/main.css");
+        assert!(
+            !css.contains(".vc-agent-cursor--idle"),
+            "空闲态不能单独把箭头淡成透明，隐藏交给浮窗延迟隐藏"
+        );
+        let src = include_str!("cursor.rs");
+        let finish = src
+            .split("pub(crate) fn finish")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("finish 必须存在");
+        let sleep = finish
+            .find("tokio::time::sleep")
+            .expect("finish 必须先延迟再隐藏");
+        let idle = finish
+            .find("emit_state(&app_for_main, \"idle\")")
+            .expect("finish 必须在隐藏前广播 idle");
+        let hide = finish.find(".hide()").expect("finish 必须隐藏浮窗");
+        assert!(
+            sleep < idle && idle < hide,
+            "finish 不能立刻广播 idle（会截断涟漪并淡没箭头），必须先停留再广播 idle 后隐藏"
         );
     }
 }

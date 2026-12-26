@@ -31,10 +31,11 @@ const PROBE_IMAGES: &[&[u8]] = &[
 /// 探针提问：按顺序只输出两个数字，答复可机械判定
 const PROBE_PROMPT: &str =
     "请按从左到右的顺序回答这两张图片中的数字，只输出两个数字，用英文逗号分隔（不要写“第几张”）。";
-/// 探针输出预算：短答复足够
-const PROBE_MAX_TOKENS: u32 = 64;
-/// 探针单次请求超时（秒）
-const PROBE_TIMEOUT_SECS: u64 = 8;
+/// 探针输出预算：答复很短，但默认开启思考的模型会把 max_tokens 计入思考，
+/// 预算太小会只产出 thinking 块、没有正文
+const PROBE_MAX_TOKENS: u32 = 1024;
+/// 探针单次请求超时（秒）：兼顾本地视觉模型冷启动与思考模型延迟
+const PROBE_TIMEOUT_SECS: u64 = 20;
 /// 探针期望的两张图数字（按顺序）
 const PROBE_EXPECTED_DIGITS: [&str; 2] = ["7", "3"];
 
@@ -388,6 +389,89 @@ fn extract_anthropic_text(v: &Value) -> Option<String> {
     }
 }
 
+/// 发一份探针 HTTP 请求（不判断响应状态，由调用方统一处理状态码、重试与解析）
+async fn post_probe_request(
+    client: &reqwest::Client,
+    target: &ProbeTarget,
+    is_anthropic: bool,
+    url: &str,
+    body: &Value,
+) -> Result<(u16, String), String> {
+    let mut req = client.post(url).json(body);
+    let key = target.api_key.trim();
+    if is_anthropic {
+        req = if key.is_empty() {
+            req.header("anthropic-version", crate::bot::ANTHROPIC_VERSION)
+        } else {
+            crate::bot::apply_anthropic_auth(req, key)
+        };
+    } else if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.map_err(|e| format!("请求发送失败：{e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败：{e}"))?;
+    Ok((status, text))
+}
+
+/// 仅支持 adaptive 思考的上游会以 400 拒绝 `thinking.type=disabled`；只在这种
+/// 明确指向 thinking/disabled 的参数错误时回退重试，普通 400 不重发
+fn thinking_disabled_rejected(status: u16, body: &str) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("thinking") || lower.contains("disabled")
+}
+
+/// 响应没有可提取正文时的可定位错误：带上块类型 / stop_reason / finish_reason，
+/// 不携带模型输出正文（会进入审计日志与界面错误提示）
+fn missing_probe_text_error(value: &Value, is_anthropic: bool) -> String {
+    if is_anthropic {
+        let stop_reason = value
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .unwrap_or("未知");
+        let kinds: Vec<&str> = value
+            .get("content")
+            .and_then(|c| c.as_array())
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.get("type").and_then(|t| t.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let kinds_label = if kinds.is_empty() {
+            "无内容块".to_string()
+        } else {
+            kinds.join("+")
+        };
+        let note = if kinds
+            .iter()
+            .any(|k| matches!(*k, "thinking" | "redacted_thinking"))
+        {
+            "只有思考块没有正文"
+        } else {
+            "没有文本内容"
+        };
+        return format!("响应{note}（stop_reason={stop_reason}，内容块={kinds_label}）");
+    }
+    let finish_reason = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(|s| s.as_str())
+        .unwrap_or("未知");
+    let content_hint = if value.pointer("/choices/0/message/content").is_some() {
+        "content 里没有 text 项"
+    } else {
+        "缺 choices/0/message/content"
+    };
+    format!("响应里没有文本内容（finish_reason={finish_reason}，{content_hint}）")
+}
+
 /// 发一次探针请求并取回模型文本（不读写缓存，不写审计）
 async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
     let mut content = vec![serde_json::json!({"type": "text", "text": PROBE_PROMPT})];
@@ -406,18 +490,19 @@ async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
         "content": content,
     })];
     let is_anthropic = target.provider == ApiProvider::Anthropic;
-    let (url, body) = if is_anthropic {
-        (
-            crate::bot::anthropic_messages_url(&target.base_url),
-            crate::bot::build_anthropic_body(
-                &target.model,
-                &msgs,
-                &serde_json::json!([]),
-                PROBE_MAX_TOKENS,
-                false,
-            )
-            .map_err(|e| format!("构造视觉探针请求失败：{e}"))?,
+    let (url, mut body) = if is_anthropic {
+        let mut body = crate::bot::build_anthropic_body(
+            &target.model,
+            &msgs,
+            &serde_json::json!([]),
+            PROBE_MAX_TOKENS,
+            false,
         )
+        .map_err(|e| format!("构造视觉探针请求失败：{e}"))?;
+        // DeepSeek-Flash 等 Anthropic 协议模型默认开启思考，思考 token 计入
+        // max_tokens；不关闭会吃光预算只回 thinking 块、没有正文可判分。
+        body["thinking"] = serde_json::json!({"type": "disabled"});
+        (crate::bot::anthropic_messages_url(&target.base_url), body)
     } else {
         (
             format!(
@@ -434,27 +519,18 @@ async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
     };
     let client = crate::bot::shared_llm_client();
     let fut = async {
-        let mut req = client.post(&url).json(&body);
-        let key = target.api_key.trim();
-        if is_anthropic {
-            req = if key.is_empty() {
-                req.header("anthropic-version", crate::bot::ANTHROPIC_VERSION)
-            } else {
-                crate::bot::apply_anthropic_auth(req, key)
-            };
-        } else if !key.is_empty() {
-            req = req.bearer_auth(key);
+        let (mut status, mut text) =
+            post_probe_request(client, target, is_anthropic, &url, &body).await?;
+        if is_anthropic && thinking_disabled_rejected(status, &text) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("thinking");
+            }
+            (status, text) = post_probe_request(client, target, is_anthropic, &url, &body).await?;
         }
-        let resp = req.send().await.map_err(|e| format!("请求发送失败：{e}"))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取响应失败：{e}"))?;
-        if !status.is_success() {
+        if !(200..300).contains(&status) {
             return Err(format!(
                 "上游返回 HTTP {}：{}",
-                status.as_u16(),
+                status,
                 crate::bot::truncate_for_log(text.trim(), 160)
             ));
         }
@@ -465,7 +541,7 @@ async fn call_probe_model(target: &ProbeTarget) -> Result<String, String> {
         } else {
             extract_openai_text(&value)
         };
-        reply.ok_or_else(|| "响应里没有文本内容".to_string())
+        reply.ok_or_else(|| missing_probe_text_error(&value, is_anthropic))
     };
     match tokio::time::timeout(std::time::Duration::from_secs(PROBE_TIMEOUT_SECS), fut).await {
         Ok(result) => result,
@@ -975,6 +1051,8 @@ mod tests {
         let sent: Value = serde_json::from_str(&raw).expect("请求体必须是 JSON");
         assert_eq!(sent["model"], "probe-model-openai");
         assert_eq!(sent["stream"], false);
+        assert_eq!(sent["max_tokens"], 1024);
+        assert_eq!(sent["max_tokens"], PROBE_MAX_TOKENS);
         let content = sent["messages"][0]["content"]
             .as_array()
             .expect("多模态数组");
@@ -1059,6 +1137,12 @@ mod tests {
         assert_eq!(url, "/v1/messages");
         let sent: Value = serde_json::from_str(&raw).expect("请求体必须是 JSON");
         assert_eq!(sent["model"], "probe-model-anthropic");
+        assert_eq!(
+            sent["thinking"],
+            serde_json::json!({"type": "disabled"}),
+            "Anthropic 探针必须显式关闭思考，避免默认思考吃光输出预算"
+        );
+        assert_eq!(sent["max_tokens"], 1024);
         let blocks = sent["messages"][0]["content"]
             .as_array()
             .expect("内容块数组");
@@ -1067,6 +1151,97 @@ mod tests {
         assert_eq!(images[0]["source"]["type"], "base64");
         assert_eq!(images[0]["source"]["media_type"], "image/png");
         assert_eq!(images[1]["source"]["type"], "base64");
+    }
+
+    /// 仅支持 adaptive 思考的模型会拒绝 `thinking.type=disabled`：探测去掉该字段
+    /// 重试一次，其余请求参数保持不变
+    #[tokio::test]
+    async fn anthropic_probe_retries_without_thinking_when_disabled_rejected() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for (status, body) in [
+                (
+                    400,
+                    r#"{"error":{"message":"thinking.type disabled is not supported"}}"#,
+                ),
+                (
+                    200,
+                    r#"{"content":[{"type":"text","text":"7,3"}],"stop_reason":"end_turn"}"#,
+                ),
+            ] {
+                let mut req = server.recv().unwrap();
+                let mut raw = String::new();
+                req.as_reader().read_to_string(&mut raw).unwrap();
+                bodies.push(raw);
+                req.respond(tiny_http::Response::from_string(body).with_status_code(status))
+                    .unwrap();
+            }
+            bodies
+        });
+        let target = ProbeTarget {
+            base_url: format!("http://127.0.0.1:{port}"),
+            model: "probe-thinking-adaptive".into(),
+            provider: ApiProvider::Anthropic,
+            api_key: String::new(),
+        };
+        let out = probe_target_cached(&target, false)
+            .await
+            .expect("拒绝 disabled 后应去字段重试成功");
+        assert!(out.verdict.sees_image);
+        let bodies = handle.join().expect("stub 线程");
+        assert_eq!(bodies.len(), 2, "必须且只能重试一次");
+        let first: Value = serde_json::from_str(&bodies[0]).expect("首次请求体");
+        let second: Value = serde_json::from_str(&bodies[1]).expect("重试请求体");
+        assert_eq!(first["thinking"], serde_json::json!({"type": "disabled"}));
+        assert_eq!(first["max_tokens"], 1024);
+        assert!(
+            second.get("thinking").is_none(),
+            "重试必须去掉 thinking 字段：{second}"
+        );
+        assert_eq!(second["max_tokens"], 1024);
+        assert_eq!(second["model"], "probe-thinking-adaptive");
+    }
+
+    /// 只返回思考块、没有 text 块的 200 响应必须给出可定位原因（块类型与
+    /// stop_reason），且失败不写缓存（连续两次都重新请求）
+    #[tokio::test]
+    async fn anthropic_probe_reports_thinking_only_reply_without_caching() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let mut req = server.recv().unwrap();
+                let mut raw = String::new();
+                req.as_reader().read_to_string(&mut raw).unwrap();
+                req.respond(
+                    tiny_http::Response::from_string(
+                        r#"{"content":[{"type":"thinking","thinking":"..."}],"stop_reason":"max_tokens"}"#,
+                    )
+                    .with_status_code(200),
+                )
+                .unwrap();
+            }
+        });
+        let target = ProbeTarget {
+            base_url: format!("http://127.0.0.1:{port}"),
+            model: "probe-thinking-only".into(),
+            provider: ApiProvider::Anthropic,
+            api_key: String::new(),
+        };
+        let first = probe_target_cached(&target, false).await.unwrap_err();
+        assert!(first.contains("thinking"), "错误应带块类型：{first}");
+        assert!(
+            first.contains("max_tokens"),
+            "错误应带 stop_reason：{first}"
+        );
+        let second = probe_target_cached(&target, false).await.unwrap_err();
+        assert!(
+            second.contains("thinking"),
+            "空正文失败不得进缓存：{second}"
+        );
+        handle.join().expect("stub 线程");
     }
 
     /// 上游 HTTP 失败：返回 Err 且不写缓存（连续两次都打桩，桩共用同一端口

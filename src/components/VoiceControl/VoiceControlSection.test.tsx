@@ -79,6 +79,7 @@ beforeEach(() => {
     if (cmd === "vc_request_mic_permission") return "granted";
     if (cmd === "vc_hotkey_get") return hotkeyInfo;
     if (cmd === "vc_auto_collapse_get") return false;
+    if (cmd === "vc_mouse_auto_approve_get") return false;
     if (cmd === "vc_blocklist_get") return [];
     if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
     if (cmd === "vc_diagnostics_get") return diagnosticsFixture;
@@ -674,6 +675,77 @@ describe("VoiceControlSection", () => {
     );
     const toggle = await screen.findByRole("button", {
       name: "完成后自动收起",
+    });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent("磁盘只读");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("已关闭");
+  });
+
+  it("鼠标操作免确认卡片：读取开关并按当前值取反保存", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_mouse_auto_approve_get") return false;
+      if (cmd === "vc_mouse_auto_approve_set") {
+        expect(args).toEqual({ enabled: true });
+        return true;
+      }
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      if (cmd === "vc_diagnostics_get") return diagnosticsFixture;
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const toggle = await screen.findByRole("button", {
+      name: "鼠标操作免确认",
+    });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("已关闭");
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(toggle).toHaveTextContent("已开启");
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_mouse_auto_approve_set", {
+      enabled: true,
+    });
+  });
+
+  it("鼠标操作免确认设置失败时展示错误并保持原状态", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_mouse_auto_approve_get") return false;
+      if (cmd === "vc_mouse_auto_approve_set") throw new Error("磁盘只读");
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      if (cmd === "vc_diagnostics_get") return diagnosticsFixture;
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled={false}
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const toggle = await screen.findByRole("button", {
+      name: "鼠标操作免确认",
     });
     await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(toggle);

@@ -44,7 +44,7 @@ function parseState(raw: unknown): CursorVisualState | null {
 }
 
 /** 桌面光标浮窗入口（`index.html?window=vc-cursor`）：显示独立于系统指针的
- *  agent 光标；动作期间显示点击 / 拖拽涟漪，空闲后由后端隐藏窗口。 */
+ *  agent 光标；动作期间显示点击 / 拖拽涟漪，动作结束后保持可见，由后端延迟隐藏窗口。 */
 export function VcCursorWindow() {
   const [state, setState] = useState<CursorVisualState>("active");
   const [pulse, setPulse] = useState(0);
@@ -95,12 +95,12 @@ export function VcCursorWindow() {
       {ringVisible && <span key={pulse} className="vc-agent-cursor-ring" />}
       <svg
         className="vc-agent-cursor-arrow"
-        viewBox="0 0 32 32"
-        width="32"
-        height="32"
+        viewBox="0 0 96 96"
+        width="96"
+        height="96"
         aria-hidden="true"
       >
-        <path d="M8 6 L8 25 L12.8 20.4 L16.2 27.2 L19.4 25.6 L16.1 19 L22.2 18.6 Z" />
+        <path d="M30 28 L30 72 L41 61 L49 77 L56.5 73.5 L48.5 58 L63 57.5 Z" />
       </svg>
     </div>
   );

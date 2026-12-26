@@ -52,7 +52,7 @@ describe("VcCursorWindow", () => {
     expect(cursor.querySelector(".vc-agent-cursor-ring")).not.toBeNull();
   });
 
-  it("拖拽期间保持 drag 涟漪，idle 隐藏", async () => {
+  it("拖拽期间保持 drag 涟漪，idle 只清涟漪且保留箭头", async () => {
     render(<VcCursorWindow />);
     await ready();
     emit("drag-start");
@@ -78,11 +78,9 @@ describe("VcCursorWindow", () => {
         "vc-agent-cursor--idle",
       ),
     );
-    expect(
-      screen
-        .getByTestId("vc-agent-cursor")
-        .querySelector(".vc-agent-cursor-ring"),
-    ).toBeNull();
+    const idleCursor = screen.getByTestId("vc-agent-cursor");
+    expect(idleCursor.querySelector(".vc-agent-cursor-ring")).toBeNull();
+    expect(idleCursor.querySelector(".vc-agent-cursor-arrow")).not.toBeNull();
   });
 
   it("右键 / 中键 / 滚轮状态显示对应涟漪", async () => {

@@ -149,70 +149,117 @@ fn parse_mouse_request_validates_gestures_and_coordinates() {
 }
 
 #[test]
-fn confirm_policy_follows_app_trust_vc_baseline_and_gesture() {
+fn confirm_policy_follows_app_trust_vc_default_and_auto_approve() {
     let untitled = node("", "AXButton");
     let titled = node("草稿", "AXButton");
     let danger = node("发送", "AXButton");
+
+    // 普通会话维持原口径：只看应用级信任名单
+    for gesture in [
+        UiMouseGesture::Move,
+        UiMouseGesture::Click,
+        UiMouseGesture::Drag,
+        UiMouseGesture::Scroll,
+    ] {
+        assert_eq!(
+            mouse_confirm_decision(true, false, false, gesture, Some(&titled)),
+            (false, CONFIRM_REASON_GENERIC_DANGER),
+            "普通会话可信应用 {gesture:?} 免确认"
+        );
+        assert_eq!(
+            mouse_confirm_decision(true, false, false, gesture, Some(&danger)),
+            (false, CONFIRM_REASON_GENERIC_DANGER),
+            "普通会话不叠加语音不可逆底线：{gesture:?}"
+        );
+        assert_eq!(
+            mouse_confirm_decision(false, false, false, gesture, Some(&titled)),
+            (true, CONFIRM_REASON_UNTRUSTED_APP),
+            "普通会话名单外 {gesture:?} 仍确认"
+        );
+    }
+
+    // 语音会话默认「只留不可逆确认」：move 一律免确认；其余只对未信任应用与不可逆控件确认
     assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Move, None),
+        mouse_confirm_decision(false, true, false, UiMouseGesture::Move, None),
         (false, CONFIRM_REASON_GENERIC_DANGER),
-        "可信应用的 move 免确认"
+        "move 不操作应用内容，语音会话一律免确认"
     );
     assert_eq!(
-        mouse_confirm_decision(false, false, UiMouseGesture::Move, None),
-        (true, CONFIRM_REASON_UNTRUSTED_APP),
-        "名单外应用 move 仍确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, false, UiMouseGesture::Click, Some(&titled)),
-        (false, CONFIRM_REASON_GENERIC_DANGER),
-        "可信应用普通聊天点击免确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Click, Some(&untitled)),
-        (true, CONFIRM_REASON_UNTITLED_CONTROL),
-        "语音会话无标题控件一律确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Click, Some(&danger)),
-        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
-        "语音会话不可逆控件必须确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(false, false, UiMouseGesture::Click, None),
-        (true, CONFIRM_REASON_UNTRUSTED_APP)
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Click, None),
-        (true, CONFIRM_REASON_UNTITLED_CONTROL),
-        "语音会话未识别落点按无标题保守确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, false, UiMouseGesture::Click, None),
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Move, None),
         (false, CONFIRM_REASON_GENERIC_DANGER)
     );
     assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Drag, None),
-        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
-        "语音会话 drag 一律确认"
-    );
-    assert_eq!(
-        mouse_confirm_decision(false, false, UiMouseGesture::Drag, None),
-        (true, CONFIRM_REASON_UNTRUSTED_APP)
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, false, UiMouseGesture::Drag, None),
-        (false, CONFIRM_REASON_GENERIC_DANGER)
-    );
-    assert_eq!(
-        mouse_confirm_decision(true, true, UiMouseGesture::Scroll, None),
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Scroll, None),
         (false, CONFIRM_REASON_GENERIC_DANGER),
         "可信应用 scroll 免确认（与 ui_scroll 同口径）"
     );
     assert_eq!(
-        mouse_confirm_decision(false, true, UiMouseGesture::Scroll, None),
+        mouse_confirm_decision(false, true, false, UiMouseGesture::Scroll, None),
         (true, CONFIRM_REASON_UNTRUSTED_APP),
         "名单外应用 scroll 仍确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Drag, None),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "可信应用 drag 不再一律确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(false, true, false, UiMouseGesture::Drag, None),
+        (true, CONFIRM_REASON_UNTRUSTED_APP),
+        "名单外应用 drag 仍确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Click, Some(&titled)),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "可信应用普通点击免确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Click, Some(&untitled)),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "可信应用无标题控件不再单独确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Click, None),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "可信应用未识别落点不单独确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(true, true, false, UiMouseGesture::Click, Some(&danger)),
+        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
+        "可信应用命中不可逆控件必须确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(false, true, false, UiMouseGesture::Click, Some(&titled)),
+        (true, CONFIRM_REASON_UNTRUSTED_APP),
+        "名单外应用点击仍确认"
+    );
+    assert_eq!(
+        mouse_confirm_decision(false, true, false, UiMouseGesture::Click, Some(&danger)),
+        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
+        "不可逆动作优先于名单外原因"
+    );
+
+    // 设置开启「鼠标操作免确认」：语音会话内全部手势免确认（含不可逆与名单外应用）
+    let cases: [(UiMouseGesture, Option<&UiNode>); 6] = [
+        (UiMouseGesture::Move, None),
+        (UiMouseGesture::Scroll, None),
+        (UiMouseGesture::Drag, None),
+        (UiMouseGesture::Click, Some(&titled)),
+        (UiMouseGesture::Click, Some(&untitled)),
+        (UiMouseGesture::Click, Some(&danger)),
+    ];
+    for trusted in [true, false] {
+        for (gesture, hit) in &cases {
+            assert_eq!(
+                mouse_confirm_decision(trusted, true, true, *gesture, *hit),
+                (false, CONFIRM_REASON_GENERIC_DANGER),
+                "鼠标免确认开启后 trusted={trusted} {gesture:?} 不再弹确认"
+            );
+        }
+    }
+    assert_eq!(
+        mouse_confirm_decision(false, true, true, UiMouseGesture::Click, None),
+        (false, CONFIRM_REASON_GENERIC_DANGER)
     );
 }
 
@@ -251,8 +298,34 @@ fn parse_mouse_request_accepts_screen_mode_when_window_omitted() {
     );
 }
 
+fn screen_hits(start: Option<ScreenHit>, end: Option<ScreenHit>) -> ScreenHits {
+    ScreenHits { start, end }
+}
+
 #[test]
-fn screen_confirm_always_asks_and_marks_vc_irreversible() {
+fn screen_confirm_non_vc_always_asks() {
+    let clock = ScreenHit {
+        node: node("时钟", "AXMenuBarItem"),
+        pid: 99,
+        app: "控制中心".into(),
+    };
+    let hits = screen_hits(Some(clock.clone()), Some(clock));
+    for gesture in [
+        UiMouseGesture::Move,
+        UiMouseGesture::Click,
+        UiMouseGesture::Drag,
+        UiMouseGesture::Scroll,
+    ] {
+        assert_eq!(
+            screen_mouse_confirm_decision(false, false, gesture, &hits, true, true),
+            (true, CONFIRM_REASON_SCREEN_TARGET),
+            "普通会话整屏 {gesture:?} 保持一律确认"
+        );
+    }
+}
+
+#[test]
+fn screen_confirm_vc_default_uses_hit_app_trust() {
     let send = ScreenHit {
         node: node("发送", "AXButton"),
         pid: 42,
@@ -263,68 +336,126 @@ fn screen_confirm_always_asks_and_marks_vc_irreversible() {
         pid: 99,
         app: "控制中心".into(),
     };
+    let clock_hits = screen_hits(Some(clock.clone()), None);
+    let send_hits = screen_hits(Some(send.clone()), None);
+    let none_hits = screen_hits(None, None);
+
     assert_eq!(
-        screen_mouse_confirm_decision(false, UiMouseGesture::Move, None),
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Move, &clock_hits, false, false),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "语音会话整屏 move 一律免确认"
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Click, &clock_hits, true, false),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "命中可信应用的普通整屏点击免确认"
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(
+            true,
+            false,
+            UiMouseGesture::Click,
+            &clock_hits,
+            false,
+            false
+        ),
+        (true, CONFIRM_REASON_UNTRUSTED_APP),
+        "命中未信任应用的整屏点击确认"
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Click, &send_hits, true, false),
+        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
+        "整屏点到不可逆控件即使应用可信也确认"
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Click, &send_hits, false, false),
+        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
+        "整屏点不可逆控件优先标不可逆原因"
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Click, &none_hits, false, false),
         (true, CONFIRM_REASON_SCREEN_TARGET),
-        "整屏模式没有信任面：普通聊天 move 也要确认"
+        "整屏命中未知时 fail-closed"
     );
     assert_eq!(
-        screen_mouse_confirm_decision(false, UiMouseGesture::Click, Some(&clock)),
+        screen_mouse_confirm_decision(
+            true,
+            false,
+            UiMouseGesture::Scroll,
+            &clock_hits,
+            true,
+            false
+        ),
+        (false, CONFIRM_REASON_GENERIC_DANGER)
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(
+            true,
+            false,
+            UiMouseGesture::Scroll,
+            &clock_hits,
+            false,
+            false
+        ),
+        (true, CONFIRM_REASON_UNTRUSTED_APP)
+    );
+    assert_eq!(
+        screen_mouse_confirm_decision(
+            true,
+            false,
+            UiMouseGesture::Scroll,
+            &none_hits,
+            false,
+            false
+        ),
         (true, CONFIRM_REASON_SCREEN_TARGET)
     );
+    let drag_both = screen_hits(Some(clock.clone()), Some(clock.clone()));
     assert_eq!(
-        screen_mouse_confirm_decision(false, UiMouseGesture::Drag, Some(&clock)),
-        (true, CONFIRM_REASON_SCREEN_TARGET)
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Drag, &drag_both, true, true),
+        (false, CONFIRM_REASON_GENERIC_DANGER),
+        "起终点都在可信应用内的整屏拖拽免确认"
     );
     assert_eq!(
-        screen_mouse_confirm_decision(true, UiMouseGesture::Click, Some(&send)),
-        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
-        "语音会话整屏点到不可逆控件仍标不可逆原因"
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Drag, &drag_both, true, false),
+        (true, CONFIRM_REASON_UNTRUSTED_APP),
+        "整屏拖拽任一端未信任仍确认"
     );
+    let drag_missing = screen_hits(Some(clock), None);
     assert_eq!(
-        screen_mouse_confirm_decision(true, UiMouseGesture::Drag, Some(&clock)),
-        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION),
-        "语音会话整屏 drag 一律不可逆原因"
+        screen_mouse_confirm_decision(true, false, UiMouseGesture::Drag, &drag_missing, true, true),
+        (true, CONFIRM_REASON_SCREEN_TARGET),
+        "整屏拖拽终点命中未知时 fail-closed"
     );
-    assert_eq!(
-        screen_mouse_confirm_decision(true, UiMouseGesture::Click, Some(&clock)),
-        (true, CONFIRM_REASON_SCREEN_TARGET)
-    );
-    let req = MouseRequest {
-        window_id: None,
-        gesture: UiMouseGesture::Click,
-        button: UiMouseButton::Left,
-        count: 1,
-        direction: None,
-        lines: DEFAULT_SCROLL_LINES,
-        x: 990.0,
-        y: 30.0,
-        to_x: None,
-        to_y: None,
+}
+
+#[test]
+fn screen_confirm_vc_auto_approve_skips_all() {
+    let send = ScreenHit {
+        node: node("发送", "AXButton"),
+        pid: 42,
+        app: "WeChat".into(),
     };
-    let detail = screen_confirm_detail(&req, Some(&clock));
-    assert!(
-        detail.contains("整屏坐标") && detail.contains("控制中心") && detail.contains("时钟"),
-        "整屏确认详情要点名命中应用与控件：{detail}"
+    let hits = screen_hits(Some(send.clone()), Some(send));
+    let none_hits = screen_hits(None, None);
+    for gesture in [
+        UiMouseGesture::Move,
+        UiMouseGesture::Click,
+        UiMouseGesture::Drag,
+        UiMouseGesture::Scroll,
+    ] {
+        for trusted in [true, false] {
+            assert_eq!(
+                screen_mouse_confirm_decision(true, true, gesture, &hits, trusted, trusted),
+                (false, CONFIRM_REASON_GENERIC_DANGER),
+                "鼠标免确认开启后整屏 {gesture:?} 全部免确认"
+            );
+        }
+    }
+    assert_eq!(
+        screen_mouse_confirm_decision(true, true, UiMouseGesture::Click, &none_hits, false, false),
+        (false, CONFIRM_REASON_GENERIC_DANGER)
     );
-    assert!(
-        !detail.contains("信任应用"),
-        "整屏模式不提供始终信任入口：{detail}"
-    );
-    let text = screen_mouse_success_text(&req, Some(&send), None, None);
-    assert!(
-        text.starts_with("已点击屏幕坐标"),
-        "保留 claims 前缀：{text}"
-    );
-    assert!(text.contains("WeChat") && text.contains("发送"), "{text}");
-    let drag = MouseRequest {
-        gesture: UiMouseGesture::Drag,
-        to_x: Some(900.0),
-        to_y: Some(100.0),
-        ..req
-    };
-    let text = screen_mouse_success_text(&drag, None, None, None);
-    assert!(text.contains("已拖动") && text.contains("900"), "{text}");
 }
 
 #[test]
@@ -392,6 +523,71 @@ fn confirm_detail_names_window_app_and_gesture() {
         !detail.contains("信任应用"),
         "信任应用文案不带名单提示：{detail}"
     );
+    // 整屏确认详情：未信任应用给信任入口提示，命中未知/普通会话按整屏保守提示
+    let clock = ScreenHit {
+        node: node("时钟", "AXMenuBarItem"),
+        pid: 99,
+        app: "控制中心".into(),
+    };
+    let screen_req = MouseRequest {
+        window_id: None,
+        gesture: UiMouseGesture::Click,
+        button: UiMouseButton::Left,
+        count: 1,
+        direction: None,
+        lines: DEFAULT_SCROLL_LINES,
+        x: 990.0,
+        y: 30.0,
+        to_x: None,
+        to_y: None,
+    };
+    let screen_detail = screen_confirm_detail(&screen_req, Some(&clock), None);
+    assert!(
+        screen_detail.contains("整屏坐标")
+            && screen_detail.contains("控制中心")
+            && screen_detail.contains("时钟"),
+        "整屏确认详情要点名命中应用与控件：{screen_detail}"
+    );
+    assert!(
+        !screen_detail.contains("信任应用"),
+        "普通会话整屏确认无信任入口提示：{screen_detail}"
+    );
+    let trust_detail = screen_confirm_detail(&screen_req, Some(&clock), Some("控制中心"));
+    assert!(
+        trust_detail.contains("信任应用")
+            && trust_detail.contains("始终信任")
+            && trust_detail.contains("应用「控制中心」不在信任名单"),
+        "语音会话未信任应用的整屏确认要提示信任入口：{trust_detail}"
+    );
+    let end_untrusted = screen_confirm_detail(&screen_req, Some(&clock), Some("备忘录"));
+    assert!(
+        end_untrusted.contains("应用「备忘录」不在信任名单"),
+        "drag 终点未信任时提示的必须是终点应用而不是起点命中：{end_untrusted}"
+    );
+    let unknown_detail = screen_confirm_detail(&screen_req, None, None);
+    assert!(
+        unknown_detail.contains("整屏坐标操作每次都要确认") && !unknown_detail.contains("信任应用"),
+        "命中未知时不给始终信任提示：{unknown_detail}"
+    );
+    let send_hit = ScreenHit {
+        node: node("发送", "AXButton"),
+        pid: 42,
+        app: "WeChat".into(),
+    };
+    let text = screen_mouse_success_text(&screen_req, Some(&send_hit), None, None);
+    assert!(
+        text.starts_with("已点击屏幕坐标"),
+        "保留 claims 前缀：{text}"
+    );
+    assert!(text.contains("WeChat") && text.contains("发送"), "{text}");
+    let drag = MouseRequest {
+        gesture: UiMouseGesture::Drag,
+        to_x: Some(900.0),
+        to_y: Some(100.0),
+        ..screen_req
+    };
+    let text = screen_mouse_success_text(&drag, None, None, None);
+    assert!(text.contains("已拖动") && text.contains("900"), "{text}");
     let right_double = MouseRequest {
         button: UiMouseButton::Right,
         count: 2,
@@ -487,8 +683,22 @@ fn mouse_tool_uses_gates_and_overlay() {
         );
     }
     assert!(
-        src.contains("node_needs_confirm(trusted, vc, node)"),
-        "click 落点命中必须走统一语音确认底线"
+        src.contains(
+            "let auto_approve = vc && crate::voice::hotkey::mouse_auto_approve_enabled(app);"
+        ),
+        "语音会话必须读取鼠标操作免确认开关"
+    );
+    assert!(
+        src.contains("action_is_irreversible(&node_action_text("),
+        "click 命中不可逆控件必须走语音确认底线"
+    );
+    assert!(
+        src.contains("super::app_name_is_trusted(app, &h.app)"),
+        "整屏命中应用必须按信任名单判定"
+    );
+    assert!(
+        src.contains("crate::bot_slash::TrustAppTarget::new(name, name)"),
+        "整屏未信任应用的确认卡必须提供始终信任目标"
     );
     assert!(
         src.contains(
@@ -582,7 +792,7 @@ fn resolve_hit_semantic_prefers_actionable_then_smallest_area() {
         "可读名补进 title 供确认口径判定"
     );
     assert!(
-        node_needs_confirm(true, true, &resolved),
+        action_is_irreversible(&node_action_text(&resolved)),
         "补名后不可逆词表能命中「删除」"
     );
 }

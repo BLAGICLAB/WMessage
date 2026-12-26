@@ -10,44 +10,42 @@ fn click_confirm_is_decided_by_app_trust_alone() {
     assert!(!click_needs_confirm(true), "信任应用免确认");
 }
 
-/// 接线守卫：ui_click / ui_type / ui_mouse（click 落点命中）都必须走统一的
-/// 语音确认底线内核（可信应用里的无标题控件、Place order 等不可逆动作都不能漏确认）
+/// 接线守卫：ui_click / ui_type 继续走统一语音确认底线（可信应用里的无标题控件、
+/// Place order 等不可逆动作都不能漏确认）；ui_mouse 按语音专用口径只保留不可逆 +
+/// 未信任应用确认，并读取「鼠标操作免确认」开关
 #[test]
 fn ui_click_and_type_use_shared_vc_confirm_policy() {
     let src = include_str!("../bot_ui.rs");
     let mouse = include_str!("mouse.rs");
     let src_prod = crate::bot::test_files::prod_slice(src);
     let mouse_prod = crate::bot::test_files::prod_slice(mouse);
-    let total = src_prod
-        .matches("node_needs_confirm(trusted, vc, &node)")
-        .count()
-        + mouse_prod
-            .matches("node_needs_confirm(trusted, vc, node)")
-            .count();
-    assert_eq!(
-        total, 3,
-        "ui_click / ui_type / ui_mouse 都必须调用 vc::policy::node_needs_confirm"
-    );
     assert_eq!(
         src_prod
             .matches("node_needs_confirm(trusted, vc, &node)")
             .count(),
         2,
-        "ui_click 与 ui_type 两处调用保持不变"
+        "ui_click 与 ui_type 两处继续调用统一确认底线"
     );
-    assert_eq!(
-        mouse_prod
-            .matches("node_needs_confirm(trusted, vc, node)")
-            .count(),
-        1,
-        "ui_mouse 的 click 落点判定调用统一确认底线"
+    assert!(
+        !src.contains("action_is_irreversible(&crate::vc::policy::node_action_text("),
+        "bot_ui.rs 不得内联只读词表（会绕过无标题控件确认底线）"
     );
-    for (name, text) in [("bot_ui.rs", src), ("mouse.rs", mouse)] {
-        assert!(
-            !text.contains("action_is_irreversible(&crate::vc::policy::node_action_text("),
-            "{name} 不得再在内联判定里只读词表（会绕过无标题控件确认底线）"
-        );
-    }
+    assert!(
+        mouse_prod.contains("action_is_irreversible(&node_action_text("),
+        "ui_mouse 的 click 命中不可逆控件必须确认"
+    );
+    assert!(
+        !mouse_prod.contains("node_needs_confirm("),
+        "ui_mouse 不再叠加无标题控件确认底线"
+    );
+    assert!(
+        mouse_prod.contains("mouse_auto_approve_enabled(app)"),
+        "ui_mouse 必须读取语音设置的鼠标操作免确认开关"
+    );
+    assert!(
+        mouse_prod.contains("super::app_name_is_trusted(app, &h.app)"),
+        "ui_mouse 整屏模式必须按命中应用信任名单判定"
+    );
 }
 
 /// 信任名单判定：应用名或应用标识 trim 后字面精确比较（大小写敏感），

@@ -312,6 +312,77 @@ fn vc_hotkey_commands_are_registered() {
     assert!(src.contains("crate::voice::hotkey::vc_hotkey_set"));
     assert!(src.contains("crate::voice::hotkey::vc_auto_collapse_get"));
     assert!(src.contains("crate::voice::hotkey::vc_auto_collapse_set"));
+    assert!(src.contains("crate::voice::hotkey::vc_mouse_auto_approve_get"));
+    assert!(src.contains("crate::voice::hotkey::vc_mouse_auto_approve_set"));
+}
+
+/// 鼠标操作免确认开关：默认关、旧配置兼容、翻转留审计、同值幂等，且与热键/自动收起互不覆盖
+#[test]
+fn mouse_auto_approve_defaults_off_persists_and_preserves_settings() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    let path = settings_path(&handle);
+    std::fs::create_dir_all(path.parent().expect("配置目录")).expect("创建配置目录");
+    let _ = std::fs::remove_file(&path);
+    let flag = crate::paths::flags_dir(&handle).join("vc-enabled.flag");
+    let _ = std::fs::remove_file(&flag);
+
+    assert!(!mouse_auto_approve_enabled(&handle), "默认关闭（保留确认）");
+    // 旧版配置（无 mouseAutoApprove 字段）按关闭解析；损坏配置也按关闭
+    std::fs::write(&path, r#"{"version":1,"hotkey":"control+KeyQ"}"#).expect("写旧配置");
+    assert!(!mouse_auto_approve_enabled(&handle), "旧配置缺字段按关闭");
+    std::fs::write(&path, "{oops").expect("写坏配置");
+    assert!(!mouse_auto_approve_enabled(&handle), "损坏配置按关闭");
+    std::fs::write(&path, r#"{"version":1,"hotkey":"control+KeyQ"}"#).expect("写旧配置");
+
+    let log_path = crate::db::data_dir(&handle).join("bot.log");
+    let audit_count = || {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .matches("vc.mouse_auto_approve_change")
+            .count()
+    };
+    let before = audit_count();
+
+    assert!(set_mouse_auto_approve_with(&handle, true).expect("开启鼠标免确认"));
+    assert!(mouse_auto_approve_enabled(&handle));
+    let saved = std::fs::read_to_string(&path).expect("配置必须落盘");
+    let parsed: serde_json::Value = serde_json::from_str(&saved).expect("合法 JSON");
+    assert_eq!(parsed["mouseAutoApprove"], true);
+    assert_eq!(parsed["hotkey"], "control+KeyQ", "不得丢失热键配置");
+    assert_eq!(audit_count(), before + 1, "翻转必须留一条审计");
+
+    assert!(set_mouse_auto_approve_with(&handle, true).expect("同值幂等"));
+    assert_eq!(audit_count(), before + 1, "同值重复写不算变更");
+
+    // 开启自动收起不得覆盖鼠标免确认，反之亦然
+    assert!(set_auto_collapse_with(&handle, true).expect("开启自动收起"));
+    assert!(
+        mouse_auto_approve_enabled(&handle),
+        "自动收起不得覆盖鼠标免确认"
+    );
+    assert!(!set_mouse_auto_approve_with(&handle, false).expect("关闭鼠标免确认"));
+    assert!(auto_collapse_enabled(&handle), "鼠标免确认不得覆盖自动收起");
+    assert_eq!(audit_count(), before + 2, "关闭必须留一条审计");
+
+    // 改热键保留这两个设置
+    let alt = if Platform::current() == Platform::Macos {
+        "control+KeyJ"
+    } else {
+        "control+KeyD"
+    };
+    set_hotkey_with(&handle, alt).expect("改键应成功");
+    let saved = std::fs::read_to_string(&path).expect("配置必须落盘");
+    let parsed: serde_json::Value = serde_json::from_str(&saved).expect("合法 JSON");
+    assert_eq!(parsed["autoCollapse"], true, "改热键不得重置自动收起");
+    assert_eq!(
+        parsed["mouseAutoApprove"], false,
+        "改热键不得重置鼠标免确认"
+    );
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&flag);
 }
 
 /// 自动收起开关：默认关、旧配置兼容、落盘保留热键、同值幂等、改键不丢、翻转留审计

@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (245) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (247) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (336)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -160,7 +160,7 @@ src-tauri/src/
 │   │                     子 agent 通用段/research·coder·general 三 profile/收尾
 │   │                     JSON schema 提示；镜像资产 docs/prompts/subagent/
 │   prompts/system.rs       SYSTEM_PROMPT（主聊天规则底座 + 安全红线）
-│   prompts/voice.rs        VOICE_SYSTEM_PROMPT（语音操控专用短提示：看后动、分步执行、只做桌面事、简短回复；open_app / ui_click 优先、整屏每击确认、可语音说确认或取消）
+│   prompts/voice.rs        VOICE_SYSTEM_PROMPT（语音操控专用短提示：看后动、分步执行、只做桌面事、简短回复；open_app / ui_click 优先、可语音说确认或取消）
 │   prompts/summary.rs      SUMMARY_SYSTEM_PROMPT（截断即摘要 ≤200 字）/ COMPACT_SYSTEM_PROMPT（/compact ≤300 字）
 │   prompts/execute.rs      EXECUTE_SYSTEM_PROMPT（任务卡执行）/ STEPWISE_ADDENDUM（逐步执行附加段）
 │   prompts/planner.rs      PLANNER_PROMPT / REPLANNER_PROMPT（bot_plan 动态计划，只输出 JSON）
@@ -530,7 +530,7 @@ src-tauri/src/
 │                        notifications_list/pending_count/resolve/clear_done 四命令 +
 │                        notifications-changed 广播；双向同步（mem approve/reject、
 │                        confirm_artifact_batch 尾部回写消息状态）
-├── bot_ui.rs (1385) + bot_ui/tests.rs (814) + bot_ui/trust.rs (150)
+├── bot_ui.rs (1385) + bot_ui/tests.rs (812) + bot_ui/trust.rs (159)
 │                        桌面 UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行 / agent 鼠标，
 │                        共 10 件）：list_windows / activate_window /
 │                        ui_inspect / ui_click / ui_type / wait_for_element /
@@ -549,17 +549,19 @@ src-tauri/src/
 │                        settle 终帧截图（内存直传、按字节上限缩宽、每轮上限 4 张）；
 │                        信任匹配在 bot_ui/trust.rs（应用名 / 应用标识精确匹配 + 设置页候选
 │                        ui_trusted_app_candidates）；确认分级在 vc/policy.rs + bot_slash/confirm_meta.rs
-├── bot_ui/mouse.rs (1174) + bot_ui/mouse_tests.rs (610) ui_mouse 坐标级 agent 鼠标：move / click / drag / scroll；窗口内命中无标签容器时按控件树解析到具体可交互叶子（否则保守确认）
-│                        参数校验与四道闸复用（窗口 / 前台 fail-closed / 确认 / 遮蔽名单）+ 语音会话
-│                        确认底线（click 左/右/中键 1-3 连击按落点命中控件走 node_needs_confirm，
-│                        drag 任意键一律确认，move / scroll 随应用白名单）+ 确认后计改动预算与
-│                        动作反馈（click / drag 计预算留前后截图，scroll 不计预算留树差分反馈，
-│                        move 不计预算零截图）+ 注入锁内实时窗口矩形换算起点终点 +
-│                        坐标鼠标事件执行与光标浮层状态驱动（click/right-click/middle-click/
-│                        scroll-up/scroll-down/drag-start/drag/drag-end）；整屏坐标模式
-│                        （不传 windowId / 空 / "screen"：整屏 0-1000 归一化、不要求前台，
-│                        系统级命中按命中应用过遮蔽名单、命中自身 pid 拒绝、一律确认
-│                        screen_target 无始终信任、锁内按命中签名复核后再注入）
+├── bot_ui/mouse.rs (1232) + bot_ui/mouse_tests.rs (820) ui_mouse 坐标级 agent 鼠标：move / click / drag / scroll；窗口内命中无标签容器时按控件树解析到具体可交互叶子（用于不可逆判定与成功文案）
+│                        参数校验与四道闸复用（窗口 / 前台 fail-closed / 确认 / 遮蔽名单）+ 确认策略分档：
+│                        普通会话按应用级白名单（整屏一律 screen_target 确认）；语音会话默认只留不可逆与
+│                        未信任应用确认（move 一律免确认，click / drag / scroll 可信应用免确认、未信任确认，
+│                        click 命中不可逆词表优先 irreversible_action，无标题控件不再单独确认；整屏按命中
+│                        应用 app_name_is_trusted 判定，未信任可用「始终信任此应用」，命中未知 fail-closed
+│                        screen_target；drag 起终点均命中且可信才免确认）；语音设置 mouseAutoApprove 开启后
+│                        语音会话内全部手势免确认）+ 确认后计改动预算与动作反馈（click / drag 计预算留前后
+│                        截图，scroll 不计预算留树差分反馈，move 不计预算零截图）+ 注入锁内实时窗口/整屏
+│                        矩形换算起终点 + 坐标鼠标事件执行与光标浮层状态驱动（click/right-click/middle-click/
+│                        scroll-up/scroll-down/drag-start/drag/drag-end）+ 整屏坐标模式（不传 windowId / 空 /
+│                        "screen"：整屏 0-1000 归一化、不要求前台，系统级命中按命中应用过遮蔽名单、
+│                        命中自身 pid 拒绝、锁内按命中签名复核后再注入）
 ├── bot_ui/batch.rs (1132) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
 │                        非白名单键 / 非法 button / count / scroll 参数任一即整批拒绝、零执行零步骤事件）→ 按顺序逐步调用单工具
 │                        （每步仍逐道过总开关 / 窗口 / 确认 / 前台 / 敏感控件 / 语音预算闸；
@@ -651,11 +653,13 @@ src-tauri/src/
 │   │                 每轮结束（完成/停止/失败/被丢弃）写 vc.latency 审计（turn/session/status/
 │   │                 endpoint_to_final_ms/final_to_bind_ms/prefetch/prefetch_age_ms/context_ms/
 │   │                 turn_total_ms/stop_to_terminal_ms/partial_first_ms/partial_count）
-│   ├── vc/model.rs (1216) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
+│   ├── vc/model.rs (1391) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
 │   │                 vc_voice_model_set，配置写锁 + 条目校验 + 同值幂等；vc.voice_model_change）→
 │   │                 内置双图 7/3 PNG 探针（vc_probe_model，OpenAI / Anthropic 图文请求、
-│   │                 拒绝词优先且要求按序答出 7、3、8s 超时、进程内按协议|URL|模型缓存、
-│   │                 失败不缓存、手动 force 重测成功才覆写缓存；vc.probe_model）→
+│   │                 1024 tokens 预算、20s 超时、Anthropic 显式关闭思考且被 400 拒绝时
+│   │                 回退重试一次、无正文错误带块类型与 stop_reason；拒绝词优先且要求
+│   │                 按序答出 7、3、进程内按协议|URL|模型缓存、失败不缓存、手动 force
+│   │                 重测成功才覆写缓存；vc.probe_model）→
 │   │                 语音会话视觉降级判定 voice_vision_blocked 供截图工具与模型循环兜底 →
 │   │                 decide_voice_shot 自动判定（不能看图/探针失败本轮不附截图并向末条用户消息
 │   │                 追加〔视觉降级〕说明，广播 vc-vision-fallback 并审计 vc.vision_fallback；
@@ -698,12 +702,13 @@ src-tauri/src/
 │   │                 不建新回合）；延迟埋点（终稿/丢弃句/停止）；停止/退出/取消清理
 │   │                 （含停 D-9 轮询）与 vc-session 广播（vc.handsfree_start/stop 审计）
 │   ├── voice/tests.rs (1075) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 延迟接线等单测（独立测试子模块）
-│   ├── voice/hotkey.rs (865) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
+│   ├── voice/hotkey.rs (945) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
-│   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、
-│   │                 vc_hotkey_get / vc_hotkey_set / vc_auto_collapse_get / vc_auto_collapse_set +
-│   │                 vc.hotkey_change / vc.auto_collapse_change 审计
-│   ├── voice/hotkey_tests.rs (453) 热键注册 / 校验 / 持久化 / 回滚单测（独立测试子模块）
+│   │                 autoCollapse 自动收起与 mouseAutoApprove 鼠标操作免确认开关）、事务式注册/切换/回滚、
+│   │                 vc_hotkey_get / vc_hotkey_set / vc_auto_collapse_get / vc_auto_collapse_set /
+│   │                 vc_mouse_auto_approve_get / vc_mouse_auto_approve_set +
+│   │                 vc.hotkey_change / vc.auto_collapse_change / vc.mouse_auto_approve_change 审计
+│   ├── voice/hotkey_tests.rs (524) 热键注册 / 校验 / 持久化 / 回滚单测（独立测试子模块）
 │   ├── voice/permission.rs (249) 麦克风 TCC 授权：AVCaptureDevice 查询/请求 + 系统设置跳转
 │   │                 （vc_mic_permission / vc_request_mic_permission / vc_open_mic_settings）
 │   ├── voice/pill.rs (584) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
@@ -714,9 +719,10 @@ src-tauri/src/
 │   │                 全屏附属 + 不抢键盘焦点 + SPI _setPreventsActivation 同步 WindowServer
 │   │                 非激活标记）、Windows WS_EX_NOACTIVATE/TOOLWINDOW + TOPMOST；
 │   │                 失败仅告警回退普通置顶浮窗
-│   ├── voice/cursor.rs (312) agent 光标浮窗（vc-cursor label，入口 window=vc-cursor）：
-│   │                 44×44 透明置顶、点击穿透、不抢焦点；首次动作按需创建后复用、
-│   │                 空闲 1.5s 隐藏不销毁（代次防新动作被旧定时器收掉）；macOS 设
+│   ├── voice/cursor.rs (369) agent 光标浮窗（vc-cursor label，入口 window=vc-cursor）：
+│   │                 96×96 透明置顶（蓝色大号箭头 #2563eb + 白描边，热点偏移 30,28，Windows 按 DPI 缩放）、
+│   │                 点击穿透、不抢焦点；首次动作按需创建后复用、动作结束后保持可见 3s
+│   │                 （涟漪播完、idle 延迟到隐藏时广播）再隐藏不销毁（代次防新动作被旧定时器收掉）；macOS 设
 │   │                 NSStatusWindowLevel + 全空间附属，Windows 加 NOACTIVATE/TOOLWINDOW；
 │   │                 退出直接销毁；vc-cursor-visual 广播 active / click / right-click /
 │   │                 middle-click / scroll-up / scroll-down / drag 状态

@@ -6,9 +6,11 @@
 //!   实时矩形换算屏幕坐标，注入段复核前台与窗口矩形；
 //! - 整屏模式（不传 windowId 或传 `"screen"`）：坐标以整屏截图为基准换算，
 //!   可操作桌面 / 菜单栏 / Dock 等窗口外目标；无前台窗口校验，按系统级命中
-//!   判断归属应用，自身窗口与遮蔽名单照样拒绝，一律弹确认。
+//!   判断归属应用，自身窗口与遮蔽名单照样拒绝；语音会话默认按命中应用是否
+//!   受信任决定确认，未信任可「始终信任此应用」。
 //!
-//! 复用桌面工具四道闸（总开关 / 窗口授权 / 确认 / 敏感信息）与语音会话加严口径，
+//! 复用桌面工具四道闸（总开关 / 窗口授权 / 确认 / 敏感信息）与语音确认口径
+//! （默认只留不可逆与未信任应用；设置里开启「鼠标操作免确认」后语音全免），
 //! 并在屏幕上叠加独立的 agent 光标浮层（`voice::cursor`）。
 
 use tauri::AppHandle;
@@ -20,12 +22,9 @@ use crate::ui::{
     UiMouseButton, UiMouseGesture, UiNode, UiScrollDirection, UiWindow, MOUSE_DRAG_STEPS,
     MOUSE_MOVE_STEPS, MOUSE_STEP_DELAY_MS,
 };
-#[cfg(test)]
-use crate::vc::policy::CONFIRM_REASON_UNTITLED_CONTROL;
 use crate::vc::policy::{
-    action_is_irreversible, node_action_text, node_confirm_reason, node_needs_confirm,
-    CONFIRM_REASON_GENERIC_DANGER, CONFIRM_REASON_IRREVERSIBLE_ACTION,
-    CONFIRM_REASON_SCREEN_TARGET, CONFIRM_REASON_UNTRUSTED_APP,
+    action_is_irreversible, node_action_text, CONFIRM_REASON_GENERIC_DANGER,
+    CONFIRM_REASON_IRREVERSIBLE_ACTION, CONFIRM_REASON_SCREEN_TARGET, CONFIRM_REASON_UNTRUSTED_APP,
 };
 
 /// click 最多连击次数（1 单击 / 2 双击 / 3 三击）
@@ -190,36 +189,31 @@ fn parse_mouse_request(v: &serde_json::Value) -> Result<MouseRequest, String> {
     })
 }
 
-/// 落点未命中任何控件（读不到树）时的合成节点：空标题走「无标题控件一律确认」底线
-fn untitled_hit_node() -> UiNode {
-    UiNode {
-        id: "ui_mouse.hit".into(),
-        role: String::new(),
-        title: String::new(),
-        description: String::new(),
-        value: None,
-        identifier: None,
-        enabled: None,
-        position: None,
-        size: None,
-        depth: 0,
-        actionable: false,
-        is_password: false,
-    }
-}
-
 /// 鼠标手势确认判定（纯函数）：
-/// - move / scroll 只随应用级白名单（滚动与 ui_scroll 同口径，不改内容）；
-/// - click（任意按键 / 连击）命中控件走统一语音确认底线（未命中按无标题控件保守处理）；
-/// - drag 在语音会话里一律确认（可能移动文件 / 选中文字），普通会话随应用白名单。
+/// - 普通会话保持原有口径：仅应用级白名单决定是否确认；
+/// - 语音会话默认「只留不可逆确认」：move 一律免确认；scroll / drag / click 只对
+///   未信任应用与命中不可逆词表控件的 click 弹确认（无标题控件不再单独确认）；
+/// - 语音设置开启「鼠标操作免确认」（auto_approve）后语音会话内全部手势免确认。
 fn mouse_confirm_decision(
     trusted: bool,
     vc: bool,
+    auto_approve: bool,
     gesture: UiMouseGesture,
     hit: Option<&UiNode>,
 ) -> (bool, &'static str) {
+    if !vc {
+        return if trusted {
+            (false, CONFIRM_REASON_GENERIC_DANGER)
+        } else {
+            (true, CONFIRM_REASON_UNTRUSTED_APP)
+        };
+    }
+    if auto_approve {
+        return (false, CONFIRM_REASON_GENERIC_DANGER);
+    }
     match gesture {
-        UiMouseGesture::Move | UiMouseGesture::Scroll => {
+        UiMouseGesture::Move => (false, CONFIRM_REASON_GENERIC_DANGER),
+        UiMouseGesture::Scroll | UiMouseGesture::Drag => {
             if trusted {
                 (false, CONFIRM_REASON_GENERIC_DANGER)
             } else {
@@ -227,49 +221,63 @@ fn mouse_confirm_decision(
             }
         }
         UiMouseGesture::Click => {
-            let fallback;
-            let node = match hit {
-                Some(node) => node,
-                None => {
-                    fallback = untitled_hit_node();
-                    &fallback
-                }
-            };
-            let needs_confirm = node_needs_confirm(trusted, vc, node);
-            let reason = node_confirm_reason(trusted, vc, node);
-            (needs_confirm, reason)
-        }
-        UiMouseGesture::Drag => {
-            if vc {
+            let irreversible = hit.is_some_and(|n| action_is_irreversible(&node_action_text(n)));
+            if irreversible {
                 (true, CONFIRM_REASON_IRREVERSIBLE_ACTION)
-            } else if !trusted {
-                (true, CONFIRM_REASON_UNTRUSTED_APP)
-            } else {
+            } else if trusted {
                 (false, CONFIRM_REASON_GENERIC_DANGER)
+            } else {
+                (true, CONFIRM_REASON_UNTRUSTED_APP)
             }
         }
     }
 }
 
-/// 整屏模式确认判定（纯函数）：没有应用级信任依据，一律确认；
-/// 语音会话里的不可逆点击与拖拽优先标不可逆原因，其余走整屏坐标原因。
+/// 整屏模式确认判定（纯函数）：
+/// - 普通会话保持原口径：没有应用级信任依据，一律确认（`screen_target`）；
+/// - 语音会话默认按命中应用是否可信判定（drag 起终点都须命中且可信）：move 免确认；
+///   click 命中不可逆控件优先标 `irreversible_action`；命中未知 fail-closed；
+/// - 语音设置开启「鼠标操作免确认」后语音会话内全部免确认。
 fn screen_mouse_confirm_decision(
     vc: bool,
+    auto_approve: bool,
     gesture: UiMouseGesture,
-    hit: Option<&ScreenHit>,
+    hits: &ScreenHits,
+    start_trusted: bool,
+    end_trusted: bool,
 ) -> (bool, &'static str) {
-    let irreversible = vc
-        && match gesture {
-            UiMouseGesture::Click => hit
-                .map(|h| action_is_irreversible(&node_action_text(&h.node)))
-                .unwrap_or(false),
-            UiMouseGesture::Drag => true,
-            UiMouseGesture::Move | UiMouseGesture::Scroll => false,
-        };
-    if irreversible {
-        (true, CONFIRM_REASON_IRREVERSIBLE_ACTION)
-    } else {
-        (true, CONFIRM_REASON_SCREEN_TARGET)
+    if !vc {
+        return (true, CONFIRM_REASON_SCREEN_TARGET);
+    }
+    if auto_approve {
+        return (false, CONFIRM_REASON_GENERIC_DANGER);
+    }
+    match gesture {
+        UiMouseGesture::Move => (false, CONFIRM_REASON_GENERIC_DANGER),
+        UiMouseGesture::Click => match hits.start.as_ref() {
+            Some(h) if action_is_irreversible(&node_action_text(&h.node)) => {
+                (true, CONFIRM_REASON_IRREVERSIBLE_ACTION)
+            }
+            Some(_) if start_trusted => (false, CONFIRM_REASON_GENERIC_DANGER),
+            Some(_) => (true, CONFIRM_REASON_UNTRUSTED_APP),
+            None => (true, CONFIRM_REASON_SCREEN_TARGET),
+        },
+        UiMouseGesture::Scroll => match hits.start.as_ref() {
+            Some(_) if start_trusted => (false, CONFIRM_REASON_GENERIC_DANGER),
+            Some(_) => (true, CONFIRM_REASON_UNTRUSTED_APP),
+            None => (true, CONFIRM_REASON_SCREEN_TARGET),
+        },
+        UiMouseGesture::Drag => {
+            if hits.start.is_some() && hits.end.is_some() {
+                if start_trusted && end_trusted {
+                    (false, CONFIRM_REASON_GENERIC_DANGER)
+                } else {
+                    (true, CONFIRM_REASON_UNTRUSTED_APP)
+                }
+            } else {
+                (true, CONFIRM_REASON_SCREEN_TARGET)
+            }
+        }
     }
 }
 
@@ -344,7 +352,7 @@ fn mouse_confirm_detail(
         if let Some(node) = hit {
             detail.push_str(&format!("（落点命中「{}」）", hit_node_label(node)));
         } else {
-            detail.push_str("（落点控件未识别，按无标题控件保守处理）");
+            detail.push_str("（落点控件未识别）");
         }
     }
     if !trusted {
@@ -356,8 +364,14 @@ fn mouse_confirm_detail(
     detail
 }
 
-/// 整屏模式确认详情（点名整屏坐标 / 手势 / 命中应用与控件）
-fn screen_confirm_detail(req: &MouseRequest, hit: Option<&ScreenHit>) -> String {
+/// 整屏模式确认详情（点名整屏坐标 / 手势 / 命中应用与控件）。
+/// `untrusted_app` 为本次命中的未信任应用名（drag 可能是终点应用）：给出加入信任名单 /
+/// 本次始终信任的入口提示；命中未知或普通会话仍按整屏坐标保守确认。
+fn screen_confirm_detail(
+    req: &MouseRequest,
+    hit: Option<&ScreenHit>,
+    untrusted_app: Option<&str>,
+) -> String {
     let action = gesture_action_text(req);
     let mut detail = format!("在整屏坐标（窗口外目标）里{action}");
     match hit {
@@ -368,7 +382,14 @@ fn screen_confirm_detail(req: &MouseRequest, hit: Option<&ScreenHit>) -> String 
         )),
         None => detail.push_str("（落点控件未识别，按整屏坐标保守处理）"),
     }
-    detail.push_str("。整屏坐标操作没有可信任的应用入口，每次都要确认");
+    if let Some(app) = untrusted_app {
+        detail.push_str(&format!(
+            "。应用「{}」不在信任名单，每次操作都要确认；把应用「{}」加入设置页「信任应用」名单，或点本次确认窗的「始终信任」后可免确认",
+            app, app
+        ));
+        return detail;
+    }
+    detail.push_str("。整屏坐标操作每次都要确认");
     detail
 }
 
@@ -442,8 +463,8 @@ fn node_contains_point(node: &UiNode, point: (f64, f64)) -> bool {
 /// 落点语义解析（纯函数）：系统命中只给到无标签容器时，在窗口控件树里找
 /// 真正承载文案的落点控件——包含落点且可读名（标题 / 值 / 描述）非空，
 /// 优先可交互控件，同类取面积最小（最具体的那一层）。命中结果把可读名补进
-/// title，让统一确认口径 `node_needs_confirm` 按控件名判定；其余字段保持
-/// 树节点原样。找不到候选返回 None，调用方维持原命中（仍按无标题控件确认）。
+/// title，供不可逆词表判定与成功文案识别控件名；其余字段保持树节点原样。
+/// 找不到候选返回 None，调用方维持原命中（由外层决定确认与文案）。
 fn resolve_hit_semantic(probe: &UiNode, point: (f64, f64), tree: &[UiNode]) -> Option<UiNode> {
     if !is_unlabeled_container(probe) {
         return None;
@@ -980,7 +1001,9 @@ pub async fn tool_ui_mouse<R: tauri::Runtime>(
     };
     let trusted = super::app_is_trusted(app, &w);
     let vc = crate::vc::is_vc_session(session_id);
-    let (needs_confirm, reason) = mouse_confirm_decision(trusted, vc, req.gesture, hit.as_ref());
+    let auto_approve = vc && crate::voice::hotkey::mouse_auto_approve_enabled(app);
+    let (needs_confirm, reason) =
+        mouse_confirm_decision(trusted, vc, auto_approve, req.gesture, hit.as_ref());
     let detail = mouse_confirm_detail(&w, &req, hit.as_ref(), trusted);
     if let Some(t) = super::gate_dangerous(
         app,
@@ -1098,15 +1121,50 @@ async fn tool_ui_mouse_screen<R: tauri::Runtime>(
     }
     let vc = crate::vc::is_vc_session(session_id);
     let hit = hits.start.as_ref();
-    let (needs_confirm, reason) = screen_mouse_confirm_decision(vc, req.gesture, hit);
-    let detail = screen_confirm_detail(req, hit);
+    let auto_approve = vc && crate::voice::hotkey::mouse_auto_approve_enabled(app);
+    let start_trusted = vc
+        && !auto_approve
+        && hits
+            .start
+            .as_ref()
+            .is_some_and(|h| super::app_name_is_trusted(app, &h.app));
+    let end_trusted = vc
+        && !auto_approve
+        && hits
+            .end
+            .as_ref()
+            .is_some_and(|h| super::app_name_is_trusted(app, &h.app));
+    let (needs_confirm, reason) = screen_mouse_confirm_decision(
+        vc,
+        auto_approve,
+        req.gesture,
+        &hits,
+        start_trusted,
+        end_trusted,
+    );
+    let untrusted_app = if vc && !auto_approve {
+        if let Some(h) = hits.start.as_ref().filter(|_| !start_trusted) {
+            Some(h.app.as_str())
+        } else if is_drag {
+            hits.end
+                .as_ref()
+                .filter(|_| !end_trusted)
+                .map(|h| h.app.as_str())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let detail = screen_confirm_detail(req, hit, untrusted_app);
+    let trust_target = untrusted_app.map(|name| crate::bot_slash::TrustAppTarget::new(name, name));
     if let Some(t) = super::gate_dangerous(
         app,
         "ui_mouse",
         &detail,
         needs_confirm,
         reason,
-        None,
+        trust_target,
         interactive,
         session_id,
     )

@@ -60,6 +60,9 @@ export function VoiceControlSection({
   const [autoCollapse, setAutoCollapse] = useState<boolean | null>(null);
   const [autoCollapseBusy, setAutoCollapseBusy] = useState(false);
   const [autoCollapseError, setAutoCollapseError] = useState("");
+  const [mouseAutoApprove, setMouseAutoApprove] = useState<boolean | null>(null);
+  const [mouseAutoApproveBusy, setMouseAutoApproveBusy] = useState(false);
+  const [mouseAutoApproveError, setMouseAutoApproveError] = useState("");
   const [blocklist, setBlocklist] = useState<string[]>([]);
   const [blocklistText, setBlocklistText] = useState("");
   const [blocklistBusy, setBlocklistBusy] = useState(false);
@@ -259,6 +262,31 @@ export function VoiceControlSection({
     }
   };
 
+  const refreshMouseAutoApprove = async () => {
+    try {
+      const enabled = await invoke<unknown>("vc_mouse_auto_approve_get");
+      if (typeof enabled === "boolean") setMouseAutoApprove(enabled);
+    } catch (e) {
+      handleCommandError(e, "vc_mouse_auto_approve_get", { silent: true });
+    }
+  };
+
+  const toggleMouseAutoApprove = async () => {
+    if (mouseAutoApprove === null) return;
+    setMouseAutoApproveBusy(true);
+    setMouseAutoApproveError("");
+    try {
+      const next = await invoke<unknown>("vc_mouse_auto_approve_set", {
+        enabled: !mouseAutoApprove,
+      });
+      if (typeof next === "boolean") setMouseAutoApprove(next);
+    } catch (e) {
+      setMouseAutoApproveError(errorText(e, "保存失败，请重试"));
+    } finally {
+      setMouseAutoApproveBusy(false);
+    }
+  };
+
   const applyHotkey = async (shortcut: string) => {
     setHotkeyBusy(true);
     setHotkeyError("");
@@ -332,6 +360,7 @@ export function VoiceControlSection({
     void refreshStatus();
     void refreshMic();
     void refreshAutoCollapse();
+    void refreshMouseAutoApprove();
     void refreshBlocklist();
     void refreshShots();
     void refreshVoiceModel();
@@ -417,7 +446,7 @@ export function VoiceControlSection({
         <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
           按住热键{hotkey ? `（当前 ${hotkey.display}）` : ""}对前台应用说话，
           机器人读取该窗口的界面内容并替你点击、输入。发送、支付、删除类动作
-          每次都会弹窗确认；桌面右下角会出现语音胶囊浮窗，关闭本开关胶囊即退出。
+          默认会弹窗确认；桌面右下角会出现语音胶囊浮窗，关闭本开关胶囊即退出。
           默认关闭。
         </p>
 
@@ -695,6 +724,47 @@ export function VoiceControlSection({
             role="alert"
           >
             {autoCollapseError}
+          </p>
+        )}
+      </div>
+
+      <div className="nm-card p-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-[var(--t1)]">
+              鼠标操作免确认
+            </h2>
+            <p className="mt-1 text-xs leading-5 text-[var(--t5)]">
+              默认只在应用不在信任名单、或点到发送 / 支付 / 删除等不可逆控件时确认；
+              开启后语音会话里的鼠标操作（ui_mouse）全部不再弹确认（含不可逆控件、
+              整屏点击与拖拽）。请只在信任操控模型时开启。
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="鼠标操作免确认"
+            aria-pressed={mouseAutoApprove === true}
+            className={`btn-sm-action shrink-0 ${
+              mouseAutoApprove ? "nm-inset" : "nm-outset"
+            }`}
+            onClick={() => void toggleMouseAutoApprove()}
+            disabled={mouseAutoApprove === null || mouseAutoApproveBusy}
+          >
+            {mouseAutoApprove === null
+              ? "…"
+              : mouseAutoApproveBusy
+                ? "…"
+                : mouseAutoApprove
+                  ? "已开启"
+                  : "已关闭"}
+          </button>
+        </div>
+        {mouseAutoApproveError && (
+          <p
+            className="mt-3 text-xs leading-5 text-[var(--danger)]"
+            role="alert"
+          >
+            {mouseAutoApproveError}
           </p>
         )}
       </div>
