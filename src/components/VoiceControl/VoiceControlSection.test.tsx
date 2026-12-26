@@ -24,6 +24,31 @@ const noModels: ModelStatus = {
   ready: false,
 };
 
+const diagnosticsFixture = {
+  vcEnabled: true,
+  uiAutomation: true,
+  modelsReady: true,
+  micPermission: "granted",
+  hotkeyRegistered: true,
+  handsFreeActive: false,
+  recentLatencies: [
+    {
+      turn: "t1",
+      session: "s1",
+      status: "completed",
+      endpointToFinalMs: 120,
+      finalToBindMs: 40,
+      prefetch: "hit",
+      prefetchAgeMs: 250,
+      contextMs: 30,
+      turnTotalMs: 900,
+      stopToTerminalMs: 0,
+      partialFirstMs: 600,
+      partialCount: 3,
+    },
+  ],
+};
+
 const hotkeyInfo = {
   shortcut: "control+KeyV",
   display: "⌃V",
@@ -56,6 +81,7 @@ beforeEach(() => {
     if (cmd === "vc_auto_collapse_get") return false;
     if (cmd === "vc_blocklist_get") return [];
     if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+    if (cmd === "vc_diagnostics_get") return diagnosticsFixture;
     return null;
   });
   mocks.listenMock.mockReset();
@@ -905,6 +931,58 @@ describe("VoiceControlSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "测试视觉能力" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("网络不可用");
+  });
+
+
+  it("只读诊断行显示开关/权限/模型/热键/免提与最近延迟条数", async () => {
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const line = await screen.findByTestId("vc-diagnostics-line");
+    expect(line).toHaveAttribute("role", "status");
+    await waitFor(() => {
+      expect(line).toHaveTextContent("语音开关 已开");
+      expect(line).toHaveTextContent("界面自动化 已开");
+      expect(line).toHaveTextContent("语音模型 就绪");
+      expect(line).toHaveTextContent("麦克风 已授权");
+      expect(line).toHaveTextContent("热键 已注册");
+      expect(line).toHaveTextContent("免提 未开启");
+      expect(line).toHaveTextContent("最近延迟 1 条");
+    });
+  });
+
+  it("诊断命令失败时在只读诊断行显示可读错误", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      if (cmd === "vc_diagnostics_get") {
+        throw new Error("诊断服务不可用");
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const line = await screen.findByTestId("vc-diagnostics-line");
+    expect(line).toHaveAttribute("role", "status");
+    await waitFor(() => {
+      expect(line).toHaveTextContent("诊断不可用");
+      expect(line).toHaveTextContent("诊断服务不可用");
+    });
   });
 
 });

@@ -154,6 +154,93 @@ type HotkeyInfo = {
   warnings: string[];
 };
 
+/** 最近一条语音回合延迟（只含耗时与结果标签，无转录/界面内容） */
+type VcLatencyRecord = {
+  turn: string;
+  session: string;
+  status: string;
+  endpointToFinalMs: number;
+  finalToBindMs: number;
+  prefetch: string;
+  prefetchAgeMs: number;
+  contextMs: number;
+  turnTotalMs: number;
+  stopToTerminalMs: number;
+  partialFirstMs: number;
+  partialCount: number;
+};
+
+/** 后端 vc_diagnostics_get 的只读诊断快照（不含量密码/路径） */
+type VcDiagnostics = {
+  vcEnabled: boolean;
+  uiAutomation: boolean;
+  modelsReady: boolean;
+  micPermission: MicPermission;
+  hotkeyRegistered: boolean;
+  handsFreeActive: boolean;
+  recentLatencies: VcLatencyRecord[];
+};
+
+function isVcLatencyRecord(v: unknown): v is VcLatencyRecord {
+  if (!v || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return (
+    typeof r.turn === "string" &&
+    typeof r.session === "string" &&
+    typeof r.status === "string" &&
+    typeof r.endpointToFinalMs === "number" &&
+    typeof r.finalToBindMs === "number" &&
+    typeof r.prefetch === "string" &&
+    typeof r.prefetchAgeMs === "number" &&
+    typeof r.contextMs === "number" &&
+    typeof r.turnTotalMs === "number" &&
+    typeof r.stopToTerminalMs === "number" &&
+    typeof r.partialFirstMs === "number" &&
+    typeof r.partialCount === "number"
+  );
+}
+
+function isVcDiagnostics(v: unknown): v is VcDiagnostics {
+  if (!v || typeof v !== "object") return false;
+  const d = v as Record<string, unknown>;
+  if (
+    typeof d.vcEnabled !== "boolean" ||
+    typeof d.uiAutomation !== "boolean" ||
+    typeof d.modelsReady !== "boolean" ||
+    typeof d.hotkeyRegistered !== "boolean" ||
+    typeof d.handsFreeActive !== "boolean" ||
+    !Array.isArray(d.recentLatencies) ||
+    !d.recentLatencies.every(isVcLatencyRecord)
+  ) {
+    return false;
+  }
+  return (
+    d.micPermission === "granted" ||
+    d.micPermission === "denied" ||
+    d.micPermission === "restricted" ||
+    d.micPermission === "not_determined"
+  );
+}
+
+const DIAG_MIC_LABELS: Record<MicPermission, string> = {
+  granted: "已授权",
+  denied: "已拒绝",
+  restricted: "受限",
+  not_determined: "未授权",
+};
+
+function formatDiagnostics(d: VcDiagnostics): string {
+  return [
+    `语音开关 ${d.vcEnabled ? "已开" : "已关"}`,
+    `界面自动化 ${d.uiAutomation ? "已开" : "已关"}`,
+    `语音模型 ${d.modelsReady ? "就绪" : "未就绪"}`,
+    `麦克风 ${DIAG_MIC_LABELS[d.micPermission]}`,
+    `热键 ${d.hotkeyRegistered ? "已注册" : "未注册"}`,
+    `免提 ${d.handsFreeActive ? "开启中" : "未开启"}`,
+    `最近延迟 ${d.recentLatencies.length} 条`,
+  ].join(" · ");
+}
+
 function errorText(e: unknown, fallback: string): string {
   return formatCommandError(e) || fallback;
 }
@@ -198,6 +285,7 @@ export type {
   VoiceModelInfo,
   ProbeResult,
   HotkeyInfo,
+  VcDiagnostics,
 };
 export {
   MODEL_ROWS,
@@ -209,6 +297,8 @@ export {
   errorText,
   comboFromKeyboardEvent,
   isHotkeyInfo,
+  isVcDiagnostics,
+  formatDiagnostics,
   STATUS_SLOT,
   STATUS_SLOT_OK,
 };

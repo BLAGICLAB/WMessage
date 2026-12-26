@@ -24,7 +24,9 @@ pub mod blocklist;
 pub mod config;
 pub mod context;
 pub mod fastpath;
+pub mod latency;
 pub mod model;
+pub mod r#override;
 pub mod policy;
 pub mod runner;
 pub mod scope;
@@ -211,6 +213,37 @@ pub fn consume_handoff(session_id: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// 最小只读诊断快照：开关/权限/模型/热键/免提状态 + 最近延迟（不含密钥/路径/内容）
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VcDiagnostics {
+    pub(crate) vc_enabled: bool,
+    pub(crate) ui_automation: bool,
+    pub(crate) models_ready: bool,
+    pub(crate) mic_permission: crate::voice::permission::MicPermission,
+    pub(crate) hotkey_registered: bool,
+    pub(crate) hands_free_active: bool,
+    pub(crate) recent_latencies: Vec<latency::LatencyRecord>,
+}
+
+/// 设置页只读诊断行：只查状态与内存环形缓冲，不读屏、不写库
+#[tauri::command]
+pub async fn vc_diagnostics_get<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> crate::error::CommandResult<VcDiagnostics> {
+    let vc_enabled = config::vc_enabled(&app).await;
+    let ui_automation = crate::ui::ui_enabled(&app).await;
+    Ok(VcDiagnostics {
+        vc_enabled,
+        ui_automation,
+        models_ready: crate::voice::models::models_ready(&app),
+        mic_permission: crate::voice::permission::current(),
+        hotkey_registered: crate::voice::hotkey::info(&app).registered,
+        hands_free_active: crate::voice::session::is_active(),
+        recent_latencies: latency::recent(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +412,41 @@ mod tests {
             mouse_prod.contains("consume_mutating(session_id)"),
             "ui_mouse 的 click / drag 必须消费语音会话改动类动作预算"
         );
+    }
+
+    /// 最小诊断命令：只读快照字段齐全（camelCase），不含密钥/路径/转录内容
+    #[test]
+    fn diagnostics_command_exposes_required_fields_without_sensitive_keys() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let diag = tauri::async_runtime::block_on(super::vc_diagnostics_get(handle))
+            .expect("诊断命令必须返回快照");
+        let json = serde_json::to_value(&diag).expect("快照必须可序列化");
+        for key in [
+            "vcEnabled",
+            "uiAutomation",
+            "modelsReady",
+            "micPermission",
+            "hotkeyRegistered",
+            "handsFreeActive",
+            "recentLatencies",
+        ] {
+            assert!(json.get(key).is_some(), "诊断快照缺字段 {key}");
+        }
+        assert!(json["recentLatencies"].is_array());
+        let text = json.to_string();
+        for forbidden in [
+            "apiKey",
+            "token",
+            "password",
+            "transcript",
+            "screenshot",
+            "path",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "诊断快照不得包含敏感字段 {forbidden}"
+            );
+        }
     }
 }

@@ -111,6 +111,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         crate::voice::vc_turn_bind,
         crate::voice::vc_turn_end,
         crate::voice::vc_stop,
+        crate::vc::vc_diagnostics_get,
         crate::voice::pill::vc_pill_resize,
         crate::voice::pill::vc_pill_open_settings,
         crate::voice::pill::vc_pill_open_main,

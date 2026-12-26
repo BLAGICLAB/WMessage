@@ -14,6 +14,7 @@
 //! 来自这里，而不是当前聊天会话。
 
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use tauri::AppHandle;
 
 use crate::error::{CommandError, CommandResult};
@@ -81,18 +82,29 @@ pub(crate) async fn begin_vc_turn<R: tauri::Runtime>(
         context::clear_turn_prefetch(turn_id);
         return Err(e);
     }
+    let context_t0 = Instant::now();
     let outcome = match context::resolve_prefetch(app, turn_id).await {
         context::PrefetchOutcome::Hit { ctx, age_ms } => {
             audit_prefetch(app, turn_id, "hit", age_ms);
+            let context_ms = context_t0.elapsed().as_millis() as u64;
+            crate::vc::latency::note_context(turn_id, "hit", age_ms, context_ms);
             context::ContextOutcome::Ready(ctx)
         }
         context::PrefetchOutcome::Blocked { message, age_ms } => {
             audit_prefetch(app, turn_id, "blocked", age_ms);
+            let context_ms = context_t0.elapsed().as_millis() as u64;
+            crate::vc::latency::note_context(turn_id, "blocked", age_ms, context_ms);
             return Err(message);
         }
         context::PrefetchOutcome::Fallback { result, age_ms } => {
             audit_prefetch(app, turn_id, result, age_ms);
-            context::assemble(app).await?
+            let assembled = context::assemble(app).await.inspect_err(|_| {
+                let context_ms = context_t0.elapsed().as_millis() as u64;
+                crate::vc::latency::note_context(turn_id, result, age_ms, context_ms);
+            })?;
+            let context_ms = context_t0.elapsed().as_millis() as u64;
+            crate::vc::latency::note_context(turn_id, result, age_ms, context_ms);
+            assembled
         }
     };
     crate::vc::register_vc_session(session_id);
@@ -357,8 +369,12 @@ mod tests {
             "预取命中不得再调 assemble 或重复截图"
         );
         assert!(
-            body[fallback..].contains("context::assemble(app).await?"),
+            body[fallback..].contains("context::assemble(app).await"),
             "预取未命中 / 过期 / 换窗 / 名单拒绝必须回落 assemble"
+        );
+        assert!(
+            body[fallback..].contains("latency::note_context"),
+            "回落装配必须记录 context_ms 延迟埋点（含失败路径）"
         );
         let guard = src
             .split("impl Drop for VcTurnGuard")

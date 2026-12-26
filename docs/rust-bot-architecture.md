@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 421 个文件、约 19.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 423 个文件、约 19.8 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (244) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (245) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (336)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -176,7 +176,7 @@ src-tauri/src/
 │                        （TOOLS schema 已移出，见 bot/registry.rs）
 │   ├── bot_model_loop/stream.rs (435)   SSE 解析层：parse_sse_chunk / feed_think（思考块拆分）/
 │   │                                    tool_call 增量累积 / token usage 归一
-│   ├── bot_model_loop/core.rs (1429)     核心循环：run_model_loop_core（可注入 mock）+
+│   ├── bot_model_loop/core.rs (1431)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）
 │   ├── bot_model_loop/shell.rs (870)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型）
@@ -482,7 +482,7 @@ src-tauri/src/
 │                        存储与触发路径独立（reminders 表）；与作业同一个 30s tick
 ├── due_notify.rs        任务卡截止系统通知：30s 扫描活跃任务（仿 bot_scheduler），截止前 1h 一条、
 │                        截止时刻一条（超 24h 老任务不补发，防升级/重启后轰炸）；通知失败只记日志
-├── bot_slash.rs (1470) + bot_slash/confirm_meta.rs (246)
+├── bot_slash.rs (1471) + bot_slash/confirm_meta.rs (247)
 │                        StopGuard/StopRegistry（/stop 按执行实例隔离；注册表已迁 app_state::AppState，
 │                        见 §2.1）、危险操作确认（分级 / 触发原因 /「始终信任此应用」写入：普通会话由主窗口
 │                        ConfirmMap 呈现，语音会话只由语音浮窗 `vc-pill` 确认卡呈现并直接应答，宿主可见性
@@ -607,12 +607,14 @@ src-tauri/src/
 │   ├── vc/config.rs (239) 功能开关（vc-enabled.flag，0600；vc_get/set_enabled 命令 +
 │   │                 开启先注册 PTT 再落 flag / 关闭先删 flag 再注销的热键事务 +
 │   │                 vc.enable_toggle 审计 + 桌面浮窗 pill::sync 同步——胶囊即时显隐）
-│   ├── vc/mod.rs (383) 语音会话进程级登记（VC_SESSIONS：register / unregister /
+│   ├── vc/mod.rs (452) 语音会话进程级登记（VC_SESSIONS：register / unregister /
 │   │                 is_vc_session）+ 改动类动作预算（reset / consume，
 │   │                 VC_MAX_MUTATING_ACTIONS，确认过了才计）+ 动作后截图每轮预算
 │   │                 （action_shot_available / consume_action_shot，VC_MAX_ACTION_SHOTS_PER_TURN）
 │   │                 + 转交每轮预算（handoff_available / consume_handoff，
-│   │                 VC_MAX_HANDOFFS_PER_TURN；重置与注销同时清账）
+│   │                 VC_MAX_HANDOFFS_PER_TURN；重置与注销同时清账）+ 最小只读诊断命令
+│   │                 vc_diagnostics_get（VcDiagnostics：开关/UI 总开关/模型/麦克风/热键/免提
+│   │                 状态 + 最近延迟，不读屏不写库）
 │   ├── vc/policy.rs (384) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 │   ├── vc/scope.rs (88) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
@@ -630,14 +632,25 @@ src-tauri/src/
 │   │                 整屏截图按「任一可见窗口命中」拒绝（含非前台窗口）
 │   ├── vc/trace_shots.rs (224) 动作留痕截图（AI_Gen_Files/wm-ui-*.png，含旧 settle 文件）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear；wm-screen-*.png 同纳清理）
-│   ├── vc/fastpath.rs (934) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
+│   ├── vc/fastpath.rs (977) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
 │   │                 与滚动（上/下滚可选行数与单位，中文数字，默认 5 行 / 一页 20 行 / 上限 30 行）→
 │   │                 对应工具规则 deny/ask 回落模型 → 解析窗口目标（应用/标题精确 > 应用包含 >
 │   │                 标题包含，平票仅唯一前台可破局）→ 经 execute_tool_fast_path 走完整 dispatch
-│   │                 （钩子/规则/tool.call/return/trace，feedback=false）直接执行（不读屏不截图、
-│   │                 不调模型）→ 落行与广播事件同正常回合同序、审计 vc.fast_path；停止发生在落行后
-│   │                 输出「⏹ 已停止/stopped」；命中即丢弃该回合预取；命中后按转录首行改语音会话
-│   │                 自动标题；未命中/枚举失败/窗口歧义返回 None 零副作用回落模型
+│   │                 （钩子/规则/tool.call/return/trace，feedback=false，调用边界持 D-9 工具活动守卫）
+│   │                 直接执行（不读屏不截图、不调模型）→ 落行与广播事件同正常回合同序、审计 vc.fast_path；
+│   │                 停止发生在落行后输出「⏹ 已停止/stopped」；命中即丢弃该回合预取；命中后按转录首行
+│   │                 改语音会话自动标题；未命中/枚举失败/窗口歧义返回 None 零副作用回落模型 +
+│   │                 normalize_transcript（pub(crate)）与本地停止词白名单 is_local_stop_phrase
+│   ├── vc/override.rs (581) D-9 鼠标抢占：PreemptDetector 仅在已绑定在途语音回合、无工具执行
+│   │                 （ToolActivityGuard）且无确认/提问等待（UserWaitGuard）时 250ms 轮询
+│   │                 ui::mouse::cursor_position()，欧氏位移严格 >24px 触发一次：bot_stop_for_voice +
+│   │                 vc-paused 发 vc-pill + vc.paused 审计 { turn, session, reason=mouse }；门控关闭
+│   │                 重置基线并丢弃恢复后首帧；回合终态/关闭开关/免提退出停轮询线程并 join
+│   ├── vc/latency.rs (581) 语音回合延迟埋点与最近延迟环形缓冲（≤10 条，重启清空）：仅内存记录
+│   │                 句级/回合级时间戳与计数（不含转录文本/窗口标题/截图路径/界面内容）；
+│   │                 每轮结束（完成/停止/失败/被丢弃）写 vc.latency 审计（turn/session/status/
+│   │                 endpoint_to_final_ms/final_to_bind_ms/prefetch/prefetch_age_ms/context_ms/
+│   │                 turn_total_ms/stop_to_terminal_ms/partial_first_ms/partial_count）
 │   ├── vc/model.rs (1216) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
 │   │                 vc_voice_model_set，配置写锁 + 条目校验 + 同值幂等；vc.voice_model_change）→
 │   │                 内置双图 7/3 PNG 探针（vc_probe_model，OpenAI / Anthropic 图文请求、
@@ -648,36 +661,43 @@ src-tauri/src/
 │   │                 追加〔视觉降级〕说明，广播 vc-vision-fallback 并审计 vc.vision_fallback；
 │   │                 目标解析失败保持原行为）；会话级判定缓存 ensure_voice_shot_decision
 │   │                 （动作后反馈复用，不重复探针/审计；注销会话时清理）
-│   └── vc/runner.rs (671) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
+│   └── vc/runner.rs (687) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
 │                     消费 turnId 预取（命中不调 assemble / 过期换窗名单拒绝回落 assemble）→
 │                     登记语音会话 → 清零动作预算 → 暂存截图与上下文文本（无外部前台窗口跳过
-│                     上下文并说明），审计 vc.prefetch；Err 零副作用，guard Drop 注销会话、
+│                     上下文并说明），审计 vc.prefetch；各分支把 prefetch 结论/年龄与上下文装配
+│                     耗时记入 vc/latency 计时；Err 零副作用，guard Drop 注销会话、
 │                     清两槽并清回合预取槽；vc_voice_session 独立语音会话（10 分钟空闲
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1408) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1464) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state / vc_session_state / vc_handsfree_start /
 │   │                 vc_handsfree_stop 命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
 │   │                 在途语音回合登记（同热键按下停止；后端 bind_tracked_turn 与
 │   │                 vc_turn_bind/end 双绑定；stop_when_bound 标记绑定即停；Condvar
-│   │                 唤醒待发工作线程）+ 20Hz 电平广播 vc-level；录音期接入流式聆听
+│   │                 唤醒待发工作线程；绑定后启动 D-9 鼠标抢占轮询，终态/守卫 Drop/关闭开关/
+│   │                 丢弃回合停轮询）+ 20Hz 电平广播 vc-level；录音期接入流式聆听
 │   │                 worker，临时字只经 emit_partial 发 vc-pill 的 vc-partial（当前句
-│   │                 单槽守卫，不落库/审计），终稿经全局 ASR 队列串行识别；SpeechStart
-│   │                 触发屏幕上下文预取、终稿迁入 turnId 槽、取消/失败与回合收尾清槽；
+│   │                 单槽守卫，不落库/审计，记延迟 partial 计数），终稿经全局 ASR 队列串行识别；
+│   │                 PTT 终稿先判本地停止词（仅已绑定回合整句命中即停、不建 turnId），
+│   │                 再做 SpeechStart 起点计时/屏幕上下文预取、终稿迁入 turnId 槽、延迟计时
+│   │                 （begin_turn / mark_endpoint / mark_final / finish_turn）与取消/失败/收尾清槽；
 │   │                 免提会话入口（capture_gate 与 press_sync 同源前置、热键免提分支停轮
 │   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit
-│   ├── voice/session.rs (1180) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
+│   ├── voice/session.rs (1313) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
 │   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_utterance）；
 │   │                 capture_gate 同源前置（开关/UI 总开关/模型/权限/遮蔽名单 fail-closed）；
 │   │                 30s 静置看门狗（250ms tick、每 4 tick 健康复检、忙则续期）与超长截断
 │   │                 提示（vc.utterance_truncated）；开口打断（3 帧 BargeIn 确认、已绑定
 │   │                 立即 bot_stop_for_voice、未绑定 stop_when_bound、vc.barge_in 审计与
 │   │                 vc-barge-in 发 vc-pill）；新终稿旧轮未清空时单槽待发 latest-wins
-│   │                 与 10s 超时 turn_pending 错误卡（vc.barge_in_dropped）；停止/退出/
-│   │                 取消清理与 vc-session 广播（vc.handsfree_start/stop 审计）
-│   ├── voice/tests.rs (713) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与禁止语音确认守卫等单测（独立测试子模块）
+│   │                 与 10s 超时 turn_pending 错误卡（vc.barge_in_dropped）；本地停止词
+│   │                 try_local_stop_word（仅已绑定在途回合整句命中白名单：停/停下/停止/取消/
+│   │                 算了/别动了 → bot_stop_for_voice + vc-stop-requested + vc.stop_word 审计，
+│   │                 不建新回合）；延迟埋点（终稿/丢弃句/停止）；停止/退出/取消清理
+│   │                 （含停 D-9 轮询）与 vc-session 广播（vc.handsfree_start/stop 审计）
+│   ├── voice/tests.rs (834) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与禁止语音确认 / 本地停止词拦截 / 延迟接线等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (865) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、
@@ -1106,7 +1126,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 421 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 423 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1216,7 +1236,9 @@ flowchart TD
 - `vc/scope.rs`
 - `vc/context.rs`
 - `vc/fastpath.rs`
+- `vc/latency.rs`
 - `vc/model.rs`
+- `vc/override.rs`
 - `vc/runner.rs`
 - `voice/asr.rs`
 - `voice/asr_lane.rs`

@@ -275,7 +275,7 @@ pub(crate) async fn bot_chat_entry(
     let mut voice_turn_guard = None;
     let _vc_turn_guard = if let Some(turn_id) = voice_turn_id.as_deref() {
         let Some(sid) = session_id.as_deref() else {
-            crate::voice::discard_tracked_turn(turn_id);
+            crate::voice::discard_tracked_turn(app, turn_id);
             return Err(CommandError::Internal(
                 "语音操控需要一个语音会话：未解析到语音会话 id。".into(),
             ));

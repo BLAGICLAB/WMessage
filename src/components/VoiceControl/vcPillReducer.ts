@@ -106,6 +106,10 @@ export type VcPillState = {
   interrupting: boolean;
   /** 免提会话提示（如单句 30 秒截断），仅作展示 */
   notice: string | null;
+  /** D-9 鼠标抢占暂停卡（检测到用户操作鼠标后覆盖当前卡片） */
+  paused: boolean;
+  /** 触发暂停的语音回合 id（按回合栅栏过滤迟到事件） */
+  pausedTurnId: string | null;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -135,6 +139,8 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   speechActive: false,
   interrupting: false,
   notice: null,
+  paused: false,
+  pausedTurnId: null,
 };
 
 export type VcPillAction =
@@ -151,6 +157,8 @@ export type VcPillAction =
       utteranceId?: string | null;
     }
   | { type: "partial"; utteranceId: string; seq: number; text: string }
+  | { type: "paused"; reason?: string | null; turnId?: string | null }
+  | { type: "paused_dismiss" }
   | { type: "transcript"; turnId: string; text: string }
   | { type: "turn_accepted"; turnId: string; sessionId: string; text: string }
   | {
@@ -484,6 +492,31 @@ export function vcPillReducer(
         };
       }
       return state;
+    }
+    case "paused": {
+      // 只接受鼠标抢占暂停；回合栅栏过滤上一轮迟到的暂停事件
+      if (action.reason && action.reason !== "mouse") return state;
+      if (action.turnId && state.turnId !== action.turnId) return state;
+      if (
+        state.phase !== "working" &&
+        state.phase !== "sending" &&
+        state.phase !== "done" &&
+        !state.paused
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        paused: true,
+        pausedTurnId: action.turnId ?? state.turnId,
+        stopping: false,
+        interrupting: false,
+      };
+    }
+    case "paused_dismiss": {
+      if (!state.paused) return state;
+      // PTT 回待命；免提保持 handsFree（fresh 保留 handsFree/notice）回聆听
+      return fresh(state);
     }
     case "partial": {
       // PTT 只在录音中接收；免提中任何阶段都能看到新句临时字并允许换句重绑

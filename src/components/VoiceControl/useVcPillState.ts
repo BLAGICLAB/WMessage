@@ -15,6 +15,8 @@ export * from "./vcPillReducer";
 const HANDSHAKE_TIMEOUT_MS = 8000;
 /** 完成后自动收起延迟（毫秒） */
 const VC_AUTO_COLLAPSE_MS = 3000;
+/** 鼠标抢占暂停卡 30 秒无操作自动回待命（免提保持聆听） */
+const VC_PAUSED_AUTO_DISMISS_MS = 30000;
 
 type HotkeyHint = { display: string; registered: boolean; error: string | null };
 
@@ -157,6 +159,14 @@ export function useVcPillState() {
       active: p.active === true,
       handsFree: p.handsFree === true,
       notice: typeof p.notice === "string" ? p.notice : null,
+    });
+  });
+  useTauriListen<{ reason?: unknown; turnId?: unknown }>("vc-paused", (p) => {
+    if (!p || typeof p !== "object") return;
+    dispatch({
+      type: "paused",
+      reason: typeof p.reason === "string" ? p.reason : null,
+      turnId: typeof p.turnId === "string" ? p.turnId : null,
     });
   });
   useTauriListen<{ interruptedTurnId?: unknown; utteranceId?: unknown }>(
@@ -511,6 +521,15 @@ export function useVcPillState() {
     }, VC_AUTO_COLLAPSE_MS);
     return () => window.clearTimeout(timer);
   }, [autoCollapse, state.phase, state.turnId]);
+
+  // 暂停卡 30 秒无操作自动回待命（免提保持免提状态回聆听）
+  useEffect(() => {
+    if (!state.paused) return;
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "paused_dismiss" });
+    }, VC_PAUSED_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [state.paused, state.pausedTurnId]);
 
   return { state, dispatch, hotkey, level, autoCollapse };
 }

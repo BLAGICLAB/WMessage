@@ -196,6 +196,7 @@ pub async fn handle_elicitation(
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(ELICIT_TIMEOUT_SECS);
     let mut stopped = false;
+    let wait_guard = crate::vc::r#override::user_wait_started();
     let received = loop {
         if tokio::time::Instant::now() >= deadline {
             break None;
@@ -211,6 +212,7 @@ pub async fn handle_elicitation(
             }
         }
     };
+    drop(wait_guard);
     waiters()
         .lock()
         .unwrap_or_else(|p| p.into_inner())

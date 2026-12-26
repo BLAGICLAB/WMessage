@@ -10,6 +10,8 @@ import {
   isShotsInfo,
   normalizeVoiceModelInfo,
   isProbeResult,
+  isVcDiagnostics,
+  formatDiagnostics,
   formatBytes,
   errorText,
   comboFromKeyboardEvent,
@@ -27,6 +29,7 @@ import type {
   VoiceModelInfo,
   ProbeResult,
   HotkeyInfo,
+  VcDiagnostics,
 } from "./voiceControlModel";
 /** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 按住说话热键 +
  *  语音内核（模型下载）+ 前置状态（UI 总开关 / 麦克风权限）+ 口径说明。 */
@@ -73,6 +76,8 @@ export function VoiceControlSection({
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeError, setProbeError] = useState("");
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
+  const [diagnostics, setDiagnostics] = useState<VcDiagnostics | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState("");
 
   const refreshBlocklist = async (): Promise<boolean> => {
     try {
@@ -268,6 +273,22 @@ export function VoiceControlSection({
     }
   };
 
+  const refreshDiagnostics = async () => {
+    try {
+      const raw = await invoke<unknown>("vc_diagnostics_get");
+      if (!isVcDiagnostics(raw)) {
+        setDiagnostics(null);
+        setDiagnosticsError("读取语音诊断失败：返回格式异常，请重试");
+        return;
+      }
+      setDiagnostics(raw);
+      setDiagnosticsError("");
+    } catch (e) {
+      setDiagnostics(null);
+      setDiagnosticsError(errorText(e, "读取语音诊断失败，请重试"));
+    }
+  };
+
   const refreshStatus = async () => {
     try {
       setStatus(await invoke<ModelStatus>("vc_model_status"));
@@ -314,9 +335,11 @@ export function VoiceControlSection({
     void refreshBlocklist();
     void refreshShots();
     void refreshVoiceModel();
+    void refreshDiagnostics();
     // 去系统设置勾选后切回本窗口即刷新授权态，不用重进设置页
     const onFocus = () => {
       void refreshMic();
+      void refreshDiagnostics();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -332,6 +355,7 @@ export function VoiceControlSection({
   // 热键状态随开关变化刷新（开启后后端注册热键；注册失败时 error 可见）
   useEffect(() => {
     void refreshHotkey();
+    void refreshDiagnostics();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vcEnabled]);
 
@@ -498,6 +522,20 @@ export function VoiceControlSection({
               </p>
             )}
           </div>
+
+          <p
+            role="status"
+            data-testid="vc-diagnostics-line"
+            className={`border-t border-[var(--edge)] pt-2.5 text-[11px] leading-5 ${
+              diagnosticsError ? "text-[var(--danger)]" : "text-[var(--t5)]"
+            }`}
+          >
+            {diagnosticsError
+              ? `诊断不可用：${diagnosticsError}`
+              : diagnostics
+                ? `诊断：${formatDiagnostics(diagnostics)}`
+                : "正在读取语音诊断…"}
+          </p>
         </div>
       </div>
 
@@ -1006,7 +1044,7 @@ export function VoiceControlSection({
           识别全程本地推理、不出本机（模型经镜像源下载一次）。屏幕上下文只读前台应用窗口的控件树与窗口截图；
           执行中模型可按需调用 list_windows（列出其它窗口标题，遮蔽名单内的应用会隐藏）与 screenshot（截取主显示器全屏，
           屏幕上有遮蔽名单内应用的窗口时拒绝）。名单内的应用在前台时不开麦克风、不读界面也不截图；
-          操控模型与视觉探针可在上方设置并测试，诊断卡随后续批次提供。
+          操控模型与视觉探针可在上方设置并测试，语音诊断状态在顶部只读展示。
           识别文本保存在独立的语音记录里（与打字消息同等对待，可在语音记录页按条或全部删除）；发给模型的窗口截图只在内存，
           动作留痕与 screenshot 产物（wm-ui-*.png、wm-screen-*.png）落在 AI_Gen_Files，可在上方查看占用并一键清除。
           审计与工具调用记录记工具名、耗时与结果摘要，不记完整转录文本；语音会话里 ui_type / ui_batch 的输入文本与转交聊天助手的任务正文会脱敏。

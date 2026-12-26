@@ -755,6 +755,41 @@ function ConfirmPanel({
   );
 }
 
+/** D-9 鼠标抢占暂停卡：继续/收起均收起暂停卡（PTT 回待命；免提回聆听） */
+function PausedCard({ onDismiss }: { onDismiss: () => void }) {
+  const btn = "btn-sm-action nm-outset";
+  return (
+    <div
+      role="region"
+      aria-label="语音操控：已暂停"
+      className="nm-card vc-pill-anim w-[320px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
+    >
+      <p className="flex items-start gap-1.5 leading-5">
+        <TriangleAlert size={14} aria-hidden className="mt-0.5 shrink-0" />
+        <span>已暂停：检测到你在操作鼠标</span>
+      </p>
+      <div className="flex items-center justify-end gap-1.5 border-t border-[var(--edge)] pt-2">
+        <button
+          type="button"
+          className={btn}
+          onClick={onDismiss}
+          data-testid="vc-pill-paused-continue"
+        >
+          继续
+        </button>
+        <button
+          type="button"
+          className={btn}
+          onClick={onDismiss}
+          data-testid="vc-pill-paused-collapse"
+        >
+          收起
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** 语音操控状态浮窗本体（渲染在桌面独立浮窗里）。
  *  待命圆钮 → 录音条 → 识别中 → 识别文字卡片 → 执行/流式回复卡片（含提问卡）→ 完成/错误卡片；
  *  浮窗创建/销毁由后端按开关管理（voice/pill.rs），事件投影见 useVcPillState。 */
@@ -824,6 +859,13 @@ export function VcPill({
       {children}
     </HandsfreeFrame>
   );
+
+  if (state.paused) {
+    const pausedCard = (
+      <PausedCard onDismiss={() => dispatch({ type: "paused_dismiss" })} />
+    );
+    return state.handsFree ? handsFreeWrap(pausedCard) : pausedCard;
+  }
 
   if (state.phase === "error" && state.error?.openSettings) {
     const errorButton = (

@@ -201,6 +201,7 @@ pub(crate) fn bot_stop_for_voice<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     session_id: Option<String>,
 ) -> Result<usize, String> {
+    crate::vc::latency::note_stop_request(session_id.as_deref());
     bot_stop_impl(app, session_id, true)
 }
 
@@ -964,7 +965,7 @@ mod command_result_tests {
         assert_eq!(n, 1, "尚未创建守卫时暂存停止请求并计为生效");
         let g = super::StopGuard::new(&app, true, Some("vc-defer-sess".into()));
         assert!(g.stopped(), "守卫创建时消费暂存请求并立即停止");
-        crate::voice::discard_tracked_turn("turn-defer");
+        crate::voice::discard_tracked_turn(&app, "turn-defer");
         let g2 = super::StopGuard::new(&app, true, Some("vc-defer-other".into()));
         let n = super::bot_stop_for_voice(&app, Some("vc-defer-other".into())).expect("停止应成功");
         assert_eq!(n, 1, "已有守卫时直接置位并返回生效数");

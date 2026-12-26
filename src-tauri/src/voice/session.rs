@@ -275,6 +275,21 @@ pub(crate) fn is_active() -> bool {
     lock_state().active
 }
 
+/// 当前正在聆听的句 id（收口时取，供延迟埋点与预取清理）
+pub(crate) fn current_utterance_id() -> Option<String> {
+    super::CURRENT_UTTERANCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 回收超时未绑定的旧回合并补写被丢弃的延迟记录
+pub(crate) fn reap_stale_turn<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(turn_id) = super::reap_stale_unbound_turn(Instant::now()) {
+        crate::vc::latency::finish_turn(app, &turn_id, "dropped");
+    }
+}
+
 /// 纯静置判定：无在途活动且距最近语音活动达到上限
 pub(crate) fn idle_due(
     now: Instant,
@@ -388,21 +403,30 @@ fn complete_final<R: Runtime>(
         st.cancel_epoch == cancel_epoch
     };
     if !still_current {
+        crate::vc::latency::discard_utterance(&utterance_id);
         return;
     }
     match result {
         Ok(text) => {
             let text = text.trim().to_string();
             if text.is_empty() {
+                crate::vc::latency::discard_utterance(&utterance_id);
                 log::debug!(
                     target: "voice::session",
                     "免提语音段识别为空 utterance={utterance_id}，忽略并继续聆听"
                 );
                 return;
             }
+            crate::vc::latency::mark_final(&utterance_id);
+            if try_local_stop_word(app, &text) {
+                crate::vc::latency::discard_utterance(&utterance_id);
+                crate::vc::context::cancel_utterance_prefetch(&utterance_id);
+                return;
+            }
             dispatch_transcript(app, generation, cancel_epoch, utterance_id, text);
         }
         Err(message) => {
+            crate::vc::latency::discard_utterance(&utterance_id);
             log::warn!(target: "voice::session", "免提终稿识别失败：{message}");
             let phase = VcPhase::Error {
                 code: "asr_unavailable".into(),
@@ -413,6 +437,39 @@ fn complete_final<R: Runtime>(
             }
         }
     }
+}
+
+/// 本地停止词：仅当当前有已绑定在途语音回合且整句精确命中白名单时直接停止。
+/// 不建新 turnId、不发转录、不落行、不调模型、不走快车道；返回是否已拦截。
+pub(crate) fn try_local_stop_word<R: Runtime>(app: &AppHandle<R>, transcript: &str) -> bool {
+    if !crate::vc::fastpath::is_local_stop_phrase(transcript) {
+        return false;
+    }
+    let Some((session_id, turn_id)) = ({
+        let tracker = super::turn_tracker();
+        tracker.current.as_ref().and_then(|turn| {
+            turn.session_id
+                .clone()
+                .map(|sid| (sid, turn.turn_id.clone()))
+        })
+    }) else {
+        return false;
+    };
+    match crate::bot::bot_stop_for_voice(app, Some(session_id.clone())) {
+        Ok(stopped) if stopped > 0 => {
+            let _ = app.emit_to("vc-pill", "vc-stop-requested", ());
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!(target: "voice::session", "本地停止词停止语音回合失败：{e}"),
+    }
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.stop_word",
+        &[("session", session_id), ("turn", turn_id)],
+    );
+    crate::vc::r#override::stop(None);
+    true
 }
 
 fn dispatch_transcript<R: Runtime>(
@@ -446,6 +503,7 @@ fn dispatch_transcript_with_wait<R: Runtime>(
     {
         let mut st = lock_state();
         if !st.active || st.generation != generation || st.cancel_epoch != cancel_epoch {
+            crate::vc::latency::discard_utterance(&utterance_id);
             return;
         }
         if let Some(old) = st.pending.take() {
@@ -466,6 +524,7 @@ fn dispatch_transcript_with_wait<R: Runtime>(
     }
     if let Some(old_utterance) = superseded_utterance {
         crate::vc::context::cancel_utterance_prefetch(&old_utterance);
+        crate::vc::latency::record_dropped_utterance(app, &old_utterance, "superseded");
         crate::audit::write_event(
             app,
             crate::audit::AuditLevel::Warn,
@@ -497,6 +556,7 @@ fn emit_transcript_ready<R: Runtime>(
     turn_id: String,
     text: String,
 ) {
+    crate::vc::latency::begin_turn(&turn_id, utterance_id);
     crate::vc::context::migrate_prefetch_to_turn(utterance_id, &turn_id);
     let _ = app.emit(
         "vc-transcript-ready",
@@ -523,15 +583,18 @@ fn pending_waiter_loop<R: Runtime>(
         let decision = {
             let mut st = lock_state();
             if !st.active || st.generation != generation || st.cancel_epoch != cancel_epoch {
+                crate::vc::latency::discard_utterance(&current_utterance);
                 return;
             }
             let Some(current) = st.pending.as_ref() else {
                 return;
             };
             if current.id != pending_id {
+                crate::vc::latency::discard_utterance(&current_utterance);
                 return;
             }
-            if super::reap_stale_unbound_turn(Instant::now()).is_some() {
+            if let Some(reaped) = super::reap_stale_unbound_turn(Instant::now()) {
+                crate::vc::latency::finish_turn(&app, &reaped, "dropped");
                 log::debug!(target: "voice::session", "回收超时未绑定的旧语音回合，释放待发队列");
             }
             let turn_id = uuid::Uuid::new_v4().to_string();
@@ -559,6 +622,7 @@ fn pending_waiter_loop<R: Runtime>(
             }
             PendingDecision::Timeout(taken) => {
                 crate::vc::context::cancel_utterance_prefetch(&taken.utterance_id);
+                crate::vc::latency::record_dropped_utterance(&app, &taken.utterance_id, "timeout");
                 crate::audit::write_event(
                     &app,
                     crate::audit::AuditLevel::Warn,
@@ -588,7 +652,8 @@ pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
             return;
         }
         st.last_voice_at = Instant::now();
-        if super::reap_stale_unbound_turn(Instant::now()).is_some() {
+        if let Some(reaped) = super::reap_stale_unbound_turn(Instant::now()) {
+            crate::vc::latency::finish_turn(&app, &reaped, "dropped");
             return;
         }
         let Some(mark) = super::mark_stop_target() else {
@@ -627,16 +692,19 @@ pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
 
 /// 免提取消当前句：丢弃在途识别/待发句/预取并清前端临时字，采集流保持打开
 pub(crate) fn discard_current<R: Runtime>(app: &AppHandle<R>) {
-    {
+    let dropped_pending = {
         let mut st = lock_state();
         if !st.active {
             return;
         }
         st.cancel_epoch = st.cancel_epoch.wrapping_add(1);
-        st.pending = None;
         st.speech_active = false;
         st.barge_utterance = None;
         st.last_voice_at = Instant::now();
+        st.pending.take()
+    };
+    if let Some(pending) = dropped_pending {
+        crate::vc::latency::record_dropped_utterance(app, &pending.utterance_id, "cancelled");
     }
     {
         let mut cs = super::capture_state();
@@ -650,6 +718,7 @@ pub(crate) fn discard_current<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(uid) = super::take_current_utterance() {
         super::asr_lane(app).cancel_partials(&uid);
+        crate::vc::latency::record_dropped_utterance(app, &uid, "cancelled");
     }
     crate::vc::context::cancel_active_prefetch();
     super::wake_turn_waiters();
@@ -673,7 +742,7 @@ pub(crate) fn stop_with_phase<R: Runtime>(
     reason: StopReason,
     phase: VcPhase,
 ) -> Result<bool, String> {
-    let (stop_tx, watchdog_join) = {
+    let (stop_tx, watchdog_join, dropped_pending) = {
         let mut st = lock_state();
         if !st.active {
             return Ok(false);
@@ -681,14 +750,22 @@ pub(crate) fn stop_with_phase<R: Runtime>(
         st.active = false;
         st.generation = st.generation.wrapping_add(1);
         st.cancel_epoch = st.cancel_epoch.wrapping_add(1);
-        st.pending = None;
+        let dropped_pending = st.pending.take();
         st.speech_active = false;
         st.finals_in_flight = 0;
         st.barge_utterance = None;
-        (st.watchdog_stop.take(), st.watchdog_join.take())
+        (
+            st.watchdog_stop.take(),
+            st.watchdog_join.take(),
+            dropped_pending,
+        )
     };
     drop(stop_tx);
     let turn_result = stop_current_turn(app);
+    crate::vc::r#override::stop(None);
+    if let Some(pending) = dropped_pending {
+        crate::vc::latency::record_dropped_utterance(app, &pending.utterance_id, "stopped");
+    }
     let active = {
         let mut cs = super::capture_state();
         match cs.active.as_ref() {
@@ -705,6 +782,7 @@ pub(crate) fn stop_with_phase<R: Runtime>(
     }
     if let Some(uid) = super::take_current_utterance() {
         super::asr_lane(app).cancel_partials(&uid);
+        crate::vc::latency::record_dropped_utterance(app, &uid, "stopped");
     }
     crate::vc::context::cancel_active_prefetch();
     super::wake_turn_waiters();
@@ -1022,7 +1100,7 @@ mod tests {
             log.contains("vc.barge_in_dropped") && log.contains("superseded"),
             "被新句替换的待发句必须审计 superseded：{log}"
         );
-        super::super::discard_tracked_turn("old-turn");
+        super::super::discard_tracked_turn(&handle, "old-turn");
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut flushed = false;
         while Instant::now() < deadline {
@@ -1042,7 +1120,7 @@ mod tests {
         );
         let new_turn = super::super::turn_snapshot().map(|t| t.turn_id);
         if let Some(tid) = new_turn {
-            super::super::discard_tracked_turn(&tid);
+            super::super::discard_tracked_turn(&handle, &tid);
         }
         let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
     }
@@ -1090,7 +1168,7 @@ mod tests {
             let st = lock_state();
             assert!(st.pending.is_none(), "超时后待发句必须丢弃");
         }
-        super::super::discard_tracked_turn("stuck-old");
+        super::super::discard_tracked_turn(&handle, "stuck-old");
         let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
     }
 
@@ -1121,7 +1199,7 @@ mod tests {
                 "已绑定回合被打断必须走语音停止路径（守卫未建时暂存待消费停止）"
             );
         }
-        super::super::discard_tracked_turn("bound-turn");
+        super::super::discard_tracked_turn(&handle, "bound-turn");
         // 未绑定回合：标记 stop_when_bound，绑定时即刻停止
         super::super::track_turn_for_test("unbound-turn", None);
         on_barge_in(handle.clone(), "u-barge-2");
@@ -1139,7 +1217,7 @@ mod tests {
                 "stop_when_bound 回合一旦绑定必须立刻停止"
             );
         }
-        super::super::discard_tracked_turn("unbound-turn");
+        super::super::discard_tracked_turn(&handle, "unbound-turn");
         let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
     }
 
@@ -1172,6 +1250,61 @@ mod tests {
             );
             assert!(!is_active());
         }
+    }
+
+    #[test]
+    fn stop_word_only_intercepts_bound_turn_with_exact_whitelist() {
+        use tauri::Manager;
+        let _tracker = super::super::tracker_test_lock();
+        let (_app, handle) = mock_app();
+        handle.manage(crate::app_state::AppState::default());
+        assert!(
+            !try_local_stop_word(&handle, "停"),
+            "没有在途已绑定回合时不得拦截停止词"
+        );
+        assert_eq!(
+            audit_log(&handle).matches("vc.stop_word").count(),
+            0,
+            "未拦截不得写 vc.stop_word 审计"
+        );
+        super::super::track_turn_for_test("stop-turn", Some("s-stop"));
+        assert!(
+            !try_local_stop_word(&handle, "取消订阅"),
+            "含停止词的非整句不得拦截"
+        );
+        assert!(
+            !try_local_stop_word(&handle, "停下这个视频"),
+            "含停止词的非整句不得拦截"
+        );
+        assert_eq!(
+            audit_log(&handle).matches("vc.stop_word").count(),
+            0,
+            "非整句不得写 vc.stop_word 审计"
+        );
+        assert!(
+            try_local_stop_word(&handle, "  停下！ "),
+            "整句精确命中白名单且在途已绑定时必须拦截"
+        );
+        let log = audit_log(&handle);
+        assert!(
+            log.contains("vc.stop_word") && log.contains("s-stop") && log.contains("stop-turn"),
+            "本地停止词必须审计 vc.stop_word（不含转录文本）：{log}"
+        );
+        {
+            let map = crate::app_state::pending_stops(&handle);
+            assert!(
+                map.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key("s-stop"),
+                "本地停止词必须走语音停止路径"
+            );
+        }
+        assert_eq!(
+            super::super::turn_snapshot().map(|t| t.turn_id),
+            Some("stop-turn".into()),
+            "本地停止词不得创建新 turnId 覆盖在途回合"
+        );
+        super::super::discard_tracked_turn(&handle, "stop-turn");
     }
 
     fn handle_state(_handle: &AppHandle<tauri::test::MockRuntime>) {

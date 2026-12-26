@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VcPill } from "./VcPill";
@@ -1347,4 +1347,118 @@ describe("VcPill", () => {
       null,
     );
   });
+
+  it("D-9 鼠标抢占：暂停卡覆盖处理中卡片，继续/收起回待命，30 秒自动收起", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    expect(
+      await screen.findByRole("button", { name: "语音操控：待命中" }),
+    ).toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      act(() => enterWorking("s1", "帮我查天气"));
+      expect(
+        screen.getByRole("region", { name: "语音操控：处理中" }),
+      ).toBeInTheDocument();
+
+      // 错回合的迟到暂停事件不得生效
+      act(() => emit("vc-paused", { reason: "mouse", turnId: "t-other" }));
+      expect(
+        screen.queryByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeNull();
+
+      act(() => emit("vc-paused", { reason: "mouse", turnId: "t1" }));
+      const paused = screen.getByRole("region", { name: "语音操控：已暂停" });
+      expect(paused).toHaveTextContent("已暂停：检测到你在操作鼠标");
+      expect(
+        screen.queryByRole("region", { name: "语音操控：处理中" }),
+      ).toBeNull();
+      // 旧轮迟到的终态不遮暂停卡
+      act(() =>
+        emit("bot-turn-status", {
+          sessionId: "s1",
+          status: "interrupted",
+          detail: "已暂停",
+        }),
+      );
+      expect(
+        screen.getByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "继续" }));
+      expect(
+        screen.getByRole("button", { name: "语音操控：待命中" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeNull();
+
+      // 再次暂停后点「收起」也回待命
+      act(() => enterWorking("s2", "再来一次"));
+      expect(
+        screen.getByRole("region", { name: "语音操控：处理中" }),
+      ).toBeInTheDocument();
+      act(() => emit("vc-paused", { reason: "mouse", turnId: "t1" }));
+      expect(
+        screen.getByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "收起" }));
+      expect(
+        screen.getByRole("button", { name: "语音操控：待命中" }),
+      ).toBeInTheDocument();
+
+      // 30 秒无操作自动回待命
+      act(() => enterWorking("s3", "第三次"));
+      expect(
+        screen.getByRole("region", { name: "语音操控：处理中" }),
+      ).toBeInTheDocument();
+      act(() => emit("vc-paused", { reason: "mouse", turnId: "t1" }));
+      expect(
+        screen.getByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(29999);
+      });
+      expect(
+        screen.getByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(
+        screen.getByRole("button", { name: "语音操控：待命中" }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("D-9 免提暂停卡：常驻条保留，继续后保持免提聆听", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    act(() => emit("vc-session", { active: true, handsFree: true }));
+    enterWorking("s1", "帮我查天气");
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() => emit("vc-paused", { reason: "mouse", turnId: "t1" }));
+    const paused = await screen.findByRole("region", {
+      name: "语音操控：已暂停",
+    });
+    expect(paused).toHaveTextContent("已暂停：检测到你在操作鼠标");
+    expect(
+      screen.getByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: "语音操控：已暂停" }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "语音操控：待命中" }),
+    ).toBeNull();
+  });
+
 });

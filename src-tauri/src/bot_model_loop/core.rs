@@ -1085,6 +1085,7 @@ where
                 "args_preview": crate::bot::dispatch::sink_args_preview(name, sink_args),
             }),
         );
+        let tool_activity = crate::vc::r#override::tool_started();
         let mut tool_outcome = execute_tool(
             name.clone(),
             args.clone(),
@@ -1094,6 +1095,7 @@ where
             },
         )
         .await;
+        drop(tool_activity);
         // 语音会话已判定不能看图：任何工具附图都在这里丢弃并告知模型，
         // 避免 text-only 模型收到图片报错 / 浪费编码；screenshot 工具本体
         // 已在采集前按会话决策拒绝，这里是统一兜底

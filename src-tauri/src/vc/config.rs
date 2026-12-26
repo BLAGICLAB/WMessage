@@ -89,7 +89,7 @@ pub(crate) fn vc_set_enabled_with<R: tauri::Runtime>(
             crate::bot::clear_pending_stop(app, &sid);
         }
         // 关闭时清掉在途语音回合登记，避免重新开启后热键被旧状态占住
-        crate::voice::clear_tracked_turn();
+        crate::voice::clear_tracked_turn(app);
     }
     let after = vc_enabled_with(app);
     if before != after {
@@ -209,7 +209,7 @@ mod tests {
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let _ = std::fs::remove_file(vc_flag_path(&handle));
-        crate::voice::clear_tracked_turn();
+        crate::voice::clear_tracked_turn(&handle);
         let _ = vc_set_enabled_with(&handle, true).expect("开启语音操控");
         crate::voice::install_active_for_test();
         assert!(crate::voice::active_for_test(), "测试前置：录音占位应存在");

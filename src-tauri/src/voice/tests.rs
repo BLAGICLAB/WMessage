@@ -233,13 +233,13 @@ fn tracked_turn_state_machine_drives_same_hotkey_stop() {
         PressDecision::IgnorePendingTurn,
         "转录已出尚未绑定会话：忽略按下，避免抢跑开新录音"
     );
-    tracker.bind("other", "s-x");
+    tracker.bind_with_match("other", "s-x");
     assert_eq!(
         tracker.decide_press(t0 + Duration::from_millis(200)),
         PressDecision::IgnorePendingTurn,
         "错 turnId 的绑定不生效"
     );
-    tracker.bind("t1", "s1");
+    tracker.bind_with_match("t1", "s1");
     assert_eq!(
         tracker.decide_press(t0 + Duration::from_millis(300)),
         PressDecision::Stop("s1".into()),
@@ -261,7 +261,7 @@ fn tracked_turn_state_machine_drives_same_hotkey_stop() {
     );
     // 幂等结束 / 错 turnId 不清当前
     tracker.track("t2", t0);
-    tracker.bind("t2", "s2");
+    tracker.bind_with_match("t2", "s2");
     tracker.end("other");
     assert_eq!(
         tracker.decide_press(t0 + Duration::from_millis(600)),
@@ -361,6 +361,7 @@ fn vc_commands_are_registered() {
         "crate::voice::vc_turn_bind",
         "crate::voice::vc_turn_end",
         "crate::voice::vc_stop",
+        "crate::vc::vc_diagnostics_get",
         "crate::voice::permission::vc_mic_permission",
         "crate::voice::permission::vc_request_mic_permission",
         "crate::voice::permission::vc_open_mic_settings",
@@ -710,4 +711,124 @@ fn voice_stop_rejects_pending_confirm_for_session() {
         "确认通道随条目 drop：等待侧按拒绝收尾，不得放行危险动作"
     );
     vc_turn_end(handle.clone(), "turn-barge-confirm".into()).expect("收尾成功");
+}
+
+/// 接线守卫：本地停止词在创建 turnId / 发转录前拦截，且不落行、不调模型、不走快车道
+#[test]
+fn local_stop_word_is_intercepted_before_turn_creation() {
+    let src = include_str!("mod.rs");
+    let finalize = src
+        .split("fn finalize_capture")
+        .nth(1)
+        .and_then(|s| s.split("fn cancel_sync").next())
+        .expect("finalize_capture 必须存在");
+    let stop_pos = finalize
+        .find("try_local_stop_word")
+        .expect("PTT 终稿必须判定本地停止词");
+    let turn_pos = finalize
+        .find("let turn_id = uuid::Uuid::new_v4()")
+        .expect("PTT 终稿必须创建 turnId");
+    assert!(
+        stop_pos < turn_pos,
+        "PTT 停止词拦截必须在创建新 turnId 之前"
+    );
+    let session = include_str!("session.rs");
+    let complete = session
+        .split("fn complete_final")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn try_local_stop_word").next())
+        .expect("complete_final 必须存在");
+    let stop_pos = complete
+        .find("try_local_stop_word")
+        .expect("免提终稿必须判定本地停止词");
+    let dispatch_pos = complete
+        .find("dispatch_transcript(")
+        .expect("免提终稿必须派发新回合");
+    assert!(
+        stop_pos < dispatch_pos,
+        "免提停止词拦截必须在派发新回合之前"
+    );
+    let helper = session
+        .split("pub(crate) fn try_local_stop_word")
+        .nth(1)
+        .and_then(|s| s.split("fn dispatch_transcript<").next())
+        .expect("try_local_stop_word 必须存在");
+    for needle in [
+        "is_local_stop_phrase",
+        "bot_stop_for_voice",
+        "vc-stop-requested",
+        "vc.stop_word",
+    ] {
+        assert!(helper.contains(needle), "本地停止词必须包含 {needle}");
+    }
+    for forbidden in [
+        "vc-transcript-ready",
+        "try_track_turn_if_idle",
+        "write_row",
+        "bot_chat",
+        "try_voice_fast_path",
+    ] {
+        assert!(
+            !helper.contains(forbidden),
+            "本地停止词不得触达 {forbidden}（不建回合/不落行/不调模型/不走快车道）"
+        );
+    }
+    let helper_audit = helper
+        .split("vc.stop_word")
+        .nth(1)
+        .and_then(|s| s.split(");").next())
+        .unwrap_or("");
+    assert!(
+        !helper_audit.contains("transcript") && !helper_audit.contains("text"),
+        "vc.stop_word 审计不得带转录文本"
+    );
+}
+
+/// 接线守卫：延迟埋点在句起点/端点/终稿/绑定/装配/终态各环节接线，且结束幂等
+#[test]
+fn latency_hooks_are_wired_along_the_turn_lifecycle() {
+    let src = include_str!("mod.rs");
+    for needle in [
+        "latency::on_speech_start(&utterance_id)",
+        "latency::mark_endpoint(&utterance_id)",
+        "latency::mark_endpoint(&uid)",
+        "latency::note_partial(utterance_id)",
+        "latency::mark_final(&utterance_id)",
+        "latency::begin_turn(&turn_id, &utterance_id)",
+        "latency::note_bind(turn_id, session_id)",
+        "latency::finish_turn(&self.app, &self.turn_id, status)",
+        "latency::finish_turn(&app, &turn_id, \"ended\")",
+        "latency::finish_open_turns(app, \"disabled\")",
+    ] {
+        assert!(src.contains(needle), "voice/mod.rs 延迟钩子缺 {needle}");
+    }
+    let session = include_str!("session.rs");
+    assert!(
+        session.contains("latency::begin_turn(&turn_id, utterance_id)"),
+        "免提终稿发转录前必须建立回合延迟计时"
+    );
+    assert!(
+        session.contains("record_dropped_utterance"),
+        "待发句被替换/超时/会话停止必须写被丢弃的延迟记录"
+    );
+    let runner = include_str!("../vc/runner.rs");
+    assert!(
+        runner.contains("latency::note_context(turn_id,"),
+        "begin_vc_turn 必须记录预取结论与 context_ms"
+    );
+    let slash = include_str!("../bot_slash.rs");
+    assert!(
+        slash.contains("latency::note_stop_request(session_id.as_deref())"),
+        "语音停止入口必须记录停止请求时刻（stop_to_terminal_ms）"
+    );
+    let latency = include_str!("../vc/latency.rs");
+    let finish = latency
+        .split("pub(crate) fn finish_turn")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn finish_open_turns").next())
+        .expect("finish_turn 必须存在");
+    assert!(
+        finish.contains("remove(turn_id)"),
+        "finish_turn 必须从在途表移除记录（重复收尾幂等）"
+    );
 }

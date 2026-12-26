@@ -263,6 +263,15 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   等待上限 10s 超时错误卡 `turn_pending`）；旧轮停止时确认按拒绝收尾、提问发
   `bot-ask-resolved expired`（语音仍不能确认）；无新增工具、不改 dispatch 闸序、预算、确认与遮蔽
   名单口径。
+- **语音鼠标抢占、本地停止词与延迟诊断**（2026-12-26，`vc/override.rs` / `vc/latency.rs` /
+  `voice/session.rs`）：**语音编排变化、工具/闸序不变**——D-9 鼠标抢占仅在已绑定在途语音回合、
+  无工具执行且无确认/提问等待时 250ms 轮询光标，位移严格 >24px 调既有 `bot_stop_for_voice`
+  并广播 `vc-paused`、审计 `vc.paused`，工具/等待结束恢复采样先重置基线并丢弃一帧；
+  本地停止词仅在已绑定在途回合时对白名单（停/停下/停止/取消/算了/别动了）归一后整句精确匹配，
+  直接停止当前轮并发 `vc-stop-requested`、审计 `vc.stop_word`，不建 turnId/不落行/不调模型/不走快车道；
+  延迟埋点只在内存采集时间戳与计数，每轮结束写 `vc.latency`（不含转录/标题/截图路径/界面内容），
+  新增只读 `vc_diagnostics_get` 与设置页只读诊断行；无新增工具、不改 dispatch 闸序、预算、确认与
+  遮蔽名单口径。
 - **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
   整句命中「切窗口 / 滚动」时，不调模型，先经 `fast_path_preflight` 预检（整句解析、UI 总
   开关、per-tool 规则 deny/ask 回落）再调用 `dispatch::execute_tool_fast_path` 走完整

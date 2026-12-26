@@ -229,3 +229,73 @@ describe("vcPillReducer 免提会话与开口打断", () => {
     expect(s.notice).toBe("单句已达 30 秒上限");
   });
 });
+
+describe("vcPillReducer 鼠标抢占暂停卡", () => {
+  const workingTurn: VcPillAction[] = [
+    { type: "transcript", turnId: "t1", text: "帮我查天气" },
+    { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "帮我查天气" },
+  ];
+
+  it("working 时收到 vc-paused 置暂停；错回合/非鼠标/空闲态忽略", () => {
+    const working = run(workingTurn);
+    const paused = vcPillReducer(working, {
+      type: "paused",
+      reason: "mouse",
+      turnId: "t1",
+    });
+    expect(paused.paused).toBe(true);
+    expect(paused.pausedTurnId).toBe("t1");
+    expect(paused.phase).toBe("working");
+
+    expect(
+      vcPillReducer(working, { type: "paused", reason: "mouse", turnId: "t0" }),
+    ).toBe(working);
+    expect(
+      vcPillReducer(working, { type: "paused", reason: "other", turnId: "t1" }),
+    ).toBe(working);
+    const idle = run([]);
+    expect(
+      vcPillReducer(idle, { type: "paused", reason: "mouse", turnId: "t1" }),
+    ).toBe(idle);
+  });
+
+  it("暂停后迟到终态只更新底层阶段，不遮暂停卡；继续/收起清空并保留免提态", () => {
+    let s = run([
+      { type: "session", active: true, handsFree: true, notice: "提示" },
+      ...workingTurn,
+      { type: "paused", reason: "mouse", turnId: "t1" },
+    ]);
+    s = vcPillReducer(s, {
+      type: "bot_turn_status",
+      sessionId: "s1",
+      status: "interrupted",
+      detail: "已暂停",
+    });
+    expect(s.phase).toBe("done");
+    expect(s.paused).toBe(true);
+    // 旧轮迟到的暂停事件按回合栅栏丢弃
+    const before = s;
+    s = vcPillReducer(s, { type: "paused", reason: "mouse", turnId: "t0" });
+    expect(s).toBe(before);
+
+    s = vcPillReducer(s, { type: "paused_dismiss" });
+    expect(s.paused).toBe(false);
+    expect(s.pausedTurnId).toBeNull();
+    expect(s.phase).toBe("idle");
+    expect(s.handsFree).toBe(true);
+    expect(s.notice).toBe("提示");
+
+    // 新一轮终稿会自然清空暂停
+    const pausedPtt = run([
+      ...workingTurn,
+      { type: "paused", reason: "mouse", turnId: "t1" },
+    ]);
+    const next = vcPillReducer(pausedPtt, {
+      type: "transcript",
+      turnId: "t2",
+      text: "换一条",
+    });
+    expect(next.paused).toBe(false);
+    expect(next.pausedTurnId).toBeNull();
+  });
+});

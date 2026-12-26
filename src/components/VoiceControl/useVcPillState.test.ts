@@ -978,3 +978,18 @@ describe("vcPillReducer", () => {
   });
 
 })
+
+describe("vcPillReducer 暂停卡（hook 同源 reducer）", () => {
+  it("暂停卡 30 秒自动收起语义由 paused_dismiss 落地，PTT 回待命", () => {
+    let s = run([
+      { type: "transcript", turnId: "t1", text: "打开设置" },
+      { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "打开设置" },
+      { type: "paused", reason: "mouse", turnId: "t1" },
+    ]);
+    expect(s.paused).toBe(true);
+    s = vcPillReducer(s, { type: "paused_dismiss" });
+    expect(s.phase).toBe("idle");
+    expect(s.paused).toBe(false);
+    expect(s.handsFree).toBe(false);
+  });
+});

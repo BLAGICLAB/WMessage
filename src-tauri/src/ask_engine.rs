@@ -362,6 +362,7 @@ async fn wait_ask_reply(
     is_stopped: impl Fn() -> bool,
     timeout: std::time::Duration,
 ) -> WaitOutcome {
+    let _wait_guard = crate::vc::r#override::user_wait_started();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         match tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx).await {

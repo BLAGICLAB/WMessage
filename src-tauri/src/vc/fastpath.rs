@@ -79,7 +79,7 @@ const POLITE_PREFIXES: &[&str] = &[
 const POLITE_SUFFIXES: &[&str] = &["谢谢", "好吗", "麻烦你了", "吧", "一下"];
 
 /// 转录归一：小写、去首尾标点空白、剥客套前后缀、折叠空白。
-fn normalize_transcript(input: &str) -> String {
+pub(crate) fn normalize_transcript(input: &str) -> String {
     let mut s = trim_punct_spaces(&input.trim().to_lowercase()).to_string();
     loop {
         let before = s.clone();
@@ -109,6 +109,15 @@ fn normalize_transcript(input: &str) -> String {
         }
     }
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 本地停止词白名单：仅当有已绑定在途语音回合且整句精确匹配时生效
+const LOCAL_STOP_PHRASES: &[&str] = &["停", "停下", "停止", "取消", "算了", "别动了"];
+
+/// 整句是否为本地停止词（归一后精确匹配，不做子串/前缀匹配）
+pub(crate) fn is_local_stop_phrase(input: &str) -> bool {
+    let normalized = normalize_transcript(input);
+    !normalized.is_empty() && LOCAL_STOP_PHRASES.contains(&normalized.as_str())
 }
 
 /// 切窗口前缀（长的在前：先剥「切换到窗口」再试「切换到」）
@@ -576,6 +585,7 @@ pub(crate) async fn try_voice_fast_path(
     crate::vc::runner::retitle_voice_session(app, session_id, content)
         .await
         .map_err(CommandError::Internal)?;
+    let tool_activity = crate::vc::r#override::tool_started();
     crate::voice::bind_tracked_turn(app, turn_id, session_id);
     let _fence = crate::voice::VoiceTurnFence::bind(turn_id, session_id);
     let mut voice_guard = crate::voice::VoiceTurnGuard::new(app.clone(), turn_id, session_id);
@@ -647,6 +657,7 @@ pub(crate) async fn try_voice_fast_path(
             }
         }
     };
+    drop(tool_activity);
     // 与正常回合同序：终态先广播（浮窗进入 done 等终稿），助手行随后补齐正文
     voice_guard.finish_completed_unconditional();
     write_row(app, session_id, "assistant", &reply, None, None).await?;
@@ -930,5 +941,37 @@ mod tests {
             stop < fast,
             "停止守卫与超时看门狗必须在快车道之前创建，快车道才受停止约束"
         );
+    }
+
+    #[test]
+    fn local_stop_phrase_requires_exact_whitelist_after_normalization() {
+        for hit in [
+            "停",
+            "停下",
+            "停止",
+            "取消",
+            "算了",
+            "别动了",
+            "  停下！ ",
+            "「停止」。",
+            "取消，",
+            "别动了!!",
+            "请帮我停下",
+        ] {
+            assert!(is_local_stop_phrase(hit), "应命中白名单：{hit}");
+        }
+        for miss in [
+            "",
+            "   ",
+            "取消订阅",
+            "停下这个视频",
+            "停止音乐",
+            "算了算了",
+            "别动",
+            "停车",
+            "停下 这个视频",
+        ] {
+            assert!(!is_local_stop_phrase(miss), "不得误拦非整句：{miss}");
+        }
     }
 }

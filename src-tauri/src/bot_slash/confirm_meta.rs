@@ -196,6 +196,7 @@ pub(super) async fn wait_confirm_reply(
     mut rx: tokio::sync::oneshot::Receiver<super::ConfirmReply>,
     is_stopped: impl Fn() -> bool,
 ) -> (Option<super::ConfirmReply>, bool) {
+    let _wait_guard = crate::vc::r#override::user_wait_started();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         match tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx).await {

@@ -65,7 +65,7 @@ pub async fn catch_model_loop_panic<T>(
                         "startedAt": crate::bot::stream_log::run_started_at(sid),
                     }),
                 );
-                crate::voice::note_bot_turn_status(Some(sid), "failed");
+                crate::voice::note_bot_turn_status(app, Some(sid), "failed");
             }
             Err(crate::bot::subagent_runner::panic_to_command_error(&msg))
         }
@@ -519,7 +519,7 @@ pub async fn run_model_loop(
                     "startedAt": session_id.and_then(crate::bot::stream_log::run_started_at),
                 }),
             );
-            crate::voice::note_bot_turn_status(session_id, status_str);
+            crate::voice::note_bot_turn_status(&app, session_id, status_str);
         }),
         guard_claim_keywords: &guard_claim_keywords,
         // 本会话调用过的工具名（点名判据的排除集）：查库失败返 None
