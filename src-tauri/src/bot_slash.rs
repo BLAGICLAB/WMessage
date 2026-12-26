@@ -417,13 +417,14 @@ pub enum ConfirmChoice {
 /// 「始终允许该目录」或 UI 确认的「始终信任此应用」）
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ConfirmReply {
-    approved: bool,
-    always: bool,
+    pub(crate) approved: bool,
+    pub(crate) always: bool,
 }
 
 // 阶段 3.1：待确认请求表（ConfirmMap / CONFIRMS / confirms）的定义已集中到
 // `crate::app_state`。ConfirmReply 只是被 map 值类型引用到，定义留在这里，
-// 可见性放宽到 pub(crate)（非公开 API），字段仍私有。
+// 可见性放宽到 pub(crate)（非公开 API）；字段同放宽供语音确认直接回填答复
+// （always 恒为 false，语音不写信任名单）。
 use crate::app_state::confirms;
 
 /// 确认窗种类：危险动作确认（删除、装技能、覆盖文件、危险 UI 点击…）。

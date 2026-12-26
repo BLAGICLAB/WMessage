@@ -250,6 +250,7 @@ const TOOL_ACTIONS: Record<string, string> = {
   activate_window: "切换窗口",
   wait_for_element: "等待界面元素",
   open_url: "打开链接",
+  open_app: "打开应用",
   clipboard_write: "写入剪贴板",
   copy_file_to_clipboard: "写入剪贴板",
   read_text_file: "读取文件",
@@ -420,9 +421,13 @@ export function vcPillReducer(
         return fresh(state);
       }
       if (p.phase === "recording") {
+        // 待确认卡挂着时热键按下是语音答复（确认 / 取消）：不冲掉
+        // working + 确认卡，等答复落库后由 vc-confirm-resolved 收口
+        if (state.phase === "working" && state.confirm) return state;
         return { ...fresh(state), phase: "recording" };
       }
       if (p.phase === "finalizing") {
+        if (state.phase === "working" && state.confirm) return state;
         return { ...fresh(state), phase: "finalizing" };
       }
       if (state.phase === "sending" || state.phase === "working") {

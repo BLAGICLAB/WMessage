@@ -889,6 +889,9 @@ describe("VcPill", () => {
     expect(
       within(card).getByTestId("vc-pill-confirm-detail").textContent,
     ).toContain("购买");
+    expect(
+      within(card).getByTestId("vc-pill-confirm-hint").textContent,
+    ).toContain("语音说「确认」或「取消」");
     const user = userEvent.setup();
     await user.click(
       within(card).getByRole("button", { name: "始终信任「Google Chrome」" }),

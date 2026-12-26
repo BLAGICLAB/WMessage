@@ -1,4 +1,4 @@
-//! 电脑辅助 Tier1 工具：reveal_path / open_url / clipboard_write /
+//! 电脑辅助 Tier1 工具：reveal_path / open_url / open_app / clipboard_write /
 //! copy_file_to_clipboard / screenshot。
 //!
 //! 定位：只「看」与「打开」+ 把东西递到用户手上——**不做鼠标键盘注入**。
@@ -116,6 +116,273 @@ pub async fn tool_open_url(app: &AppHandle, args: &str, interactive: bool) -> To
             ToolResult::ok(format!("已在默认浏览器打开：{shown}"), Vec::new())
         }
         Err(e) => ToolResult::error(format!("打开失败：{e}"), Vec::new()),
+    }
+}
+
+// open_app
+
+/// open_app 应用名长度上限（字符）
+const APP_NAME_MAX_CHARS: usize = 80;
+
+/// 校验并归一化应用名（纯函数，可测）：只接受应用显示名，不接受路径、通配符
+/// 或命令行选项式输入——应用名要交给平台目录扫描 / Spotlight 查询。
+fn normalize_app_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("应用名不能为空".into());
+    }
+    if trimmed.chars().count() > APP_NAME_MAX_CHARS {
+        return Err(format!("应用名过长（上限 {APP_NAME_MAX_CHARS} 字符）"));
+    }
+    if trimmed.starts_with('-') {
+        return Err("应用名不能以 - 开头".into());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err("open_app 只接受应用显示名，不接受文件路径".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '*' | '?' | '|' | '<' | '>' | ';' | '$' | '`'))
+    {
+        return Err("应用名包含非法字符".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = [".app", ".exe", ".lnk"]
+        .iter()
+        .find(|suf| lower.ends_with(**suf) && lower.len() > suf.len())
+        .map(|suf| &trimmed[..trimmed.len() - suf.len()])
+        .unwrap_or(trimmed);
+    Ok(stripped.trim().to_string())
+}
+
+/// 标准应用目录里按文件名主干（大小写不敏感）找 `<name><suffix>`（纯函数，可测）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn find_app_in_dirs(
+    name: &str,
+    dirs: &[std::path::PathBuf],
+    suffix: &str,
+) -> Option<std::path::PathBuf> {
+    let want = name.to_lowercase();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = file_name.to_lowercase();
+            if !lower.ends_with(suffix) || lower.len() <= suffix.len() {
+                continue;
+            }
+            let stem = &file_name[..file_name.len() - suffix.len()];
+            if stem.to_lowercase() == want {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// 按应用显示名解析出可启动的应用路径
+#[cfg(target_os = "macos")]
+fn resolve_app_path(name: &str) -> Result<std::path::PathBuf, String> {
+    let mut dirs = vec![
+        std::path::PathBuf::from("/Applications"),
+        std::path::PathBuf::from("/System/Applications"),
+        std::path::PathBuf::from("/System/Applications/Utilities"),
+        std::path::PathBuf::from("/Applications/Utilities"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(std::path::PathBuf::from(home).join("Applications"));
+    }
+    if let Some(p) = find_app_in_dirs(name, &dirs, ".app") {
+        return Ok(p);
+    }
+    // 中文 macOS 的本地化显示名（日历 / 备忘录 / Safari浏览器）与 bundle 文件名
+    // 不同，交给 Spotlight 索引按 DisplayName / FSName 查（不触发 Automation 授权）
+    let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+    let query = format!(
+        r#"kMDItemContentType == "com.apple.application-bundle" && (kMDItemDisplayName == "{escaped}" || kMDItemFSName == "{escaped}.app"c)"#
+    );
+    if let Ok(out) = std::process::Command::new("/usr/bin/mdfind")
+        .arg(&query)
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let path = std::path::PathBuf::from(line.trim());
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                    && path.is_dir()
+                {
+                    return Ok(path);
+                }
+            }
+        } else {
+            log::debug!(
+                target: "bot_desktop",
+                "mdfind 查询应用失败：{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+    }
+    Err(format!(
+        "未找到应用「{name}」。请确认应用已安装，且名称是系统显示的应用名（如 日历、备忘录、Safari、Google Chrome）；已打开的窗口可用 list_windows 查找并 activate_window 切换"
+    ))
+}
+
+/// 在开始菜单目录树里按快捷方式名（大小写不敏感）找应用快捷方式（Windows）
+#[cfg(windows)]
+fn find_windows_shortcut(name: &str, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let want = name.to_lowercase();
+    let mut stack: Vec<(std::path::PathBuf, usize)> =
+        dirs.iter().map(|d| (d.clone(), 0usize)).collect();
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 4000 {
+                return None;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 4 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = file_name.to_lowercase();
+            let stem = lower
+                .strip_suffix(".lnk")
+                .or_else(|| lower.strip_suffix(".url"));
+            if stem == Some(want.as_str()) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// 按应用显示名解析出可启动的应用路径（Windows：开始菜单快捷方式 → PATH → 常见安装根）
+#[cfg(windows)]
+fn resolve_app_path(name: &str) -> Result<std::path::PathBuf, String> {
+    let mut dirs = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(
+            std::path::PathBuf::from(appdata).join("Microsoft\\Windows\\Start Menu\\Programs"),
+        );
+    }
+    if let Some(programdata) = std::env::var_os("ProgramData") {
+        dirs.push(
+            std::path::PathBuf::from(programdata).join("Microsoft\\Windows\\Start Menu\\Programs"),
+        );
+    }
+    if let Some(p) = find_windows_shortcut(name, &dirs) {
+        return Ok(p);
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(format!("{name}.exe"));
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(root) = std::env::var_os(var) {
+            let cand = std::path::PathBuf::from(root).join(format!("{name}.exe"));
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err(format!(
+        "未找到应用「{name}」。请确认应用已安装，且名称是开始菜单里显示的应用名；已打开的窗口可用 list_windows 查找并 activate_window 切换"
+    ))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn resolve_app_path(_name: &str) -> Result<std::path::PathBuf, String> {
+    Err("当前平台不支持 open_app".into())
+}
+
+/// 打开桌面应用：按系统显示的应用名解析安装位置后交给系统启动。
+///
+/// 与 open_url 同口径：后台执行（无人值守）不打开——窗口弹出来没人看。
+/// 语音会话里额外过遮蔽名单（名单内应用不代为打开，解析出的实际应用名再查一次）。
+pub async fn tool_open_app(
+    app: &AppHandle,
+    args: &str,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> ToolResult {
+    if !interactive {
+        return ToolResult::denied(
+            "后台执行不打开应用（无人值守时窗口没人看）；请在用户在场时使用",
+        );
+    }
+    let v = crate::bot::parse_args(args);
+    let Some(raw) = v["app"].as_str() else {
+        return ToolResult::denied("open_app 缺少 app 参数（应用显示名）");
+    };
+    let name = match normalize_app_name(raw) {
+        Ok(n) => n,
+        Err(e) => return ToolResult::denied(format!("open_app 的 app 不合法：{e}")),
+    };
+    let is_vc = crate::vc::is_vc_session(session_id);
+    if is_vc {
+        if let Err(msg) = crate::vc::blocklist::gate_app_with(app, &name) {
+            return ToolResult::denied(msg);
+        }
+    }
+    let resolve_name = name.clone();
+    let resolved =
+        tauri::async_runtime::spawn_blocking(move || resolve_app_path(&resolve_name)).await;
+    let path = match resolved {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return ToolResult::denied(e),
+        Err(e) => return ToolResult::error(format!("查找应用线程异常：{e}"), Vec::new()),
+    };
+    let real_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name.as_str())
+        .to_string();
+    if is_vc && real_name != name {
+        if let Err(msg) = crate::vc::blocklist::gate_app_with(app, &real_name) {
+            return ToolResult::denied(msg);
+        }
+    }
+    use tauri_plugin_opener::OpenerExt;
+    let shown = path.display().to_string();
+    match app.opener().open_path(shown.clone(), None::<&str>) {
+        Ok(()) => {
+            crate::bot::audit_log(
+                app,
+                &format!(
+                    "desktop.open_app | {} | {}",
+                    crate::bot::escape_for_log(&name, 80),
+                    crate::bot::escape_for_log(&shown, 200)
+                ),
+            );
+            ToolResult::ok(
+                format!(
+                    "已打开应用「{name}」。需要操作窗口时先 list_windows 找到它的窗口，再 activate_window / ui_inspect。"
+                ),
+                Vec::new(),
+            )
+        }
+        Err(e) => ToolResult::error(format!("打开应用失败：{e}"), Vec::new()),
     }
 }
 
@@ -875,6 +1142,81 @@ mod tests {
         assert!(
             shot.contains("vision_fallback"),
             "视觉降级跳过截图必须留审计"
+        );
+    }
+
+    /// 应用名归一化：只接受显示名；路径 / 选项式 / 通配符 / 控制字符一律拒；
+    /// `.app` / `.exe` / `.lnk` 后缀剥掉（模型可能照文件名给）。
+    #[test]
+    fn normalize_app_name_accepts_display_names_and_rejects_paths() {
+        assert_eq!(normalize_app_name(" 日历 ").unwrap(), "日历");
+        assert_eq!(
+            normalize_app_name("Google Chrome").unwrap(),
+            "Google Chrome"
+        );
+        assert_eq!(normalize_app_name("Calendar.app").unwrap(), "Calendar");
+        assert_eq!(normalize_app_name("notepad.exe").unwrap(), "notepad");
+        assert_eq!(normalize_app_name("微信.lnk").unwrap(), "微信");
+        for bad in [
+            "",
+            "   ",
+            "-e",
+            "/Applications/Calendar.app",
+            "../Calendar",
+            "Applications\\Calendar",
+            "Calc*",
+            "a;b",
+            "a\nb",
+            "a\"b",
+        ] {
+            assert!(
+                normalize_app_name(bad).is_err(),
+                "不合法应用名必须拒：{bad:?}"
+            );
+        }
+        let too_long = "a".repeat(APP_NAME_MAX_CHARS + 1);
+        assert!(normalize_app_name(&too_long).is_err(), "超长必须拒");
+        assert!(normalize_app_name(&"a".repeat(APP_NAME_MAX_CHARS)).is_ok());
+    }
+
+    /// 标准目录扫描：按文件名主干大小写不敏感精确匹配，不误配前缀相近的应用。
+    #[test]
+    fn find_app_in_dirs_matches_exact_stem_case_insensitively() {
+        let dir = std::env::temp_dir().join(format!("wm-apps-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("Calendar.app")).unwrap();
+        std::fs::create_dir_all(dir.join("Calendar Pro.app")).unwrap();
+        std::fs::create_dir_all(dir.join("Notes.app")).unwrap();
+        let dirs = vec![dir.clone()];
+        assert_eq!(
+            find_app_in_dirs("calendar", &dirs, ".app"),
+            Some(dir.join("Calendar.app")),
+            "大小写不敏感精确匹配主干"
+        );
+        assert_eq!(find_app_in_dirs("日历", &dirs, ".app"), None);
+        assert_eq!(
+            find_app_in_dirs("Notes", &dirs, ".app"),
+            Some(dir.join("Notes.app"))
+        );
+        // 不存在的目录不得报错，继续找下一个
+        let dirs = vec![dir.join("missing"), dir.clone()];
+        assert_eq!(
+            find_app_in_dirs("Calendar", &dirs, ".app"),
+            Some(dir.join("Calendar.app"))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 接线守卫：open_app 必须登记进工具表、desktop 组与语音范围。
+    #[test]
+    fn open_app_is_wired_into_registry_and_voice_scope() {
+        let src = include_str!("bot/registry/schemas.rs");
+        assert!(
+            src.contains("name: \"open_app\"") && src.contains("SCHEMA_OPEN_APP"),
+            "open_app 必须有 schema 常量并登记进 TOOLS_TABLE"
+        );
+        assert!(
+            include_str!("bot/registry/groups.rs").contains("\"open_app\""),
+            "open_app 必须进 desktop 组（语音范围按 desktop 组放行）"
         );
     }
 }

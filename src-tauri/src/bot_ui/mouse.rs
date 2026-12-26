@@ -417,10 +417,70 @@ async fn points_for(
     Ok((start, end))
 }
 
-/// 读落点命中的控件（失败按无命中处理，确认底线会保守要求确认）
+/// 命中节点是否是「无标签非可交互容器」：标题 / 描述 / 取值都空且不能直接触发。
+/// 浏览器与不少原生应用在落点处只给出这类包装层（如无标题 AXGroup）——
+/// 只看它只能按无标题控件弹确认，这是唯一走窗口树语义解析的情形。
+fn is_unlabeled_container(node: &UiNode) -> bool {
+    !node.actionable
+        && node.title.trim().is_empty()
+        && node.description.trim().is_empty()
+        && node
+            .value
+            .as_deref()
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+}
+
+/// 节点矩形是否包含屏幕点（缺位置 / 尺寸或零面积不算）
+fn node_contains_point(node: &UiNode, point: (f64, f64)) -> bool {
+    let (Some((x, y)), Some((w, h))) = (node.position, node.size) else {
+        return false;
+    };
+    w > 0.0 && h > 0.0 && point.0 >= x && point.0 <= x + w && point.1 >= y && point.1 <= y + h
+}
+
+/// 落点语义解析（纯函数）：系统命中只给到无标签容器时，在窗口控件树里找
+/// 真正承载文案的落点控件——包含落点且可读名（标题 / 值 / 描述）非空，
+/// 优先可交互控件，同类取面积最小（最具体的那一层）。命中结果把可读名补进
+/// title，让统一确认口径 `node_needs_confirm` 按控件名判定；其余字段保持
+/// 树节点原样。找不到候选返回 None，调用方维持原命中（仍按无标题控件确认）。
+fn resolve_hit_semantic(probe: &UiNode, point: (f64, f64), tree: &[UiNode]) -> Option<UiNode> {
+    if !is_unlabeled_container(probe) {
+        return None;
+    }
+    let mut best: Option<(&UiNode, f64)> = None;
+    for node in tree {
+        if !node_contains_point(node, point) || super::node_display_label(node).is_none() {
+            continue;
+        }
+        let (w, h) = node.size.unwrap_or((0.0, 0.0));
+        let area = w * h;
+        let take = match best {
+            None => true,
+            Some((cur, cur_area)) => match (node.actionable, cur.actionable) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => area < cur_area,
+            },
+        };
+        if take {
+            best = Some((node, area));
+        }
+    }
+    let (node, _) = best?;
+    let mut resolved = node.clone();
+    if resolved.title.trim().is_empty() {
+        resolved.title = super::node_display_label(node)?.to_string();
+    }
+    Some(resolved)
+}
+
+/// 读落点命中的控件（失败按无命中处理，确认底线会保守要求确认）。
+/// 命中只给到无标签非可交互容器时，读窗口控件树（深度 16 / 2000 节点）做
+/// 语义解析；读树失败或没有带名候选就维持原命中（保守确认底线不放宽）。
 async fn hit_node(window_id: &str, x: f64, y: f64) -> Option<UiNode> {
     let wid = window_id.to_string();
-    tauri::async_runtime::spawn_blocking(move || match hit_test(&wid, x, y) {
+    let probe = tauri::async_runtime::spawn_blocking(move || match hit_test(&wid, x, y) {
         Ok(node) => node,
         Err(e) => {
             log::debug!(target: "bot_ui", "ui_mouse 落点命中读取失败，按无命中处理：{e}");
@@ -431,7 +491,35 @@ async fn hit_node(window_id: &str, x: f64, y: f64) -> Option<UiNode> {
     .unwrap_or_else(|e| {
         log::warn!(target: "bot_ui", "ui_mouse 落点命中线程失败，按无命中处理：{e}");
         None
-    })
+    })?;
+    if !is_unlabeled_container(&probe) {
+        return Some(probe);
+    }
+    let wid = window_id.to_string();
+    let tree =
+        tauri::async_runtime::spawn_blocking(move || crate::ui::inspect_tree(&wid, 16, 2000)).await;
+    let tree = match tree {
+        Ok(Ok(tree)) => tree,
+        Ok(Err(e)) => {
+            log::debug!(target: "bot_ui", "ui_mouse 落点命中读树失败，按原命中处理：{e}");
+            return Some(probe);
+        }
+        Err(e) => {
+            log::warn!(target: "bot_ui", "ui_mouse 落点命中读树线程失败，按原命中处理：{e}");
+            return Some(probe);
+        }
+    };
+    match resolve_hit_semantic(&probe, (x, y), &tree) {
+        Some(node) => Some(node),
+        None => {
+            log::debug!(
+                target: "bot_ui",
+                "ui_mouse 落点命中未解析到带名控件（role={}），按原命中确认",
+                probe.role
+            );
+            Some(probe)
+        }
+    }
 }
 
 /// 整屏落点命中（起点 + drag 终点；读取失败 fail-closed 上抛）

@@ -198,7 +198,7 @@ pub const SCHEMA_UI_INSPECT: &str = r##"{"type":"function","function":{"name":"u
     "query":{"type":"string","description":"可选：按控件标题 / 当前值 / 描述 / 角色 / 标识过滤（不填=全部）"},
     "maxDepth":{"type":"integer","description":"可选：树深度上限，默认 6，最大 16（网页内容控件较深，默认看不到时可显式给 16）"}
   },"required":["windowId"]}}}"##;
-pub const SCHEMA_UI_CLICK: &str = r##"{"type":"function","function":{"name":"ui_click","description":"点击窗口里的某个控件（按控件 id 或标题关键词定位）。点「发送 / 提交 / 支付 / 删除」这类按钮、以及没有标题的图标按钮（纸飞机/垃圾桶）前会弹窗请用户确认，用户拒绝或 60 秒无响应则不执行——真发出去的消息撤不回来，所以这一步必须让用户过目。不支持按压的控件（网页静态文字 / 文本框）会退回坐标点击，此时要求目标窗口在前台","parameters":{"type":"object","properties":{
+pub const SCHEMA_UI_CLICK: &str = r##"{"type":"function","function":{"name":"ui_click","description":"点击窗口里的某个控件（按控件 id 或标题关键词定位；优先用它而不是坐标点击，target 用 ui_inspect 返回的控件 id 最稳，找不到控件时才用 ui_mouse）。点「发送 / 提交 / 支付 / 删除」这类按钮、以及没有标题的图标按钮（纸飞机/垃圾桶）前会弹窗请用户确认，用户拒绝或 60 秒无响应则不执行——真发出去的消息撤不回来，所以这一步必须让用户过目。不支持按压的控件（网页静态文字 / 文本框）会退回坐标点击，此时要求目标窗口在前台","parameters":{"type":"object","properties":{
     "windowId":{"type":"string","description":"窗口 id（list_windows 返回）"},
     "target":{"type":"string","description":"控件 id（ui_inspect 返回）或控件标题关键词"}
   },"required":["windowId","target"]}}}"##;
@@ -242,7 +242,7 @@ pub const SCHEMA_UI_BATCH: &str = r##"{"type":"function","function":{"name":"ui_
       "timeoutMs":{"type":"integer","description":"wait_for_element：等待上限毫秒，可选，默认 5000，最大 30000"}
     },"required":["action"]}}
   },"required":["steps"]}}}"##;
-pub const SCHEMA_UI_MOUSE: &str = r##"{"type":"function","function":{"name":"ui_mouse","description":"用 agent 专用的可见鼠标做坐标级鼠标动作：move（滑动 / 移动）、click（点击，可指定左键 / 右键 / 中键与连击 1-3 次，count=2 即双击）、drag（按住按键从起点拖到终点）、scroll（在坐标处滚轮滚动）。坐标是归一化值 x/y 0-1000（左上角 0,0，右下角 1000,1000）。两种模式：① 窗口模式（传 windowId）：坐标按目标窗口内换算，先 activate_window 把目标窗口置前（坐标鼠标事件会落在前台窗口上），否则拒绝；② 整屏坐标模式（不传 windowId 或传 screen）：按整屏换算（与 screenshot 同口径），可操作桌面图标、顶部菜单栏、Dock 等窗口外目标；不做前台窗口校验，按系统级落点命中拒绝本应用自身窗口、遮蔽名单按命中应用拦截，且一律弹确认（没有始终信任此应用入口）。执行时显示独立于系统指针的 agent 光标与点击 / 右键 / 拖拽 / 滚动涟漪。click 的 button 默认 left（right=右键、middle=中键）、count 默认 1；drag 另需 toX/toY 且可指定 button，默认左键；scroll 需 direction=up/down，可选 lines=1-30（默认 5）。仍受总开关、遮蔽名单与确认闸约束；语音会话里窗口模式 click（含右键 / 双击）按落点命中的控件走确认底线（无标题 / 不可逆动作必确认），drag 一律确认，move / scroll 随应用白名单（scroll 同 ui_scroll 不扣动作预算）；整屏模式语音不可逆点击 / drag 标不可逆确认","parameters":{"type":"object","properties":{
+pub const SCHEMA_UI_MOUSE: &str = r##"{"type":"function","function":{"name":"ui_mouse","description":"用 agent 专用的可见鼠标做坐标级鼠标动作：move（滑动 / 移动）、click（点击，可指定左键 / 右键 / 中键与连击 1-3 次，count=2 即双击）、drag（按住按键从起点拖到终点）、scroll（在坐标处滚轮滚动）。窗口内控件优先用 ui_click（按控件 id），本工具用于控件点不到或需要拖拽 / 右键 / 双击 / 定点滚动时。坐标是归一化值 x/y 0-1000（左上角 0,0，右下角 1000,1000）。两种模式：① 窗口模式（传 windowId）：坐标按目标窗口内换算，先 activate_window 把目标窗口置前（坐标鼠标事件会落在前台窗口上），否则拒绝；② 整屏坐标模式（不传 windowId 或传 screen）：按整屏换算（与 screenshot 同口径），仅用于桌面图标、顶部菜单栏、Dock 等窗口外目标（窗口内能点到的别用整屏，打开应用用 open_app）；不做前台窗口校验，按系统级落点命中拒绝本应用自身窗口、遮蔽名单按命中应用拦截，且一律弹确认（没有始终信任此应用入口）。执行时显示独立于系统指针的 agent 光标与点击 / 右键 / 拖拽 / 滚动涟漪。click 的 button 默认 left（right=右键、middle=中键）、count 默认 1；drag 另需 toX/toY 且可指定 button，默认左键；scroll 需 direction=up/down，可选 lines=1-30（默认 5）。仍受总开关、遮蔽名单与确认闸约束；语音会话里窗口模式 click（含右键 / 双击）按落点命中的控件走确认底线（无标题 / 不可逆动作必确认），drag 一律确认，move / scroll 随应用白名单（scroll 同 ui_scroll 不扣动作预算）；整屏模式语音不可逆点击 / drag 标不可逆确认","parameters":{"type":"object","properties":{
     "windowId":{"type":"string","description":"可选：窗口 id（list_windows 返回）；不传或传 screen 走整屏坐标模式（桌面 / 菜单栏 / Dock 等窗口外目标）"},
     "gesture":{"type":"string","enum":["move","click","drag","scroll"],"description":"鼠标手势：move 滑动 / click 点击 / drag 拖拽 / scroll 定点滚动"},
     "x":{"type":"number","description":"落点（move/click/scroll）或起点（drag）的归一化 X 坐标，0-1000（窗口模式为窗口内，整屏模式为整屏）"},
@@ -361,9 +361,12 @@ pub const SCHEMA_READ_OWN_CARD: &str = r##"{"type":"function","function":{"name"
 pub const SCHEMA_REVEAL_PATH: &str = r##"{"type":"function","function":{"name":"reveal_path","description":"在访达（macOS）/资源管理器（Windows）中定位显示文件或文件夹（只定位，不打开文件本身；仅限白名单目录内路径，与读文件同一权限闸）","parameters":{"type":"object","properties":{
     "path":{"type":"string","description":"文件或目录绝对路径（支持 ~ 开头）"}
   },"required":["path"]}}}"##;
-pub const SCHEMA_OPEN_URL: &str = r##"{"type":"function","function":{"name":"open_url","description":"用系统默认浏览器打开网页（仅 http/https 公网地址；本机/内网地址会被拒绝）","parameters":{"type":"object","properties":{
+pub const SCHEMA_OPEN_URL: &str = r##"{"type":"function","function":{"name":"open_url","description":"用系统默认浏览器打开网页（仅 http/https 公网地址；本机/内网地址会被拒绝）。打开桌面应用用 open_app（不要从 Dock / 桌面图标点）","parameters":{"type":"object","properties":{
     "url":{"type":"string","description":"要打开的网页地址"}
   },"required":["url"]}}}"##;
+pub const SCHEMA_OPEN_APP: &str = r##"{"type":"function","function":{"name":"open_app","description":"按系统显示的应用名打开桌面应用（如 日历、备忘录、Safari、Google Chrome、微信；只接受应用名不接受路径；打开后不会操作窗口，需要操作窗口时先用 list_windows 找窗口再 ui_inspect）","parameters":{"type":"object","properties":{
+    "app":{"type":"string","description":"应用显示名（如 日历 / 备忘录 / Safari / Google Chrome / 微信）"}
+  },"required":["app"]}}}"##;
 pub const SCHEMA_CLIPBOARD_WRITE: &str = r##"{"type":"function","function":{"name":"clipboard_write","description":"把文本写入系统剪贴板，用户可直接粘贴（会覆盖剪贴板原内容；超长内容请分段）","parameters":{"type":"object","properties":{
     "text":{"type":"string","description":"要复制的文本"}
   },"required":["text"]}}}"##;
@@ -421,7 +424,7 @@ pub fn tools_index() -> &'static HashMap<&'static str, &'static ToolDef> {
 /// 内置工具总数（= TOOLS_TABLE 条目数 = SCHEMA_* 常量数）。
 /// 注释与文档一律引用本常量而不另写数字；增删工具时只改这里一处，
 /// `builtin_tool_count_matches_table` 单测负责在数目对不上时红灯。
-pub const BUILTIN_TOOL_COUNT: usize = 75;
+pub const BUILTIN_TOOL_COUNT: usize = 76;
 
 // TOOLS_TABLE（内置工具单源真相：BUILTIN_TOOL_COUNT 个，其中 SUBAGENT_ONLY_TOOLS
 // 仅子 agent 可见、VOICE_ONLY_TOOLS 仅语音档可见，聊天主清单都少这么多）
@@ -820,6 +823,14 @@ pub static TOOLS_TABLE: &[ToolDef] = &[
         claims_patterns: &[],
         max_output_bytes: 8192,
         call: call_open_url,
+    },
+    ToolDef {
+        name: "open_app",
+        schema: SCHEMA_OPEN_APP,
+        mutating: false,
+        claims_patterns: &[],
+        max_output_bytes: 8192,
+        call: call_open_app,
     },
     ToolDef {
         name: "clipboard_write",

@@ -292,6 +292,7 @@
 - `vc.blocklist_unavailable`
 - `vc.capture_skipped`
 - `vc.confirm_required`
+- `vc.confirm_voice`
 - `vc.enable_toggle`
 - `vc.fast_path`
 - `vc.handsfree_start`

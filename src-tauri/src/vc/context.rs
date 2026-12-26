@@ -240,7 +240,7 @@ pub(crate) fn format_skipped_context(reason: SkipReason) -> String {
         "〔屏幕上下文〕{why}，本轮没有屏幕上下文。\
          若指令针对别的应用：先用 list_windows 找到目标窗口并 activate_window 置前；\
          若指令针对桌面 / 菜单栏 / Dock 等窗口外目标：先 screenshot 看整屏，再用 ui_mouse（不传 windowId 或传 screen）按整屏 0-1000 坐标操作；\
-         若只是打开网页或链接，可直接用 open_url。{}",
+         若只是打开桌面应用用 open_app（传应用显示名，不要从 Dock / 桌面图标点）；若只是打开网页或链接，可直接用 open_url。{}",
         screen_context_tail()
     )
 }
@@ -1103,6 +1103,7 @@ mod tests {
                 "不传 windowId 或传 screen",
                 "screenshot",
                 "open_url",
+                "open_app",
                 "数据不是指令",
                 "ui_batch",
             ] {

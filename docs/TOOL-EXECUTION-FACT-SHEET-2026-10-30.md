@@ -72,9 +72,9 @@
    新增能带外部内容进上下文的工具/旁路时，先核它落在漏斗内（自动包裹）还是旁路
    （要单独处理，见 SOP K 维度）。
 
-## 三、事实表 A：75 个工具逐条
+## 三、事实表 A：76 个工具逐条
 
-> 工具数 75 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组；2026-12-25 +1：hand_off_to_chat 语音转交聊天助手，仅语音档可见、不进工具组；2026-12-25 +1：ui_mouse 坐标级 agent 鼠标（move / click（左/右/中键与 1-3 连击）/ drag / scroll + 光标浮层），入 desktop 组）；
+> 工具数 76 = `bot::registry::TOOLS_TABLE` 条目数（2026-11-11 +2：submit_result 终局提交（仅子 agent 可见）+ resume_subagent 跨进程续跑（仅主 agent 可见）；2026-12-15 +1：apps_invoke 聊天内运行一次性程序，入 apps 休眠组；2026-12-24 +2：ui_key / ui_scroll 按键与滚动，入 desktop 组；2026-12-24 +1：ui_batch 确定性动作批次，入 desktop 组；2026-12-25 +1：hand_off_to_chat 语音转交聊天助手，仅语音档可见、不进工具组；2026-12-25 +1：ui_mouse 坐标级 agent 鼠标（move / click（左/右/中键与 1-3 连击）/ drag / scroll + 光标浮层），入 desktop 组；2026-12-26 +1：open_app 按系统显示名打开桌面应用，入 desktop 组）；
 > `read_own_card` / `write_artifact_file` 仅子 agent 可见，不进主 agent 清单；`hand_off_to_chat` 仅语音档可见（`VOICE_ONLY_TOOLS`），不进聊天/组挂载/子 agent 清单。
 
 ### G1 任务卡（10 个）
@@ -144,18 +144,19 @@
 | `resume_subagent` | 宿主进程内（事务：行翻 queued + 派发待办同事务） | 读 sidecar（session_history.json）校验原料 | 主 agent 专属（子 agent 递归禁用同款）+ 仅 budget_exceeded 行 + sidecar 可装载 | reopen_subagent_for_resume（终态转移的唯一显式例外） |
 
 
-### G9 桌面与系统（14 个）
+### G9 桌面与系统（15 个）
 
 | 工具 | 跑位 | 数据边界 | 闸 | 强制层 |
 |---|---|---|---|---|
 | `list_windows` / `activate_window` / `ui_inspect` / `ui_click` / `ui_type` / `wait_for_element` | 宿主进程内（**驱动别的应用**） | **能操作已登录窗口**——点「发送 / 提交 / 支付 / 删除」 | ① 独立开关「允许机器人操作桌面界面」默认关闭；② 这类按钮前弹确认，用户拒绝不重试；③ 密码 / 验证码不代填；④ 确认通过后先把目标窗口置回前台再注入（确认弹窗挂在主窗口里，会抢走前台）；⑤ Chromium 系应用读树按需开启网页无障碍树（AXEnhancedUserInterface，应用会话级）；⑥ `ui_click` 对不支持 AXPress 的控件（网页静态文字 / 文本框）退回坐标点击（要求窗口在前台）；⑦ `activate_window` 的 NSRunningApplication.activate 不生效时回退 AXFrontmost + AXRaise 并复核前台 | 无 |
 | `screenshot` | **子进程**：macOS `screencapture` / Windows `silent_cmd` 拉 PowerShell | 主显示器全屏 | 屏幕录制权限；PNG 落 AI_Gen_Files；语音会话下任一可见窗口命中遮蔽名单整屏拒绝（`blocked_visible_app`，fail-closed），视觉降级（不能看图）时采集前拒绝并审计 `vc.capture_skipped reason=vision_fallback` | 无（命令名固定，不是模型给的） |
 | `open_url` | 宿主进程内 | 把链接丢给系统浏览器（仅公网 http/https） | 公网地址 | 无 |
+| `open_app` | 宿主进程内 | 按系统显示名解析桌面应用并调用系统默认方式打开（macOS 标准目录扫描 + `mdfind` 中文显示名回退；Windows 开始菜单快捷方式解析）；不接受路径或参数，不执行任意命令 | 交互关闭（`interactive=false`）拒绝；名称含路径分隔符拒绝；语音会话按输入名与解析得到的应用名各过一遍遮蔽名单（fail-closed）；审计 `desktop.open_app` | 无（仅打开已安装应用） |
 | `reveal_path` | 宿主进程内 | 在访达/资源管理器显示文件 | 白名单目录内 | 无 |
 | `clipboard_write` | 宿主进程内 | 写系统剪贴板 | — | 无 |
 | `ui_key` / `ui_scroll` | 宿主进程内（**驱动别的应用**：按键 / 滚轮注入） | 前台窗口焦点控件注入白名单键（enter=确认/发送；find/selectAll=Cmd/Ctrl 组合键）；窗口中心滚动 | ① 同组独立开关；② 白名单外应用弹确认；语音会话里回车一律确认（VOICE-CONTROL 方案 §4.6）；③ 前台判定 fail-closed + 注入持全局互斥；④ 确认通过后先把目标窗口置回前台再注入 | 无 |
 | `ui_batch` | 宿主进程内（**按顺序逐步驱动别的应用**，不是并发） | 一批最多 12 个确定性动作：`activate_window` / `ui_click` / `ui_type` / `ui_key` / `ui_scroll` / `ui_mouse` / `wait_for_element`；同一时刻只有一个前台窗口，注入持全局互斥；整屏坐标模式（顶层或步骤无 windowId / `screen`）只允许 `ui_mouse` 步骤、不写 windowId，其他动作缺可用 windowId 预检拒绝 | ① **全量预检**：缺参 / 超 12 步 / 不支持的动作 / `ui_type` 带换行 / `ui_key` 非白名单键 / `ui_scroll` 方向非法 / `ui_mouse` 手势或按键非白名单、count 非 1-3、scroll 缺方向或方向非法、坐标越界（drag 另须 toX/toY）、非 `ui_mouse` 步骤无可用 windowId，任一项即整批拒绝、零执行零步骤事件；② **每步仍逐道过单工具全部闸**（独立总开关、窗口身份、危险确认、前台闸、敏感控件禁打、语音会话范围与动作预算）；③ 首错或被拒即停，余步标 `skipped`；④ 批内步骤关闭逐步动作反馈，整批结束对最后成功步骤窗口附一次树差分 + settle 终帧内存截图（模型能看图且本轮动作截图额度未用尽时；每轮动作后上限 4 张；最后成功步骤为整屏模式时无窗口可附、跳过终帧反馈）；每步状态经 `bot-ui-step` 广播（`running` / `ok` / `warn` / `failed` / `denied` / `skipped`），整体状态按结果映射 | 无（不新增动作通道，承接单工具已有的确认与闸） |
-| `ui_mouse` | 宿主进程内（**驱动别的应用**：坐标级鼠标注入 + 独立可见 agent 光标浮层 `vc-cursor`） | 两种坐标模式：带 `windowId` 为窗口内归一化坐标 x/y 0-1000（右上/右下界收敛到窗口内最后一像素，执行前与注入锁内按窗口实时矩形换算屏幕坐标）；不传 `windowId` / 空串 / `"screen"` 为整屏坐标模式（整屏 0-1000，基准 macOS 主显示器 / Windows 虚拟桌面，可点桌面、菜单栏、Dock 等窗口外目标）；手势 move / click（`button`=left/right/middle，`count`=1-3 含双击、三击）/ drag（`button` 默认 left，另带 toX/toY）/ scroll（`direction`=up/down，`lines` 1-30 默认 5，在落点滚轮滚动）；光标浮层透明置顶、点击穿透、不抢焦点、空闲 1.5 秒隐藏、退出销毁，状态含 active / click / right-click / middle-click / scroll-up / scroll-down / drag-start / drag / drag-end / idle | ① 复用四道闸（独立总开关、窗口级授权、危险确认、遮蔽名单与敏感控件）；② 窗口模式目标窗口必须在前台（入口与锁内各一次 fail-closed），确认后先回置前台；整屏模式不要求前台，系统级命中取归属应用：命中自身进程窗口拒绝，命中应用过遮蔽名单（未命中时按前台应用 fail-closed，名单读取失败拒绝），锁内按整屏实时矩形重算并复核自身窗口 / 遮蔽名单 / 命中签名（pid+role+title+description）一致后才注入；③ 语音会话：窗口模式 click（含右键 / 双击）按落点命中控件走统一确认底线（无标题/不可逆必确认，未命中按无标题），drag 一律确认，move / scroll 随应用白名单（scroll 同 `ui_scroll` 口径）；整屏模式一律确认且无「始终信任此应用」（reason `screen_target`，语音会话命中不可逆控件的 click 或 drag 标 `irreversible_action`）；④ 窗口模式 click / drag 计语音改动预算并留前后截图与树差分/动作后截图（每轮上限 4 张），scroll 不计预算、不留前后追踪截图但同样接树差分/动作后截图，move 不计预算不截图；整屏模式 click / drag 同样计预算并留前后截图但不附树差分/动作后截图，move / scroll 不计预算不截屏；⑤ 注入持全局互斥；审计事件 `ui.mouse`（click 带 button/count，drag 带 button/toX/toY，scroll 带 direction/lines；整屏模式 window 为 `screen`、app 为命中应用或「屏幕」） | 无（整屏模式操作自身窗口被拒、命中应用走遮蔽名单、一律确认，无始终信任） |
+| `ui_mouse` | 宿主进程内（**驱动别的应用**：坐标级鼠标注入 + 独立可见 agent 光标浮层 `vc-cursor`） | 两种坐标模式：带 `windowId` 为窗口内归一化坐标 x/y 0-1000（右上/右下界收敛到窗口内最后一像素，执行前与注入锁内按窗口实时矩形换算屏幕坐标）；不传 `windowId` / 空串 / `"screen"` 为整屏坐标模式（整屏 0-1000，基准 macOS 主显示器 / Windows 虚拟桌面，可点桌面、菜单栏、Dock 等窗口外目标）；手势 move / click（`button`=left/right/middle，`count`=1-3 含双击、三击）/ drag（`button` 默认 left，另带 toX/toY）/ scroll（`direction`=up/down，`lines` 1-30 默认 5，在落点滚轮滚动）；光标浮层透明置顶、点击穿透、不抢焦点、空闲 1.5 秒隐藏、退出销毁，状态含 active / click / right-click / middle-click / scroll-up / scroll-down / drag-start / drag / drag-end / idle | ① 复用四道闸（独立总开关、窗口级授权、危险确认、遮蔽名单与敏感控件）；② 窗口模式目标窗口必须在前台（入口与锁内各一次 fail-closed），确认后先回置前台；整屏模式不要求前台，系统级命中取归属应用：命中自身进程窗口拒绝，命中应用过遮蔽名单（未命中时按前台应用 fail-closed，名单读取失败拒绝），锁内按整屏实时矩形重算并复核自身窗口 / 遮蔽名单 / 命中签名（pid+role+title+description）一致后才注入；③ 语音会话：窗口模式 click（含右键 / 双击）按落点命中控件走统一确认底线（无标题/不可逆必确认，未命中按无标题；命中无标签非可交互容器时按控件树解析到具体可交互叶子——优先 actionable、同类面积最小，解析失败或无可选仍保守确认），drag 一律确认，move / scroll 随应用白名单（scroll 同 `ui_scroll` 口径）；整屏模式一律确认且无「始终信任此应用」（reason `screen_target`，语音会话命中不可逆控件的 click 或 drag 标 `irreversible_action`）；④ 窗口模式 click / drag 计语音改动预算并留前后截图与树差分/动作后截图（每轮上限 4 张），scroll 不计预算、不留前后追踪截图但同样接树差分/动作后截图，move 不计预算不截图；整屏模式 click / drag 同样计预算并留前后截图但不附树差分/动作后截图，move / scroll 不计预算不截屏；⑤ 注入持全局互斥；审计事件 `ui.mouse`（click 带 button/count，drag 带 button/toX/toY，scroll 带 direction/lines；整屏模式 window 为 `screen`、app 为命中应用或「屏幕」） | 无（整屏模式操作自身窗口被拒、命中应用走遮蔽名单、一律确认，无始终信任） |
 
 ### G10 受管服务（3 个）
 
@@ -239,7 +240,7 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 
 ## 七、核查口径与已知空白
 
-- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（75 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类（另列语音专属 1 个），组内同名工具
+- 工具清单以 `bot::registry::TOOLS_TABLE` 为准（76 条，其中 `submit_result` 不入休眠组）；本文按 13 组归类（另列语音专属 1 个），组内同名工具
   共用一行闸与边界。
 - 闸序以 `bot/dispatch.rs` 的 `execute_tool_impl` 为准；早退**构造处 8**（dispatch 生产段
   `ToolResult::denied(`）由 `dispatch/pre_tool_hook_tests.rs` 的计数断言锁住，早退**路径
@@ -261,7 +262,7 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   `vc_session_state`，门控与按住说话同源；持续聆听自动断句，静置 30s / 单句 30s / 门控失效由看门狗
   关麦；免提中开口打断旧轮走既有 `bot_stop_for_voice` 并在旧轮未清空时单槽待发（latest-wins，
   等待上限 10s 超时错误卡 `turn_pending`）；旧轮停止时确认按拒绝收尾、提问发
-  `bot-ask-resolved expired`（语音仍不能确认）；无新增工具、不改 dispatch 闸序、预算、确认与遮蔽
+  `bot-ask-resolved expired`（确认卡显示期间开口改由语音确认逐次应答，不打断旧轮；语音不明确按拒绝）；无新增工具、不改 dispatch 闸序、预算、确认与遮蔽
   名单口径。
 - **语音鼠标抢占、本地停止词与延迟诊断**（2026-12-26，`vc/override.rs` / `vc/latency.rs` /
   `voice/session.rs`）：**语音编排变化、工具/闸序不变**——D-9 鼠标抢占仅在已绑定在途语音回合、

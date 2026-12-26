@@ -27,8 +27,7 @@ pub(crate) fn selfcheck_retry_hint(tool_name: &str) -> String {
     )
 }
 
-/// 自检通过 / 未达预期的流式视觉提示（两条路径共用）。
-pub(crate) const SELFCHECK_PASS_EMIT: &str = "✅ 自检通过\n\n";
+/// 自检未达预期的流式视觉提示（两条路径共用）；通过分支不再向用户外显。
 pub(crate) const SELFCHECK_FAIL_EMIT: &str = "⚠️ 自检未达预期,换策略中…\n\n";
 
 /// 侧调路由的上下文阈值（字符）：消息栈超过它才让侧调接管工具自检。
@@ -274,8 +273,8 @@ fn finalize_selfcheck_reply(
     //    工具写出来的：模型在声称「已生成」一个跟自己无关的文件
     // 自检回复解析：上一轮注入了 SELFCHECK_PROMPT（pending 仍在场、
     // expecting_selfcheck 为真）。纯 Y/N 不是给用户的答案：
-    // Y → ✅ 视觉提示后续跑一轮，让模型产出正常汇报（否则回合被自检
-    //     终结，用户的请求得不到真实答复）；
+    // Y → 静默续跑一轮（不给用户外显「自检通过」），让模型产出正常汇报
+    //     （否则回合被自检终结，用户的请求得不到真实答复）；
     // N → ⚠️ 视觉提示 + 直接 push 换策略提示后续跑（PREVR 第 1 层同源
     //     文案；fail_hint_queued 的注入点在工具回填之后，自检回复轮
     //     没有工具调用到不了那里，只能就地 push）；
@@ -287,10 +286,6 @@ fn finalize_selfcheck_reply(
             .unwrap_or_default();
         match crate::prompts::parse_selfcheck_response(final_text.trim()) {
             Some(true) => {
-                emit(
-                    "bot-chat-delta",
-                    serde_json::json!({ "text": SELFCHECK_PASS_EMIT }),
-                );
                 msgs.push(with_thinking(
                     serde_json::json!({ "role": "assistant", "content": final_text }),
                     thinking_blocks,

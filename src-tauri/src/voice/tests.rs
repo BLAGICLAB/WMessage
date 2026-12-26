@@ -573,7 +573,7 @@ fn prefetch_lifecycle_hooks_present() {
     );
 }
 
-/// 免提会话接线守卫：共享前置门、热键/取消/按钮语义、退出清理与语音不能确认
+/// 免提会话接线守卫：共享前置门、热键/取消/按钮语义、退出清理与语音确认接线
 #[test]
 fn handsfree_session_lifecycle_is_wired() {
     let src = include_str!("mod.rs");
@@ -659,12 +659,42 @@ fn handsfree_session_lifecycle_is_wired() {
         include_str!("../bot/mcp/elicit.rs").contains("is_session_stopped"),
         "MCP elicitation 等待必须响应会话停止，避免打断后卡满 60s"
     );
-    for forbidden in ["take_confirm", "vc-confirm", "confirm_approve"] {
-        assert!(
-            !src.contains(forbidden) && !session.contains(forbidden),
-            "语音编排不得触达确认应答（语音永不确认）：{forbidden}"
-        );
+    // 语音确认（逐次批准、不写信任名单）：有待确认卡时 PTT 按下转开录音而非停回合，
+    // 免提开口不打断；终稿识别后按确认短语落答复（不明确按拒绝兜底）
+    assert!(
+        press.contains("PressDecision::Stop(sid) if session::has_pending_voice_confirm(app, &sid)"),
+        "PTT 按下遇到在途待确认卡必须转开录音（语音答复）而不是停回合"
+    );
+    assert!(
+        src.contains("session::resolve_voice_confirm(app, &transcript, true)"),
+        "PTT 收口识别后必须解析语音确认答复（不明确按拒绝兜底）"
+    );
+    assert!(
+        session.contains("resolve_voice_confirm(app, &text, false)"),
+        "免提终稿必须先解析语音确认答复（不明确走打断旧轮 + 派发新指令）"
+    );
+    let apply = session
+        .split("fn apply_voice_confirm")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn resolve_voice_confirm").next())
+        .expect("apply_voice_confirm 必须存在");
+    for needle in [
+        "always: false",
+        "vc.confirm_voice",
+        "语音拒绝",
+        "skill_confirm_result",
+    ] {
+        assert!(apply.contains(needle), "语音确认落答复必须包含 {needle}");
     }
+    let barge = session
+        .split("pub(crate) fn on_barge_in")
+        .nth(1)
+        .and_then(|s| s.split("/// 免提取消当前句").next())
+        .expect("on_barge_in 必须存在");
+    assert!(
+        barge.contains("has_pending_voice_confirm(&app, &sid)"),
+        "待确认卡挂着时免提开口不得打断当前回合（留给终稿语音答复）"
+    );
 }
 
 /// 语音停止路径移除本会话在途确认：等待侧按拒绝收尾（sender drop），别的会话不受影响
@@ -831,4 +861,215 @@ fn latency_hooks_are_wired_along_the_turn_lifecycle() {
         finish.contains("remove(turn_id)"),
         "finish_turn 必须从在途表移除记录（重复收尾幂等）"
     );
+}
+
+/// 语音确认短语白名单：整句精确匹配，含多余成分 / 子串一律 Unclear
+#[test]
+fn voice_confirm_phrase_whitelist_matches_whole_sentence_only() {
+    use super::session::{parse_voice_confirm_reply, VoiceConfirmReply};
+    for ok in [
+        "确认",
+        "请确认。",
+        "确定",
+        "允许一次",
+        "好的",
+        "可以",
+        "OK",
+        "yes",
+        "confirm",
+        "go ahead",
+        "确认一下",
+    ] {
+        assert_eq!(
+            parse_voice_confirm_reply(ok),
+            VoiceConfirmReply::Approve,
+            "应判批准：{ok}"
+        );
+    }
+    for deny in [
+        "拒绝",
+        "取消",
+        "取消吧",
+        "不行",
+        "不要",
+        "不同意",
+        "no",
+        "cancel",
+        "stop",
+    ] {
+        assert_eq!(
+            parse_voice_confirm_reply(deny),
+            VoiceConfirmReply::Deny,
+            "应判拒绝：{deny}"
+        );
+    }
+    for unclear in [
+        "",
+        "确认取消",
+        "确认发送",
+        "取消订单",
+        "好的帮我打开日历",
+        "打开微信",
+        "嗯？",
+    ] {
+        assert_eq!(
+            parse_voice_confirm_reply(unclear),
+            VoiceConfirmReply::Unclear,
+            "不明确不得判批准或拒绝：{unclear:?}"
+        );
+    }
+}
+
+/// 语音确认落答复：只认本会话 voice 条目、只批准本次（always=false）、
+/// 不明确按拒绝兜底（PTT 口径）、条目取走后不重复提交、拒绝留痕
+#[test]
+fn voice_confirm_resolves_once_and_never_grants_always_trust() {
+    use super::session::{resolve_voice_confirm, VoiceConfirmOutcome};
+    use tauri::Manager;
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    app.manage(crate::app_state::AppState::default());
+    let handle = app.handle().clone();
+    let insert = |id: &str, sid: &str, voice: bool| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::app_state::confirms(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id.into(),
+                crate::app_state::PendingConfirmRequest {
+                    tx,
+                    session_id: Some(sid.into()),
+                    tool: "ui_mouse".into(),
+                    detail: "整屏点击".into(),
+                    kind: "danger".into(),
+                    reason: crate::vc::policy::CONFIRM_REASON_SCREEN_TARGET.into(),
+                    severity: "normal".into(),
+                    trust_app: Some(crate::bot::TrustAppTarget::new(
+                        "Google Chrome",
+                        "Google Chrome",
+                    )),
+                    voice,
+                    created_at_ms: crate::db::now_ms(),
+                },
+            );
+        rx
+    };
+    track_turn_for_test("turn-vc-confirm", Some("vc-s-confirm"));
+    // 别的会话 / 非语音条目不得被本会话语音答复消费
+    let _other = insert("vc-other", "vc-s-other", true);
+    let _non_voice = insert("vc-nv", "vc-s-confirm", false);
+    // 1) 批准：always 恒 false（绝不写信任名单），条目取走
+    let mut rx = insert("vc-c1", "vc-s-confirm", true);
+    assert_eq!(
+        resolve_voice_confirm(&handle, "确认", false),
+        VoiceConfirmOutcome::Answered
+    );
+    let reply = rx.try_recv().expect("应收到答复");
+    assert!(reply.approved, "确认应批准本次");
+    assert!(!reply.always, "语音批准只本次：always 必须为 false");
+    assert_eq!(
+        resolve_voice_confirm(&handle, "确认", false),
+        VoiceConfirmOutcome::None,
+        "条目取走后再次答复不得重复提交"
+    );
+    assert_eq!(
+        crate::app_state::confirms(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len(),
+        2,
+        "别的会话 / 非语音条目不得被消费"
+    );
+    // 2) 不明确：免提口径返回 Unclear 且保留条目；PTT 口径按拒绝兜底落答复
+    let mut rx = insert("vc-c2", "vc-s-confirm", true);
+    assert_eq!(
+        resolve_voice_confirm(&handle, "打开微信", false),
+        VoiceConfirmOutcome::Unclear
+    );
+    assert!(rx.try_recv().is_err(), "不明确不得落答复");
+    assert!(
+        crate::app_state::confirms(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("vc-c2"),
+        "不明确不得取走条目"
+    );
+    assert_eq!(
+        resolve_voice_confirm(&handle, "打开微信", true),
+        VoiceConfirmOutcome::Answered
+    );
+    let reply = rx.try_recv().expect("兜底拒绝应落答复");
+    assert!(!reply.approved && !reply.always, "不明确按拒绝兜底");
+    // 3) 明确拒绝：留 confirm_denied 审计与 vc.confirm_voice 事件
+    let mut rx = insert("vc-c3", "vc-s-confirm", true);
+    assert_eq!(
+        resolve_voice_confirm(&handle, "取消吧", false),
+        VoiceConfirmOutcome::Answered
+    );
+    let reply = rx.try_recv().expect("拒绝应落答复");
+    assert!(!reply.approved && !reply.always);
+    let log =
+        std::fs::read_to_string(crate::db::data_dir(&handle).join("bot.log")).unwrap_or_default();
+    assert!(
+        log.contains("confirm_denied") && log.contains("语音拒绝"),
+        "语音拒绝必须留痕：{log}"
+    );
+    assert!(
+        log.contains("vc.confirm_voice"),
+        "语音确认必须审计 vc.confirm_voice：{log}"
+    );
+    discard_tracked_turn(&handle, "turn-vc-confirm");
+}
+
+/// 免提开口遇待确认卡：不打断当前回合（这句话可能是语音答复），确认条目保持
+#[test]
+fn handsfree_barge_in_defers_to_voice_confirm() {
+    use tauri::Manager;
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    app.manage(crate::app_state::AppState::default());
+    let handle = app.handle().clone();
+    {
+        let (_, rx) = super::session::lock_state().activate(Instant::now());
+        drop(rx);
+    }
+    track_turn_for_test("turn-hold-confirm", Some("vc-hold"));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    crate::app_state::confirms(&handle)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            "vc-hold-c".into(),
+            crate::app_state::PendingConfirmRequest {
+                tx,
+                session_id: Some("vc-hold".into()),
+                tool: "ui_mouse".into(),
+                detail: "点击".into(),
+                kind: "danger".into(),
+                reason: crate::vc::policy::CONFIRM_REASON_SCREEN_TARGET.into(),
+                severity: "normal".into(),
+                trust_app: None,
+                voice: true,
+                created_at_ms: crate::db::now_ms(),
+            },
+        );
+    super::session::on_barge_in(handle.clone(), "u-hold");
+    assert!(
+        !crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("vc-hold"),
+        "待确认卡挂着时开口不得触发语音停止（应留给终稿解析确认短语）"
+    );
+    assert!(
+        crate::app_state::confirms(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("vc-hold-c"),
+        "确认卡不得因开口被打断而移除"
+    );
+    discard_tracked_turn(&handle, "turn-hold-confirm");
+    let _ =
+        super::session::stop_with_phase(&handle, super::session::StopReason::User, VcPhase::Idle);
 }

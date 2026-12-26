@@ -993,3 +993,58 @@ describe("vcPillReducer 暂停卡（hook 同源 reducer）", () => {
     expect(s.handsFree).toBe(false);
   });
 });
+
+describe("vcPillReducer 语音确认（PTT 录音阶段保留确认卡）", () => {
+  it("working+confirm 时忽略 recording / finalizing，idle 不清工作态，resolved 只清确认", () => {
+    const base = run([
+      transcript("t1", "帮我点发送"),
+      accepted("t1", "s1", "帮我点发送"),
+      {
+        type: "confirm_required",
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击发送",
+        sessionId: "s1",
+        turnId: "t1",
+      },
+    ]);
+    expect(base.phase).toBe("working");
+    expect(base.confirm?.id).toBe("c1");
+
+    const recording = vcPillReducer(base, {
+      type: "vc_phase",
+      payload: { phase: "recording" },
+    });
+    expect(recording).toBe(base);
+    const finalizing = vcPillReducer(recording, {
+      type: "vc_phase",
+      payload: { phase: "finalizing" },
+    });
+    expect(finalizing).toBe(base);
+    const idle = vcPillReducer(finalizing, {
+      type: "vc_phase",
+      payload: { phase: "idle" },
+    });
+    expect(idle.phase).toBe("working");
+    expect(idle.confirm?.id).toBe("c1");
+
+    const resolved = vcPillReducer(idle, {
+      type: "confirm_resolved",
+      id: "c1",
+    });
+    expect(resolved.phase).toBe("working");
+    expect(resolved.confirm).toBeNull();
+
+    // 没有确认卡时 recording 照旧进入录音态（普通按下不受影响）
+    const plain = run([
+      transcript("t2", "打开设置"),
+      accepted("t2", "s1", "打开设置"),
+    ]);
+    expect(
+      vcPillReducer(plain, {
+        type: "vc_phase",
+        payload: { phase: "recording" },
+      }).phase,
+    ).toBe("recording");
+  });
+});

@@ -78,6 +78,7 @@ pub const TOOL_GROUPS: &[(&str, &[&str])] = &[
         &[
             "reveal_path",
             "open_url",
+            "open_app",
             "clipboard_write",
             "screenshot",
             "copy_file_to_clipboard",
@@ -124,7 +125,7 @@ pub const TOOL_GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// 默认休眠组：桌面系统（15 工具，独立总开关默认关的 UI 自动化族为主）/
+/// 默认休眠组：桌面系统（16 工具，独立总开关默认关的 UI 自动化族为主）/
 /// 受管服务（3）/ 程序（4）。量化数字见本文件量化测试与方案 §4.5 回填。
 pub const DEFERRED_GROUPS: &[&str] = &["desktop", "services", "apps"];
 

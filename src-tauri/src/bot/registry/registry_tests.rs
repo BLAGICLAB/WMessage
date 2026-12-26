@@ -136,6 +136,7 @@ const EXPECTED_MAIN_VISIBLE_ORDER: &[&str] = &[
     "cancel_subagent",
     "reveal_path",
     "open_url",
+    "open_app",
     "clipboard_write",
     "screenshot",
     "edit_file",
@@ -410,8 +411,8 @@ fn tools_json_matches_baseline() {
     );
     assert_eq!(
         der_arr.len(),
-        base_arr.len() + 43,
-        "主可见应为 28+3+4+2+1+1+3+1+13+3+2+1+1+1+1+1+1+4（末位 +13 里的 UI 六件套与归档/文件/提醒合算；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke；+4 = 按键 / 滚动 / 确定性动作批 / 独立光标鼠标 ui_key / ui_scroll / ui_batch / ui_mouse）"
+        base_arr.len() + 44,
+        "主可见应为 28+3+5+2+1+1+3+1+13+3+2+1+1+1+1+1+1+4（末位 +13 里的 UI 六件套与归档/文件/提醒合算；+5 = 电脑辅助 Tier1 五件 reveal_path / open_url / open_app / clipboard_write / screenshot；+3 = 受管服务三工具；+2 = 远程技能安装与搜索两工具；+1 = 凭证召回工具 lookup_receipt；+1 = 计划工具 update_plan；+1 = 专用 HTTP 工具 http_request；+1 = 组挂载元工具 activate_tools；+1 = 跨进程续跑 resume_subagent；+1 = 聊天内运行程序 apps_invoke；+4 = 按键 / 滚动 / 确定性动作批 / 独立光标鼠标 ui_key / ui_scroll / ui_batch / ui_mouse）"
     );
 }
 

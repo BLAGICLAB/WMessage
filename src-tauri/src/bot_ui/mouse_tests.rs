@@ -500,4 +500,111 @@ fn mouse_tool_uses_gates_and_overlay() {
         src.contains("let wants_feedback = side_effect || req.gesture == UiMouseGesture::Scroll;"),
         "click / drag / scroll 都要接动作反馈"
     );
+    assert!(
+        src.contains("resolve_hit_semantic(")
+            && src.contains("crate::ui::inspect_tree(&wid, 16, 2000)"),
+        "无标签容器命中必须读窗口树做语义解析"
+    );
+}
+
+fn boxed_node(
+    tit: &str,
+    role: &str,
+    actionable: bool,
+    position: (f64, f64),
+    size: (f64, f64),
+) -> UiNode {
+    UiNode {
+        id: "1:0.1".into(),
+        role: role.into(),
+        title: tit.into(),
+        description: String::new(),
+        value: None,
+        identifier: None,
+        enabled: Some(true),
+        position: Some(position),
+        size: Some(size),
+        depth: 1,
+        actionable,
+        is_password: false,
+    }
+}
+
+#[test]
+fn unlabeled_container_detection() {
+    let container = boxed_node("", "AXGroup", false, (0.0, 0.0), (100.0, 100.0));
+    assert!(is_unlabeled_container(&container), "无标题非可交互容器");
+    let mut blank_desc = container.clone();
+    blank_desc.description = "  ".into();
+    blank_desc.value = Some("".into());
+    assert!(
+        is_unlabeled_container(&blank_desc),
+        "空白描述/取值也算无标签"
+    );
+    let actionable = boxed_node("", "AXButton", true, (0.0, 0.0), (100.0, 100.0));
+    assert!(
+        !is_unlabeled_container(&actionable),
+        "可交互无标题按钮不是容器"
+    );
+    let titled = boxed_node("提交", "AXGroup", false, (0.0, 0.0), (100.0, 100.0));
+    assert!(!is_unlabeled_container(&titled), "有标题的容器不算");
+    let valued = boxed_node("", "AXStaticText", false, (0.0, 0.0), (100.0, 100.0));
+    assert!(!is_unlabeled_container(&UiNode {
+        value: Some("加载更多".into()),
+        ..valued
+    }));
+}
+
+#[test]
+fn resolve_hit_semantic_prefers_actionable_then_smallest_area() {
+    let probe = boxed_node("", "AXGroup", false, (0.0, 0.0), (200.0, 200.0));
+    let point = (100.0, 100.0);
+    // 大容器（有标题）> 小非可交互文本 > 可交互按钮：优先可交互控件
+    let page = boxed_node("设置页", "AXGroup", false, (0.0, 0.0), (200.0, 200.0));
+    let text = boxed_node("登录", "AXStaticText", false, (80.0, 80.0), (40.0, 40.0));
+    let button = boxed_node("登录", "AXButton", true, (60.0, 60.0), (80.0, 80.0));
+    let resolved =
+        resolve_hit_semantic(&probe, point, &[page.clone(), text.clone(), button.clone()])
+            .expect("应解析到可交互按钮");
+    assert_eq!(resolved.role, "AXButton");
+    assert_eq!(resolved.title, "登录");
+    // 同类多个可交互控件：取面积最小（最具体）
+    let big_btn = boxed_node("卡片", "AXLink", true, (0.0, 0.0), (200.0, 200.0));
+    let small_btn = boxed_node("详情", "AXButton", true, (90.0, 90.0), (20.0, 20.0));
+    let resolved = resolve_hit_semantic(&probe, point, &[big_btn, small_btn]).expect("取小按钮");
+    assert_eq!(resolved.title, "详情");
+    // 只有非可交互文本：仍解析（可读名进入确认材料），且可读名补进 title
+    let mut via_value = boxed_node("", "AXStaticText", false, (90.0, 90.0), (20.0, 20.0));
+    via_value.value = Some("删除账号".into());
+    let resolved = resolve_hit_semantic(&probe, point, &[page, via_value]).expect("退回带名文本");
+    assert_eq!(
+        resolved.title, "删除账号",
+        "可读名补进 title 供确认口径判定"
+    );
+    assert!(
+        node_needs_confirm(true, true, &resolved),
+        "补名后不可逆词表能命中「删除」"
+    );
+}
+
+#[test]
+fn resolve_hit_semantic_keeps_conservative_fallback() {
+    let probe = boxed_node("", "AXGroup", false, (0.0, 0.0), (200.0, 200.0));
+    let point = (100.0, 100.0);
+    // 不包含落点的带名控件不采纳
+    let outside = boxed_node("别处按钮", "AXButton", true, (300.0, 300.0), (50.0, 50.0));
+    assert!(
+        resolve_hit_semantic(&probe, point, &[outside]).is_none(),
+        "落点外候选不采纳"
+    );
+    // 缺位置/尺寸的节点不采纳
+    let mut no_rect = boxed_node("无几何", "AXButton", true, (0.0, 0.0), (10.0, 10.0));
+    no_rect.position = None;
+    assert!(resolve_hit_semantic(&probe, point, &[no_rect]).is_none());
+    // 有标题的非容器命中不做解析（保持原命中：不拿别的控件顶替）
+    let titled = boxed_node("按钮", "AXButton", true, (90.0, 90.0), (20.0, 20.0));
+    assert!(
+        resolve_hit_semantic(&titled, point, std::slice::from_ref(&titled)).is_none(),
+        "非无标签容器不做语义替换"
+    );
 }

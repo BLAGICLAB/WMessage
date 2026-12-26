@@ -418,6 +418,20 @@ fn complete_final<R: Runtime>(
                 return;
             }
             crate::vc::latency::mark_final(&utterance_id);
+            match resolve_voice_confirm(app, &text, false) {
+                VoiceConfirmOutcome::None => {}
+                VoiceConfirmOutcome::Answered => {
+                    crate::vc::latency::discard_utterance(&utterance_id);
+                    crate::vc::context::cancel_utterance_prefetch(&utterance_id);
+                    return;
+                }
+                VoiceConfirmOutcome::Unclear => {
+                    // 有待确认但这句话不是明确答复：按拒绝兜底落答复并打断旧轮，
+                    // 后面照常走本地停止词与派发（这句话改当新指令或停止）
+                    let _ = resolve_voice_confirm(app, &text, true);
+                    on_barge_in(app.clone(), &utterance_id);
+                }
+            }
             if try_local_stop_word(app, &text) {
                 crate::vc::latency::discard_utterance(&utterance_id);
                 crate::vc::context::cancel_utterance_prefetch(&utterance_id);
@@ -641,7 +655,148 @@ fn pending_waiter_loop<R: Runtime>(
     }
 }
 
-/// 免提中收到开口打断：只在确有在途语音回合时生效；已绑定立即停，未绑定标记绑定即停
+/// 语音确认短语解析结果
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceConfirmReply {
+    Approve,
+    Deny,
+    Unclear,
+}
+
+/// 语音确认短语白名单（`|` 分隔；归一后整句精确匹配，不做子串 / 前缀匹配）
+const VOICE_CONFIRM_APPROVE: &str = "确认|确定|允许|同意|可以|没问题|好的|好|行|继续|是的|对|允许一次|yes|ok|okay|confirm|allow|approve|sure|go ahead";
+const VOICE_CONFIRM_DENY: &str =
+    "拒绝|取消|不要|不行|不可以|不允许|不同意|算了|不用了|no|nope|cancel|deny|reject|stop";
+
+/// 整句解析语音确认答复（纯函数可测）：经 normalize_transcript 归一
+/// （小写 / 去首尾标点 / 剥客套前后缀 / 折空白）后精确匹配白名单。
+pub(crate) fn parse_voice_confirm_reply(input: &str) -> VoiceConfirmReply {
+    let s = crate::vc::fastpath::normalize_transcript(input);
+    if s.is_empty() {
+        return VoiceConfirmReply::Unclear;
+    }
+    if VOICE_CONFIRM_APPROVE.split('|').any(|p| p == s) {
+        return VoiceConfirmReply::Approve;
+    }
+    if VOICE_CONFIRM_DENY.split('|').any(|p| p == s) {
+        return VoiceConfirmReply::Deny;
+    }
+    VoiceConfirmReply::Unclear
+}
+
+/// 待确认语音请求处理结果
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceConfirmOutcome {
+    /// 当前没有待确认请求（整句与确认无关，调用方按普通语音继续）
+    None,
+    /// 已按语音答复落库（确认 / 拒绝 / 不明确兜底拒绝）
+    Answered,
+    /// 有待确认请求但这句话不是明确答复（仅免提、deny_when_unclear=false 时返回）
+    Unclear,
+}
+
+/// 该语音会话是否有待语音确认的确认请求（确认卡仍挂着）
+pub(crate) fn has_pending_voice_confirm<R: Runtime>(app: &AppHandle<R>, session_id: &str) -> bool {
+    let map = crate::db::lock::lock_or_recover(crate::app_state::confirms(app), "voice confirm");
+    map.values()
+        .any(|r| r.voice && r.session_id.as_deref() == Some(session_id))
+}
+
+/// 取该会话最早的语音待确认条目（按入表时刻）
+fn take_pending_voice_confirm<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+) -> Option<(String, crate::app_state::PendingConfirmRequest)> {
+    let mut map =
+        crate::db::lock::lock_or_recover(crate::app_state::confirms(app), "voice confirm");
+    let id = map
+        .iter()
+        .filter(|(_, r)| r.voice && r.session_id.as_deref() == Some(session_id))
+        .min_by_key(|(_, r)| r.created_at_ms)
+        .map(|(id, _)| id.clone())?;
+    map.remove(&id).map(|req| (id, req))
+}
+
+/// 把语音答复落到待确认请求上：批准恒为「仅本次」（always=false，绝不写信任
+/// 名单）；拒绝留 confirm_denied；审计 vc.confirm_voice。
+fn apply_voice_confirm<R: Runtime>(
+    app: &AppHandle<R>,
+    request_id: &str,
+    req: crate::app_state::PendingConfirmRequest,
+    approved: bool,
+    reason: &str,
+) {
+    let crate::app_state::PendingConfirmRequest {
+        tx,
+        session_id,
+        tool,
+        ..
+    } = req;
+    crate::bot::skill_confirm_result(app, approved, session_id.as_deref(), request_id);
+    if !approved {
+        crate::audit_event!(
+            app,
+            crate::audit::AuditLevel::Info,
+            "confirm_denied",
+            "id" => request_id.chars().take(8).collect::<String>(),
+            "reason" => "语音拒绝"
+        );
+    }
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.confirm_voice",
+        &[
+            ("tool", tool),
+            ("approved", approved.to_string()),
+            ("reason", reason.to_string()),
+        ],
+    );
+    if tx
+        .send(crate::bot::ConfirmReply {
+            approved,
+            always: false,
+        })
+        .is_err()
+    {
+        log::debug!(target: "voice::session", "语音确认答复送达失败：等待方已退出");
+    }
+}
+
+/// 处理一句语音对确认请求的答复。`deny_when_unclear`：句子不明确时是否按
+/// 拒绝兜底落答复（PTT 收口为 true；免提为 false——免提会先打断旧轮再按新
+/// 指令派发，由调用方以 true 再落拒绝）。
+pub(crate) fn resolve_voice_confirm<R: Runtime>(
+    app: &AppHandle<R>,
+    transcript: &str,
+    deny_when_unclear: bool,
+) -> VoiceConfirmOutcome {
+    let Some(session_id) = super::tracked_turn_session() else {
+        return VoiceConfirmOutcome::None;
+    };
+    if !has_pending_voice_confirm(app, &session_id) {
+        return VoiceConfirmOutcome::None;
+    }
+    let (approved, reason) = match parse_voice_confirm_reply(transcript) {
+        VoiceConfirmReply::Approve => (true, "voice_approve"),
+        VoiceConfirmReply::Deny => (false, "voice_deny"),
+        VoiceConfirmReply::Unclear => {
+            if !deny_when_unclear {
+                return VoiceConfirmOutcome::Unclear;
+            }
+            (false, "voice_unclear_denied")
+        }
+    };
+    let Some((request_id, req)) = take_pending_voice_confirm(app, &session_id) else {
+        return VoiceConfirmOutcome::None;
+    };
+    apply_voice_confirm(app, &request_id, req, approved, reason);
+    VoiceConfirmOutcome::Answered
+}
+
+/// 免提中收到开口打断：只在确有在途语音回合时生效；已绑定立即停，未绑定标记绑定即停。
+/// 在途回合挂着语音待确认卡时不停回合——这句话可能是语音答复（确认 / 取消），
+/// 交终稿解析处理。
 pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
     let target = {
         let mut st = lock_state();
@@ -652,6 +807,11 @@ pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
             return;
         }
         st.last_voice_at = Instant::now();
+        if let Some(sid) = super::tracked_turn_session() {
+            if has_pending_voice_confirm(&app, &sid) {
+                return;
+            }
+        }
         if let Some(reaped) = super::reap_stale_unbound_turn(Instant::now()) {
             crate::vc::latency::finish_turn(&app, &reaped, "dropped");
             return;

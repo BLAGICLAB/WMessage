@@ -685,6 +685,14 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
         }
         decision
     };
+    // 在途回合挂着语音待确认卡：本次按下是来语音答复的（确认 / 取消），
+    // 不停止回合，转为开录音；收口识别后按确认短语落答复（不明确按拒绝兜底）
+    let decision = match decision {
+        PressDecision::Stop(sid) if session::has_pending_voice_confirm(app, &sid) => {
+            PressDecision::Record
+        }
+        other => other,
+    };
     match decision {
         PressDecision::Record => {}
         PressDecision::IgnorePendingTurn => {
@@ -955,6 +963,14 @@ fn finalize_capture<R: tauri::Runtime>(
         }
     };
     crate::vc::latency::mark_final(&utterance_id);
+    // 在途回合挂着语音待确认卡：这次录音是语音答复，明确确认 / 拒绝照落，
+    // 不明确按拒绝兜底；答复消费掉本句，不建新回合也不走本地停止词
+    if session::resolve_voice_confirm(app, &transcript, true) != session::VoiceConfirmOutcome::None
+    {
+        crate::vc::latency::discard_utterance(&utterance_id);
+        finish_phase(app, &mut guard, VcPhase::Idle);
+        return;
+    }
     // 本地停止词：仅在途已绑定回合整句命中白名单时直接停止，不建新回合
     if session::try_local_stop_word(app, &transcript) {
         crate::vc::latency::discard_utterance(&utterance_id);

@@ -1373,12 +1373,9 @@ where
             };
             match sidecall {
                 Some(true) => {
-                    // 侧调已裁决：问句不再悬着，主模型后续的 Y/N 是自己的答复
+                    // 侧调已裁决：问句不再悬着，主模型后续的 Y/N 是自己的答复；
+                    // 通过不向用户外显（只注入继续提示）
                     *selfcheck_question_pending = false;
-                    emit(
-                        "bot-chat-delta",
-                        serde_json::json!({ "text": super::SELFCHECK_PASS_EMIT }),
-                    );
                     msgs.push(serde_json::json!({
                         "role": "user",
                         "content": super::SELFCHECK_PASS_HINT

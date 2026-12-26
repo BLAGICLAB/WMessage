@@ -27,7 +27,7 @@ pub(crate) fn tool_allowed_in_vc(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// 桌面组十五件 + 四件辅助工具（含转交聊天助手）放行
+    /// 桌面组十六件 + 四件辅助工具（含转交聊天助手）放行
     #[test]
     fn desktop_group_and_helpers_are_allowed() {
         for name in [
@@ -44,6 +44,7 @@ mod tests {
             "screenshot",
             "reveal_path",
             "open_url",
+            "open_app",
             "clipboard_write",
             "copy_file_to_clipboard",
             "ask_user",

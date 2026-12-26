@@ -21,10 +21,10 @@
 |---|---|---|---|
 | 6-142 | ACC-P-36 | 完整波形/60 秒收口、同热键停止、录音中关闭开关取消采集、遮蔽名单按下热键与工具层拦截复验（本轮无 voice-blocklist.json）、留痕清除复测；语音会话确认只由浮窗确认卡呈现并可操作已由 L1 覆盖，待实机复验 | 全过 |
 | 6-143 | ACC-P-37 | 设置页模型下载与失败/坏文件重试真实观察、60 秒自动收口 | 全过 |
-| 6-144 | ACC-P-38 | 系统通知横幅、ui_type 脱敏、拒绝路径、vc-confirm-resolved 直接观测、同热键/vc_stop 停止、180 秒超时；实测新发现「关闭网页」失败（VC-19）与 screenshot_unavailable（VC-20）；2026-12-25 改造补充（一）：确认窗按原因分级（需确认/高危）与「始终信任此应用」写入已由 L1 覆盖，待实机复验；改造补充（二）：语音会话确认只由语音浮窗确认卡呈现并可直接操作（不置前主窗口、不广播 bot-confirm、vc-confirm 携带完整详情与分级元数据、ui_type 原文仅确认卡可见而审计/通知/留痕脱敏、vc_pending_confirms 与 bot_pending_confirms 按呈现宿主分流）已由 L1 覆盖（bot_slash::voice_confirm_tests、pending_confirms_split_voice_and_main_hosts、VcPill/VcPillWindow/useVcPillState），待实机复验 | 全过 |
+| 6-144 | ACC-P-38 | 系统通知横幅、ui_type 脱敏、拒绝路径、vc-confirm-resolved 直接观测、同热键/vc_stop 停止、180 秒超时；实测新发现「关闭网页」失败（VC-19）与 screenshot_unavailable（VC-20）；2026-12-25 改造补充（一）：确认窗按原因分级（需确认/高危）与「始终信任此应用」写入已由 L1 覆盖，待实机复验；改造补充（二）：语音会话确认只由语音浮窗确认卡呈现并可直接操作（不置前主窗口、不广播 bot-confirm、vc-confirm 携带完整详情与分级元数据、ui_type 原文仅确认卡可见而审计/通知/留痕脱敏、vc_pending_confirms 与 bot_pending_confirms 按呈现宿主分流）已由 L1 覆盖（bot_slash::voice_confirm_tests、pending_confirms_split_voice_and_main_hosts、VcPill/VcPillWindow/useVcPillState），待实机复验；2026-12-26 语音应答确认：确认卡显示期间可用整句语音说「确认」/「取消」（免提与按住说话均可；逐句精确白名单、仅语音会话确认卡、逐次批准 always=false 不写始终信任名单；语音不明确按拒绝，审计 vc.confirm_voice、拒绝审计 confirm_denied 带 reason=语音拒绝），L1 已过（voice:: 语音确认解析/应用/免提打断让位、useVcPillState 录音期保留确认卡、VcPill 提示文案），真实麦克风与整屏 ui_mouse 确认卡语音答复待实机复验 | 全过 |
 | 6-145 | ACC-P-39 | 非法批次整批预检拒绝、仅保留末步截图、bot-ui-step 运行时观测 | 全过 |
 | 6-146 | ACC-P-40 | 真实语音轮走独立语音会话与 voiceModelId 覆盖、聊天列表隐藏与 10 分钟空闲轮换、自动标题显示 | 全过 |
-| 6-147 | ACC-P-41 | 真实语音轮调用 hand_off_to_chat 时语音浮窗确认卡（任务与是否附带上下文、不置前主窗口）与拒绝/批准两条路径、同轮第二次转交被拒、转交并在聊天后台执行、聊天列表入列与后台失败 voice.handoff_failed 观察、语音记录页浏览/删除/清空与胶囊定位跳转、非语音强调用拒绝 | 全过 |
+| 6-147 | ACC-P-41 | 真实语音轮调用 hand_off_to_chat 时语音浮窗确认卡（任务与是否附带上下文、不置前主窗口）与拒绝/批准两条路径、同轮第二次转交被拒、转交并在聊天后台执行、聊天列表入列与后台失败 voice.handoff_failed 观察、语音页浏览/删除/清空与胶囊定位跳转、非语音强调用拒绝 | 全过 |
 | 6-148 | ACC-P-42 | 真实语音说「切到 X」/「往下滚」走快车道不调模型、未命中与窗口歧义回落模型、UI 总开关未开返回 VC_UI_AUTOMATION_OFF 拒绝、落行前与执行中停止、trace 记录 | 全过 |
 | 6-149 | ACC-P-43 | 设置页选模型与探针能/不能看图（含双图 7 与 3、force 重探不显示缓存与失败保留旧缓存）、真实语音回合不能看图自动降级只用树文本与浮窗说明、探针失败降级与恢复重试、解析失败保持原行为、设置保存不丢 voice_model_id | 全过 |
 | 6-150 | ACC-P-44 | 真实语音动作后内存截图附给模型视觉核对（树有变化仍附图）、每轮 4 张超额提示与新一轮重置、批量只附终帧一张、不能看图/探针失败只提示一次、快车道不触发探针与截图、截图缩宽与不落盘（AI_Gen_Files 无新增 settle 文件）、整屏大图超 3MiB 经工具附图缩宽后模型可见 | 全过 |

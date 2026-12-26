@@ -165,12 +165,12 @@ pub(crate) fn finalize_exit(
             } else {
                 "【系统提示】自检未达预期：请检查本轮的实际结果是否真的达成预期，必要时换策略重做，然后向用户汇报。"
             };
-            emit(
-                "bot-chat-delta",
-                serde_json::json!({
-                    "text": if passed { "✅ 自检通过\n\n" } else { "⚠️ 自检未达预期\n\n" }
-                }),
-            );
+            if !passed {
+                emit(
+                    "bot-chat-delta",
+                    serde_json::json!({ "text": "⚠️ 自检未达预期\n\n" }),
+                );
+            }
             msgs.push(with_thinking(
                 serde_json::json!({ "role": "assistant", "content": final_text.clone() }),
                 thinking_blocks,

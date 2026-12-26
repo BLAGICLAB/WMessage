@@ -80,6 +80,8 @@ pub(crate) use crate::bot_desktop::{permission_gap_notice, screen_capture_permit
 pub(crate) use crate::bot_manage_file::trash_context;
 // 技能提示段与运行态：逐步执行要拼技能上下文，退出清理要判技能是不是还在跑。
 pub use crate::bot_skills::{build_skill_block, SkillRun, SkillState};
+// 确认结果回传技能运行时：语音确认与弹窗确认共用同一条收尾路径。
+pub(crate) use crate::bot_skills::skill_confirm_result;
 // 技能运行态的测试夹具：退出清理用例要造一个「在跑的技能」再验它被终止。
 #[cfg(test)]
 pub(crate) use crate::bot_skills::{

@@ -410,8 +410,8 @@ async fn core_tool_selfcheck_y_continues_to_report() {
     assert_eq!(server.request_count(), 3, "Y 应触发续跑而非终结回合");
     let joined = deltas.lock().unwrap().join("");
     assert!(
-        joined.contains("✅ 自检通过"),
-        "应发出 ✅ 视觉提示：{joined:?}"
+        !joined.contains("自检通过"),
+        "通过分支不得向用户外显「自检通过」：{joined:?}"
     );
 }
 

@@ -21,7 +21,7 @@ import {
 
 export type VcPillProps = {
   onOpenSettings: () => void;
-  /** 「在主窗口查看」：聚焦主窗口并打开语音记录页；带 sessionId 时定位到该语音会话 */
+  /** 「在主窗口查看」：聚焦主窗口并打开语音页；带 sessionId 时定位到该语音会话 */
   onOpenMain?: (sessionId?: string | null) => void;
   /** 录音中取消（vc_cancel） */
   onCancel?: () => void;
@@ -666,8 +666,11 @@ function ConfirmPanel({
           {confirm.detail || "（无详情）"}
         </pre>
       </div>
-      <p className="text-[10px] leading-4 text-[var(--t4)]">
-        60 秒无响应将自动拒绝
+      <p
+        className="text-[10px] leading-4 text-[var(--t4)]"
+        data-testid="vc-pill-confirm-hint"
+      >
+        60 秒无响应将自动拒绝 · 也可语音说「确认」或「取消」直接答复
       </p>
       {error && (
         <p
