@@ -19,7 +19,7 @@ use std::ptr::NonNull;
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
 
-use super::{NodeIdentity, UiNode, UiWindow};
+use super::{NodeIdentity, UiMouseButton, UiNode, UiRect, UiWindow};
 
 // AX 属性名：AX 头文件里是 CFSTR 常量（kAXWindowsAttribute = CFSTR("AXWindows")），
 // 绑定没导出这批常量，按字面量建等价 CFString。
@@ -29,6 +29,7 @@ const AX_TITLE: &str = "AXTitle";
 const AX_ROLE: &str = "AXRole";
 const AX_SUBROLE: &str = "AXSubrole";
 const AX_DESCRIPTION: &str = "AXDescription";
+const AX_HELP: &str = "AXHelp";
 const AX_VALUE: &str = "AXValue";
 const AX_IDENTIFIER: &str = "AXIdentifier";
 const AX_ENABLED: &str = "AXEnabled";
@@ -827,6 +828,178 @@ pub fn scroll_window(
     direction: super::UiScrollDirection,
     lines: i64,
 ) -> Result<(), String> {
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let win = resolve(window_id)?;
+    let (x, y) = point_attr(&win, AX_POSITION).ok_or("读不到窗口位置（AXPosition）")?;
+    let (w, h) = size_attr(&win, AX_SIZE).ok_or("读不到窗口尺寸（AXSize）")?;
+    scroll_at(x + w / 2.0, y + h / 2.0, direction, lines)
+}
+
+// agent 鼠标（窗口矩形 / 落点命中 / 坐标鼠标事件）
+
+/// 目标窗口当前在屏幕上的矩形（AXPosition + AXSize，全局点坐标）
+pub fn window_frame(window_id: &str) -> Result<UiRect, String> {
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let win = resolve(window_id)?;
+    let (x, y) = point_attr(&win, AX_POSITION).ok_or("读不到窗口位置（AXPosition）")?;
+    let (width, height) = size_attr(&win, AX_SIZE).ok_or("读不到窗口尺寸（AXSize）")?;
+    Ok(UiRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// AX 元素 → UiNode（窗口落点命中与整屏坐标命中共用）
+pub(super) fn node_from_element(el: &AXUIElement, id: String) -> UiNode {
+    let role = string_attr(el, AX_ROLE).unwrap_or_default();
+    let is_password = role == "AXSecureTextField"
+        || string_attr(el, AX_SUBROLE).as_deref() == Some("AXSecureTextField");
+    UiNode {
+        id,
+        role,
+        title: string_attr(el, AX_TITLE).unwrap_or_default(),
+        description: string_attr(el, AX_DESCRIPTION)
+            .or_else(|| string_attr(el, AX_HELP))
+            .unwrap_or_default(),
+        value: if is_password {
+            None
+        } else {
+            string_attr(el, AX_VALUE)
+        },
+        identifier: string_attr(el, AX_IDENTIFIER),
+        enabled: bool_attr(el, AX_ENABLED),
+        position: point_attr(el, AX_POSITION),
+        size: size_attr(el, AX_SIZE),
+        depth: 0,
+        actionable: can_press(el),
+        is_password,
+    }
+}
+
+/// 屏幕坐标点命中的控件（读不到返回 Ok(None)）
+pub fn hit_test(window_id: &str, x: f64, y: f64) -> Result<Option<UiNode>, String> {
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let r = parse_node_id(window_id)?;
+    let app_el = unsafe { AXUIElement::new_application(r.pid as libc::pid_t) };
+    let mut raw: *const AXUIElement = std::ptr::null();
+    let err =
+        unsafe { app_el.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut raw)) };
+    if err != AXError::Success || raw.is_null() {
+        return Ok(None);
+    }
+    let Some(ptr) = NonNull::new(raw.cast_mut()) else {
+        return Ok(None);
+    };
+    let el = unsafe { CFRetained::from_raw(ptr) };
+    Ok(Some(node_from_element(&el, format!("{window_id}.hit"))))
+}
+
+/// 当前鼠标位置（CGEvent 全局点坐标）
+pub fn cursor_position() -> Result<(f64, f64), String> {
+    use objc2_core_graphics::CGEvent;
+    let ev = CGEvent::new(None).ok_or("读不到当前鼠标位置")?;
+    let pt = CGEvent::location(Some(&ev));
+    Ok((pt.x, pt.y))
+}
+
+/// 按键 → (按下, 抬起, 拖拽) 的 CGEvent 类型与 CGMouseButton
+fn mouse_button_events(
+    button: UiMouseButton,
+) -> (
+    objc2_core_graphics::CGEventType,
+    objc2_core_graphics::CGEventType,
+    objc2_core_graphics::CGEventType,
+    objc2_core_graphics::CGMouseButton,
+) {
+    use objc2_core_graphics::{CGEventType as T, CGMouseButton};
+    match button {
+        UiMouseButton::Left => (
+            T::LeftMouseDown,
+            T::LeftMouseUp,
+            T::LeftMouseDragged,
+            CGMouseButton::Left,
+        ),
+        UiMouseButton::Right => (
+            T::RightMouseDown,
+            T::RightMouseUp,
+            T::RightMouseDragged,
+            CGMouseButton::Right,
+        ),
+        UiMouseButton::Middle => (
+            T::OtherMouseDown,
+            T::OtherMouseUp,
+            T::OtherMouseDragged,
+            CGMouseButton::Center,
+        ),
+    }
+}
+
+/// 发一个鼠标事件到全局 HID 事件流
+fn post_mouse_event(
+    ty: objc2_core_graphics::CGEventType,
+    x: f64,
+    y: f64,
+    button: objc2_core_graphics::CGMouseButton,
+    what: &str,
+) -> Result<(), String> {
+    use objc2_core_graphics::{CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
+    if !accessibility_trusted() {
+        return Err(crate::bot::permission_gap_notice("「辅助功能」"));
+    }
+    let source =
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("无法创建鼠标事件源")?;
+    let pt = objc2_core_foundation::CGPoint { x, y };
+    let ev = CGEvent::new_mouse_event(Some(&source), ty, pt, button)
+        .ok_or_else(|| format!("无法创建{what}事件"))?;
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+    Ok(())
+}
+
+/// 移动系统鼠标到屏幕坐标
+pub fn move_cursor_to(x: f64, y: f64) -> Result<(), String> {
+    post_mouse_event(
+        objc2_core_graphics::CGEventType::MouseMoved,
+        x,
+        y,
+        objc2_core_graphics::CGMouseButton::Left,
+        "鼠标移动",
+    )
+}
+
+/// 在屏幕坐标按下指定鼠标键
+pub fn press_button_at(button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    let (down, _, _, cg) = mouse_button_events(button);
+    post_mouse_event(down, x, y, cg, "鼠标按下")
+}
+
+/// 在屏幕坐标抬起指定鼠标键
+pub fn release_button_at(button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    let (_, up, _, cg) = mouse_button_events(button);
+    post_mouse_event(up, x, y, cg, "鼠标抬起")
+}
+
+/// 按住指定鼠标键拖到屏幕坐标
+pub fn drag_button_to(button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    let (_, _, dragged, cg) = mouse_button_events(button);
+    post_mouse_event(dragged, x, y, cg, "鼠标拖拽")
+}
+
+/// 在屏幕坐标处滚轮滚动：先把指针移到该点（滚轮事件路由给指针下的窗口），
+/// 再发滚轮事件；行数走「行」单位，正值 = 向上滚、负值 = 向下滚
+pub fn scroll_at(
+    x: f64,
+    y: f64,
+    direction: super::UiScrollDirection,
+    lines: i64,
+) -> Result<(), String> {
     use objc2_core_graphics::{
         CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
         CGMouseButton, CGScrollEventUnit,
@@ -834,19 +1007,13 @@ pub fn scroll_window(
     if !accessibility_trusted() {
         return Err(crate::bot::permission_gap_notice("「辅助功能」"));
     }
-    let win = resolve(window_id)?;
-    let (x, y) = point_attr(&win, AX_POSITION).ok_or("读不到窗口位置（AXPosition）")?;
-    let (w, h) = size_attr(&win, AX_SIZE).ok_or("读不到窗口尺寸（AXSize）")?;
-    let center = objc2_core_foundation::CGPoint {
-        x: x + w / 2.0,
-        y: y + h / 2.0,
-    };
     let source =
         CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("无法创建鼠标事件源")?;
+    let pt = objc2_core_foundation::CGPoint { x, y };
     let mv = CGEvent::new_mouse_event(
         Some(&source),
         CGEventType::MouseMoved,
-        center,
+        pt,
         CGMouseButton::Left,
     )
     .ok_or("无法创建鼠标移动事件")?;

@@ -708,15 +708,18 @@ fn run_json_export_writes_json_and_audits_success() {
         "bot_history_export",
         "聊天记录导出",
         |conn| {
-            // 闭包确实拿到可用连接（能执行查询）
-            let n: i64 = conn
-                .query_row("SELECT COUNT(*) FROM bot_messages", [], |r| r.get(0))
+            // 闭包确实拿到可用连接（能执行查询）；共享测试库会被同进程并行
+            // 用例写入会话行，不能拿 bot_messages 行数当「空库」读数——
+            // 本用例验证的是导出壳的计数透传、原子落盘与审计。
+            let tables: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
-            Ok((format!("{{\"messages\":{n}}}"), n as usize))
+            assert!(tables > 0, "测试库 schema 应已建好");
+            Ok(("{\"messages\":0}".to_string(), 0))
         },
     ))
     .unwrap();
-    assert_eq!(res, 0, "空测试库导出计数为 0");
+    assert_eq!(res, 0, "闭包计数 0 必须原样透传");
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
         "{\"messages\":0}",

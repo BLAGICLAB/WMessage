@@ -10,21 +10,44 @@ fn click_confirm_is_decided_by_app_trust_alone() {
     assert!(!click_needs_confirm(true), "信任应用免确认");
 }
 
-/// 接线守卫：ui_click 与 ui_type 都必须走统一的语音确认底线内核
-/// （可信应用里的无标题控件、Place order 等不可逆动作都不能漏确认）
+/// 接线守卫：ui_click / ui_type / ui_mouse（click 落点命中）都必须走统一的
+/// 语音确认底线内核（可信应用里的无标题控件、Place order 等不可逆动作都不能漏确认）
 #[test]
 fn ui_click_and_type_use_shared_vc_confirm_policy() {
     let src = include_str!("../bot_ui.rs");
+    let mouse = include_str!("mouse.rs");
+    let src_prod = crate::bot::test_files::prod_slice(src);
+    let mouse_prod = crate::bot::test_files::prod_slice(mouse);
+    let total = src_prod
+        .matches("node_needs_confirm(trusted, vc, &node)")
+        .count()
+        + mouse_prod
+            .matches("node_needs_confirm(trusted, vc, node)")
+            .count();
     assert_eq!(
-        src.matches("node_needs_confirm(trusted, vc, &node)")
+        total, 3,
+        "ui_click / ui_type / ui_mouse 都必须调用 vc::policy::node_needs_confirm"
+    );
+    assert_eq!(
+        src_prod
+            .matches("node_needs_confirm(trusted, vc, &node)")
             .count(),
         2,
-        "ui_click 与 ui_type 都必须调用 vc::policy::node_needs_confirm"
+        "ui_click 与 ui_type 两处调用保持不变"
     );
-    assert!(
-        !src.contains("action_is_irreversible(&crate::vc::policy::node_action_text("),
-        "不得再在内联判定里只读词表（会绕过无标题控件确认底线）"
+    assert_eq!(
+        mouse_prod
+            .matches("node_needs_confirm(trusted, vc, node)")
+            .count(),
+        1,
+        "ui_mouse 的 click 落点判定调用统一确认底线"
     );
+    for (name, text) in [("bot_ui.rs", src), ("mouse.rs", mouse)] {
+        assert!(
+            !text.contains("action_is_irreversible(&crate::vc::policy::node_action_text("),
+            "{name} 不得再在内联判定里只读词表（会绕过无标题控件确认底线）"
+        );
+    }
 }
 
 /// 信任名单判定：应用名或应用标识 trim 后字面精确比较（大小写敏感），
@@ -391,6 +414,7 @@ fn ui_tools_are_wired_into_registry() {
         "ui_key",
         "ui_scroll",
         "ui_batch",
+        "ui_mouse",
     ] {
         assert!(
             src.contains(&format!("name: \"{name}\"")),
@@ -587,6 +611,24 @@ fn confirmed_actions_restore_foreground_before_injecting() {
             "{marker} 只对确认过的动作回置前台"
         );
     }
+    let mouse = include_str!("mouse.rs");
+    let gate_at = mouse
+        .find("gate_dangerous(")
+        .expect("ui_mouse 必须经过危险动作闸");
+    let restore_at = mouse
+        .find("restore_foreground_after_confirm(")
+        .expect("ui_mouse 动作前必须回置前台");
+    let inject_at = mouse
+        .find("perform_mouse_gesture(")
+        .expect("ui_mouse 必须真正执行鼠标手势");
+    assert!(
+        gate_at < restore_at && restore_at < inject_at,
+        "ui_mouse 回置前台必须在确认闸之后、鼠标手势之前"
+    );
+    assert!(
+        mouse[..restore_at].contains("if needs_confirm"),
+        "ui_mouse 只对确认过的动作回置前台"
+    );
 }
 
 /// ui_click 的确认详情 / 成功文案用可读名：网页控件标题为空、文案在值里
@@ -665,6 +707,18 @@ fn every_ui_tool_gate_checks_blocklist_fail_closed() {
         list.contains("已隐藏"),
         "过滤掉的窗口数量必须向模型说明（避免它以为窗口不存在）"
     );
+    let mouse = include_str!("mouse.rs");
+    for anchor in [
+        "super::gate_window(app, &wid)",
+        "super::trace_shot(app, \"before\")",
+        "super::trace_shot(app, \"after\")",
+        "super::vc_action_feedback(",
+    ] {
+        assert!(
+            mouse.contains(anchor),
+            "ui_mouse 必须复用窗口 / 留痕截图 / 动作反馈的遮蔽名单拦截：缺 {anchor}"
+        );
+    }
 }
 
 /// 动作后截屏看图接线：反馈走内存直传（不落盘），模型能看图且本轮张数未用尽
@@ -708,6 +762,11 @@ fn action_feedback_is_inline_and_wired_to_actions() {
         calls >= 5,
         "activate/click/type/key/scroll 五个动作都必须接动作反馈，实际 {calls} 处"
     );
+    let mouse = include_str!("mouse.rs");
+    assert!(
+        mouse.contains("super::vc_action_feedback("),
+        "ui_mouse 的 click / drag 必须接动作反馈（move 不附截图也不耗额度）"
+    );
     let batch = include_str!("batch.rs");
     let exec = batch
         .split("async fn execute_step<R: tauri::Runtime>(")
@@ -720,6 +779,7 @@ fn action_feedback_is_inline_and_wired_to_actions() {
         "tool_ui_type",
         "tool_ui_key",
         "tool_ui_scroll",
+        "tool_ui_mouse",
     ] {
         let line = exec
             .lines()

@@ -23,6 +23,7 @@ enum BatchAction {
     UiType,
     UiKey,
     UiScroll,
+    UiMouse,
     WaitForElement,
 }
 
@@ -34,6 +35,7 @@ impl BatchAction {
             "ui_type" => Some(Self::UiType),
             "ui_key" => Some(Self::UiKey),
             "ui_scroll" => Some(Self::UiScroll),
+            "ui_mouse" => Some(Self::UiMouse),
             "wait_for_element" => Some(Self::WaitForElement),
             _ => None,
         }
@@ -46,6 +48,7 @@ impl BatchAction {
             Self::UiType => "ui_type",
             Self::UiKey => "ui_key",
             Self::UiScroll => "ui_scroll",
+            Self::UiMouse => "ui_mouse",
             Self::WaitForElement => "wait_for_element",
         }
     }
@@ -59,8 +62,117 @@ struct BatchStep {
     key: Option<String>,
     direction: Option<String>,
     lines: Option<i64>,
+    gesture: Option<String>,
+    button: Option<String>,
+    count: Option<i64>,
+    x: Option<f64>,
+    y: Option<f64>,
+    to_x: Option<f64>,
+    to_y: Option<f64>,
     query: Option<String>,
     timeout_ms: Option<i64>,
+}
+
+/// 预检 ui_mouse 步骤：手势 / 坐标 / 按键 / 连击 / 终点 / 滚轮参数
+fn parse_ui_mouse_step(
+    n: usize,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    step: &mut BatchStep,
+) -> Result<(), String> {
+    let field = |name: &str| -> Option<String> {
+        obj.get(name)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let raw_gesture = field("gesture").ok_or_else(|| {
+        format!("ui_batch 第 {n} 步（ui_mouse）缺少 gesture 参数（move / click / drag / scroll）")
+    })?;
+    let gesture = crate::ui::parse_mouse_gesture(&raw_gesture).ok_or_else(|| {
+        format!(
+            "ui_batch 第 {n} 步（ui_mouse）的 gesture「{raw_gesture}」不支持：只接受 move / click / drag / scroll"
+        )
+    })?;
+    let x = obj.get("x").and_then(|v| v.as_f64()).ok_or_else(|| {
+        format!("ui_batch 第 {n} 步（ui_mouse）缺少 x 参数（归一化坐标，窗口内或整屏，0-1000）")
+    })?;
+    let y = obj.get("y").and_then(|v| v.as_f64()).ok_or_else(|| {
+        format!("ui_batch 第 {n} 步（ui_mouse）缺少 y 参数（归一化坐标，窗口内或整屏，0-1000）")
+    })?;
+    crate::ui::validate_normalized_point(x, y)
+        .map_err(|e| format!("ui_batch 第 {n} 步（ui_mouse）{e}"))?;
+    let button = match obj.get("button") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(val) => {
+            let raw = val.as_str().unwrap_or("");
+            let parsed = crate::ui::parse_mouse_button(raw).ok_or_else(|| {
+                format!(
+                    "ui_batch 第 {n} 步（ui_mouse）的 button「{}」不支持：只接受 left / right / middle",
+                    raw.trim()
+                )
+            })?;
+            Some(parsed.as_str().to_string())
+        }
+    };
+    let count = match obj.get("count") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(val) => {
+            let n = val.as_i64().ok_or_else(|| {
+                format!("ui_batch 第 {n} 步（ui_mouse）的 count 必须是 1-3 的整数")
+            })?;
+            if !(1..=3).contains(&n) {
+                return Err(format!(
+                    "ui_batch 第 {n} 步（ui_mouse）的 count 超出范围（{n}）：只接受 1-3"
+                ));
+            }
+            Some(n)
+        }
+    };
+    let (to_x, to_y) = if gesture == crate::ui::UiMouseGesture::Drag {
+        let to_x = obj
+            .get("toX")
+            .and_then(|v| v.as_f64())
+            .ok_or_else(|| {
+                format!(
+                    "ui_batch 第 {n} 步（ui_mouse）的 drag 缺少 toX 参数（终点归一化坐标，窗口内或整屏，0-1000）"
+                )
+            })?;
+        let to_y = obj
+            .get("toY")
+            .and_then(|v| v.as_f64())
+            .ok_or_else(|| {
+                format!(
+                    "ui_batch 第 {n} 步（ui_mouse）的 drag 缺少 toY 参数（终点归一化坐标，窗口内或整屏，0-1000）"
+                )
+            })?;
+        crate::ui::validate_normalized_point(to_x, to_y)
+            .map_err(|e| format!("ui_batch 第 {n} 步（ui_mouse）拖动终点{e}"))?;
+        (Some(to_x), Some(to_y))
+    } else {
+        (None, None)
+    };
+    if gesture == crate::ui::UiMouseGesture::Scroll {
+        let raw_dir = field("direction").ok_or_else(|| {
+            format!("ui_batch 第 {n} 步（ui_mouse）的 scroll 缺少 direction 参数（up / down）")
+        })?;
+        let dir = raw_dir.to_ascii_lowercase();
+        if dir != "up" && dir != "down" {
+            return Err(format!(
+                "ui_batch 第 {n} 步（ui_mouse）的 direction 只接受 up（上滚）或 down（下滚），收到「{raw_dir}」"
+            ));
+        }
+        step.direction = Some(dir);
+        step.lines = obj.get("lines").and_then(|x| x.as_i64());
+    }
+    step.gesture = Some(gesture.as_str().to_string());
+    step.button = button;
+    step.count = count;
+    step.x = Some(x);
+    step.y = Some(y);
+    step.to_x = to_x;
+    step.to_y = to_y;
+    Ok(())
 }
 
 /// 全量预检：任何一步参数不合法整批拒绝、零执行。
@@ -100,7 +212,7 @@ fn parse_steps(args: &str) -> Result<Vec<BatchStep>, String> {
             .trim();
         let action = BatchAction::parse(action_raw).ok_or_else(|| {
             format!(
-                "ui_batch 第 {n} 步的 action「{action_raw}」不支持：只接受 activate_window / ui_click / ui_type / ui_key / ui_scroll / wait_for_element；list_windows / ui_inspect / screenshot 是观察步骤，留在批次外用"
+                "ui_batch 第 {n} 步的 action「{action_raw}」不支持：只接受 activate_window / ui_click / ui_type / ui_key / ui_scroll / ui_mouse / wait_for_element；list_windows / ui_inspect / screenshot 是观察步骤，留在批次外用"
             )
         })?;
         let step_window = obj
@@ -108,16 +220,23 @@ fn parse_steps(args: &str) -> Result<Vec<BatchStep>, String> {
             .and_then(|x| x.as_str())
             .map(str::trim)
             .unwrap_or("");
-        let window_id = if step_window.is_empty() {
-            top_window.clone()
+        let raw_window = if step_window.is_empty() {
+            top_window.as_str()
         } else {
-            step_window.to_string()
+            step_window
         };
-        if window_id.is_empty() {
-            return Err(format!(
-                "ui_batch 第 {n} 步缺少 windowId（顶层 windowId 也没给）：先用 list_windows 拿窗口 id"
-            ));
-        }
+        let is_screen_mode = raw_window.is_empty() || raw_window.eq_ignore_ascii_case("screen");
+        let window_id = if is_screen_mode {
+            if action != BatchAction::UiMouse {
+                return Err(format!(
+                    "ui_batch 第 {n} 步（{}）缺少可用 windowId：整屏坐标模式只支持 ui_mouse 步骤，先用 list_windows 拿窗口 id",
+                    action.name()
+                ));
+            }
+            String::new()
+        } else {
+            raw_window.to_string()
+        };
         let field = |name: &str| -> Option<String> {
             obj.get(name)
                 .and_then(|x| x.as_str())
@@ -133,6 +252,13 @@ fn parse_steps(args: &str) -> Result<Vec<BatchStep>, String> {
             key: None,
             direction: None,
             lines: None,
+            gesture: None,
+            button: None,
+            count: None,
+            x: None,
+            y: None,
+            to_x: None,
+            to_y: None,
             query: None,
             timeout_ms: None,
         };
@@ -189,6 +315,9 @@ fn parse_steps(args: &str) -> Result<Vec<BatchStep>, String> {
                 step.direction = Some(dir);
                 step.lines = obj.get("lines").and_then(|x| x.as_i64());
             }
+            BatchAction::UiMouse => {
+                parse_ui_mouse_step(n, obj, &mut step)?;
+            }
             BatchAction::WaitForElement => {
                 step.query = Some(field("query").ok_or_else(|| {
                     format!(
@@ -206,7 +335,9 @@ fn parse_steps(args: &str) -> Result<Vec<BatchStep>, String> {
 /// 单步 → 对应单工具的入参 JSON（预检后的归一化值，windowId 已补全）
 fn step_args(step: &BatchStep) -> String {
     let mut v = serde_json::Map::new();
-    v.insert("windowId".into(), serde_json::json!(step.window_id));
+    if !step.window_id.is_empty() {
+        v.insert("windowId".into(), serde_json::json!(step.window_id));
+    }
     match step.action {
         BatchAction::ActivateWindow => {}
         BatchAction::UiClick => {
@@ -236,6 +367,32 @@ fn step_args(step: &BatchStep) -> String {
                 "direction".into(),
                 serde_json::json!(step.direction.as_deref().unwrap_or_default()),
             );
+            if let Some(lines) = step.lines {
+                v.insert("lines".into(), serde_json::json!(lines));
+            }
+        }
+        BatchAction::UiMouse => {
+            v.insert(
+                "gesture".into(),
+                serde_json::json!(step.gesture.as_deref().unwrap_or_default()),
+            );
+            v.insert("x".into(), serde_json::json!(step.x.unwrap_or(0.0)));
+            v.insert("y".into(), serde_json::json!(step.y.unwrap_or(0.0)));
+            if let Some(button) = step.button.as_deref() {
+                v.insert("button".into(), serde_json::json!(button));
+            }
+            if let Some(count) = step.count {
+                v.insert("count".into(), serde_json::json!(count));
+            }
+            if let Some(to_x) = step.to_x {
+                v.insert("toX".into(), serde_json::json!(to_x));
+            }
+            if let Some(to_y) = step.to_y {
+                v.insert("toY".into(), serde_json::json!(to_y));
+            }
+            if let Some(direction) = step.direction.as_deref() {
+                v.insert("direction".into(), serde_json::json!(direction));
+            }
             if let Some(lines) = step.lines {
                 v.insert("lines".into(), serde_json::json!(lines));
             }
@@ -275,6 +432,9 @@ async fn execute_step<R: tauri::Runtime>(
         BatchAction::UiKey => super::tool_ui_key(app, &args, interactive, session_id, false).await,
         BatchAction::UiScroll => {
             super::tool_ui_scroll(app, &args, interactive, session_id, false).await
+        }
+        BatchAction::UiMouse => {
+            super::tool_ui_mouse(app, &args, interactive, session_id, false).await
         }
         BatchAction::WaitForElement => super::tool_wait_for_element(app, &args).await,
     }
@@ -460,7 +620,11 @@ pub async fn tool_ui_batch<R: tauri::Runtime>(
             }
         }
         if res.status.is_success() {
-            last_ok_window = Some(step.window_id.clone());
+            last_ok_window = if step.window_id.is_empty() {
+                None
+            } else {
+                Some(step.window_id.clone())
+            };
         }
         outcomes.push(outcome);
         if !res.status.is_success() {
@@ -591,6 +755,42 @@ mod tests {
             "direction",
         );
         assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"wheel","x":1,"y":1}]}"#,
+            "gesture",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"click","x":1}]}"#,
+            "y",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"drag","x":1,"y":1}]}"#,
+            "toX",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"move","x":1001,"y":1}]}"#,
+            "0-1000",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"drag","x":1,"y":1,"toX":100,"toY":-1}]}"#,
+            "0-1000",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"click","button":"back","x":1,"y":1}]}"#,
+            "button",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"click","count":4,"x":1,"y":1}]}"#,
+            "count",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"scroll","x":1,"y":1}]}"#,
+            "direction",
+        );
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_mouse","gesture":"scroll","direction":"left","x":1,"y":1}]}"#,
+            "direction",
+        );
+        assert_preflight_err(
             r#"{"windowId":"w1","steps":[{"action":"wait_for_element"}]}"#,
             "query",
         );
@@ -599,6 +799,44 @@ mod tests {
             r#"{"windowId":"w1","steps":[{"action":"activate_window"},{"action":"ui_click"}]}"#,
             "第 2 步",
         );
+    }
+
+    #[test]
+    fn preflight_allows_screen_mode_for_ui_mouse_only() {
+        let steps = parse_steps(
+            r#"{
+              "steps": [
+                {"action": "ui_mouse", "gesture": "click", "x": 990, "y": 30},
+                {"action": "ui_mouse", "windowId": "screen", "gesture": "move", "x": 500, "y": 500}
+              ]
+            }"#,
+        )
+        .expect("ui_mouse 不传 windowId 或传 screen 走整屏坐标模式");
+        assert!(steps.iter().all(|s| s.window_id.is_empty()));
+        let args: serde_json::Value =
+            serde_json::from_str(&step_args(&steps[0])).expect("步骤参数必须是合法 JSON");
+        assert!(
+            args.get("windowId").is_none(),
+            "整屏模式步骤参数不得带 windowId：{args}"
+        );
+        assert_eq!(args["gesture"], "click");
+        assert_eq!(args["x"].as_f64(), Some(990.0));
+        assert_preflight_err(
+            r#"{"windowId":"w1","steps":[{"action":"ui_click","windowId":"screen","target":"发送"}]}"#,
+            "windowId",
+        );
+        let mixed = parse_steps(
+            r#"{
+              "windowId": "w-top",
+              "steps": [
+                {"action": "ui_click", "target": "发送"},
+                {"action": "ui_mouse", "windowId": "screen", "gesture": "click", "x": 990, "y": 30}
+              ]
+            }"#,
+        )
+        .expect("整屏步骤可与窗口步骤混在同一批");
+        assert_eq!(mixed[0].window_id, "w-top");
+        assert!(mixed[1].window_id.is_empty());
     }
 
     #[test]
@@ -611,12 +849,15 @@ mod tests {
                 {"action": "ui_type", "windowId": "w-2", "target": "搜索", "text": "你好"},
                 {"action": "ui_scroll", "direction": "Down", "lines": 7},
                 {"action": "ui_key", "key": "Enter"},
+                {"action": "ui_mouse", "gesture": "Drag", "x": 100, "y": 200, "toX": 800, "toY": 600, "button": "right"},
+                {"action": "ui_mouse", "gesture": "Click", "button": "Right", "count": 2, "x": 10, "y": 20},
+                {"action": "ui_mouse", "gesture": "scroll", "direction": "up", "lines": 6, "x": 50, "y": 60},
                 {"action": "wait_for_element", "query": "发送", "timeoutMs": 1200}
               ]
             }"#,
         )
         .expect("合法批次必须通过预检");
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 8);
         assert_eq!(steps[0].window_id, "w-top", "顶层 windowId 供整批复用");
         assert_eq!(steps[1].window_id, "w-2", "步骤内 windowId 覆盖顶层");
         let typed: serde_json::Value =
@@ -628,8 +869,26 @@ mod tests {
             serde_json::from_str(&step_args(&steps[2])).expect("步骤参数必须是合法 JSON");
         assert_eq!(scrolled["direction"], "down");
         assert_eq!(scrolled["lines"], 7);
-        let waited: serde_json::Value =
+        let mouse: serde_json::Value =
             serde_json::from_str(&step_args(&steps[4])).expect("步骤参数必须是合法 JSON");
+        assert_eq!(mouse["gesture"], "drag");
+        assert_eq!(mouse["button"], "right");
+        assert_eq!(mouse["x"].as_f64(), Some(100.0));
+        assert_eq!(mouse["y"].as_f64(), Some(200.0));
+        assert_eq!(mouse["toX"].as_f64(), Some(800.0));
+        assert_eq!(mouse["toY"].as_f64(), Some(600.0));
+        let right_click: serde_json::Value =
+            serde_json::from_str(&step_args(&steps[5])).expect("步骤参数必须是合法 JSON");
+        assert_eq!(right_click["gesture"], "click");
+        assert_eq!(right_click["button"], "right");
+        assert_eq!(right_click["count"], 2);
+        let mouse_scroll: serde_json::Value =
+            serde_json::from_str(&step_args(&steps[6])).expect("步骤参数必须是合法 JSON");
+        assert_eq!(mouse_scroll["gesture"], "scroll");
+        assert_eq!(mouse_scroll["direction"], "up");
+        assert_eq!(mouse_scroll["lines"], 6);
+        let waited: serde_json::Value =
+            serde_json::from_str(&step_args(&steps[7])).expect("步骤参数必须是合法 JSON");
         assert_eq!(waited["timeoutMs"], 1200);
     }
 
@@ -663,6 +922,7 @@ mod tests {
             "ui_type",
             "ui_key",
             "ui_scroll",
+            "ui_mouse",
             "wait_for_element",
         ] {
             assert!(
@@ -670,10 +930,76 @@ mod tests {
                 "schema 缺动作 {name}"
             );
         }
+        for field in [
+            "gesture",
+            "x",
+            "y",
+            "toX",
+            "toY",
+            "button",
+            "count",
+            "direction",
+            "lines",
+        ] {
+            assert!(
+                params["properties"]["steps"]["items"]["properties"]
+                    .get(field)
+                    .is_some(),
+                "schema 缺 ui_mouse 参数 {field}"
+            );
+        }
+        assert_eq!(
+            params["properties"]["steps"]["items"]["properties"]["gesture"]["enum"],
+            serde_json::json!(["move", "click", "drag", "scroll"])
+        );
         assert!(
             !actions.iter().any(|a| a.as_str() == Some("ui_inspect")),
             "观察类工具不得进批次"
         );
+    }
+
+    #[test]
+    fn ui_mouse_schema_and_registry_match_mouse_contract() {
+        let def = crate::bot::registry::tools_index()
+            .get("ui_mouse")
+            .expect("ui_mouse 必须登记进 TOOLS_TABLE");
+        assert!(
+            def.mutating,
+            "ui_mouse 的 click / drag 有真实副作用，必须是变更类"
+        );
+        for claim in ["已移动", "已点击", "已拖动"] {
+            assert!(
+                def.claims_patterns.contains(&claim),
+                "ui_mouse 成功话术 {claim} 必须能对上凭证"
+            );
+        }
+        let schema: serde_json::Value =
+            serde_json::from_str(def.schema).expect("ui_mouse schema 必须是合法 JSON");
+        assert_eq!(schema["function"]["name"], "ui_mouse");
+        let params = &schema["function"]["parameters"];
+        assert_eq!(
+            params["required"],
+            serde_json::json!(["gesture", "x", "y"]),
+            "windowId 改为可选：不传或传 screen 走整屏坐标模式"
+        );
+        assert_eq!(
+            params["properties"]["gesture"]["enum"],
+            serde_json::json!(["move", "click", "drag", "scroll"])
+        );
+        assert_eq!(
+            params["properties"]["button"]["enum"],
+            serde_json::json!(["left", "right", "middle"])
+        );
+        for field in ["button", "count", "direction", "lines"] {
+            assert!(
+                params["properties"].get(field).is_some(),
+                "ui_mouse schema 缺参数 {field}"
+            );
+        }
+        let desc = schema["function"]["description"].as_str().unwrap_or("");
+        for anchor in ["右键", "双击", "滚动"] {
+            assert!(desc.contains(anchor), "ui_mouse 描述缺能力说明 {anchor}");
+        }
     }
 
     #[test]

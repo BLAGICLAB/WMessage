@@ -30,7 +30,7 @@ type BotConfirmPayload = {
   detail: string;
   kind: string; // "danger" | "file_access" | ...
   sessionId: string | null;
-  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / generic_danger */
+  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / screen_target / generic_danger */
   reason?: string;
   /** 分级：high = 高危；normal = 普通需确认（缺失按历史 danger 当 high） */
   severity?: string;
@@ -57,6 +57,8 @@ function reasonLabel(reason?: string): string {
       return "语音会话：不可逆动作";
     case "enter_key":
       return "语音会话：回车等于确认 / 发送";
+    case "screen_target":
+      return "整屏坐标（窗口外目标）操作";
     case "generic_danger":
       return "危险操作";
     default:

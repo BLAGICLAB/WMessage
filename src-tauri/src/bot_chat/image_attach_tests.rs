@@ -73,6 +73,52 @@ fn oversized_image_never_read_into_memory() {
 }
 
 #[test]
+fn tool_image_part_downscales_oversized_screenshot() {
+    use base64::Engine as _;
+    // 整屏截图常超过单图上限：工具附图路径要缩到上限内，不能静默跳过
+    let (w, h) = (1200u32, 800u32);
+    let mut state = 0x9E37_79B9u32;
+    let img = image::RgbaImage::from_fn(w, h, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba([state as u8, (state >> 8) as u8, (state >> 16) as u8, 255])
+    });
+    let mut cur = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+    let raw = cur.into_inner();
+    assert!(raw.len() > super::MAX_IMAGE_BYTES, "造图必须超过单图上限");
+    let dir = std::env::temp_dir().join(format!("wm_img_scale_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("screen.png");
+    std::fs::write(&p, &raw).unwrap();
+    assert!(
+        super::media::image_part_from_file(&p).is_none(),
+        "原样读取仍按上限拒绝（附件口径不变）"
+    );
+    let part =
+        super::media::tool_image_part_from_file(&p).expect("超限截图必须缩到上限内并附给模型");
+    assert_eq!(part["type"], "image_url");
+    let url = part["image_url"]["url"].as_str().unwrap();
+    let b64 = url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or_else(|| panic!("url 应为 PNG data URL：{url}"));
+    let bytes = B64.decode(b64).expect("base64 应可解码");
+    assert!(
+        bytes.len() <= super::MAX_IMAGE_BYTES,
+        "缩图后 {} 字节必须不超过上限",
+        bytes.len()
+    );
+    let dim = image::load_from_memory(&bytes).expect("缩图仍是合法 PNG");
+    assert!(dim.width() <= 1280);
+    let txt = dir.join("note.txt");
+    std::fs::write(&txt, b"hello").unwrap();
+    assert!(super::media::tool_image_part_from_file(&txt).is_none());
+    assert!(super::media::tool_image_part_from_file(&dir.join("missing.png")).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn png_bytes_part_checks_bounds_and_builds_data_url() {
     assert!(
         super::media::image_part_from_png_bytes(&[]).is_none(),

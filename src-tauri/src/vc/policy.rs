@@ -100,6 +100,8 @@ pub const CONFIRM_REASON_UNTITLED_CONTROL: &str = "untitled_control";
 pub const CONFIRM_REASON_IRREVERSIBLE_ACTION: &str = "irreversible_action";
 /// 确认原因：语音会话里的回车键
 pub const CONFIRM_REASON_ENTER_KEY: &str = "enter_key";
+/// 确认原因：整屏坐标（桌面 / 菜单栏 / Dock 等窗口外目标）操作
+pub const CONFIRM_REASON_SCREEN_TARGET: &str = "screen_target";
 /// 确认原因：其它危险操作（删除任务 / 装技能 / 覆盖文件等）
 pub const CONFIRM_REASON_GENERIC_DANGER: &str = "generic_danger";
 

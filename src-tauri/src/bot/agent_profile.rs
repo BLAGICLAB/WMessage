@@ -141,6 +141,7 @@ mod tests {
         for name in [
             "ui_click",
             "ui_batch",
+            "ui_mouse",
             "ui_key",
             "ask_user",
             "activate_tools",

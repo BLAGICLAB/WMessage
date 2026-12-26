@@ -4,6 +4,7 @@
 //! - 本模块：跨平台数据模型 + 总开关（flag 文件）+ 平台分发；
 //! - `ui/macos.rs`：AX（Accessibility）读 UI 树 + CGEvent 注入；
 //! - `ui/windows.rs`：UIAutomation 读控件树 + SendInput 注入；
+//! - `ui/mouse.rs`：agent 鼠标的坐标换算 / 缓动路径 / 整屏命中 / 平台鼠标手势分发；
 //! - `bot_ui.rs`：机器人工具层 + 安全闸。
 //!
 //! **默认关闭**：设置页开关打开前，所有工具直接拒绝执行。开关 = flag 文件
@@ -26,8 +27,17 @@ use crate::error::{CommandError, CommandResult};
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod mouse;
 #[cfg(windows)]
 mod windows;
+
+pub use mouse::{
+    cursor_position, drag_button_to, ease_path, hit_test, move_cursor_to,
+    normalized_point_to_screen, parse_mouse_button, parse_mouse_gesture, press_button_at,
+    primary_screen_frame, release_button_at, screen_hit_test, scroll_at, validate_normalized_point,
+    window_frame, ScreenHit, UiMouseButton, UiMouseGesture, UiRect, MOUSE_DRAG_STEPS,
+    MOUSE_MOVE_STEPS, MOUSE_STEP_DELAY_MS,
+};
 
 /// 本进程是否已获辅助功能权限（首启检查卡用；非 macOS 恒 true——无对应授权体系）
 #[cfg(target_os = "macos")]
@@ -838,6 +848,7 @@ mod tests {
             "wait_for_element",
             "ui_key",
             "ui_scroll",
+            "ui_mouse",
         ] {
             assert!(
                 src.contains(&format!("name: \"{name}\"")),
@@ -1077,6 +1088,16 @@ mod tests {
             fn_body(src, "pub fn list_windows(").contains("without_own_windows("),
             "list_windows 必须把本进程自己的窗口剔掉"
         );
+        let mouse_src = include_str!("mouse.rs");
+        for (name, marker) in [
+            ("window_frame", "pub fn window_frame("),
+            ("hit_test", "pub fn hit_test("),
+        ] {
+            assert!(
+                fn_body(mouse_src, marker).contains("reject_own_window("),
+                "{name} 必须调 reject_own_window"
+            );
+        }
     }
 
     /// 开关变更必须留审计事件：事后要查得到「UI 自动化是什么时候被谁打开的」

@@ -921,6 +921,40 @@ describe("VcPill", () => {
     await screen.findByRole("region", { name: "语音操控：处理中" });
   });
 
+  it("浮窗确认卡：整屏坐标目标展示触发原因且无始终信任", async () => {
+    const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    enterWorking();
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    act(() =>
+      emit("vc-confirm", {
+        id: "c-screen",
+        tool: "ui_mouse",
+        detail: "在整屏坐标（窗口外目标）里点击坐标 (960, 30)",
+        kind: "danger",
+        reason: "screen_target",
+        severity: "normal",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(
+      within(card).getByText("触发原因：整屏坐标（窗口外目标）操作"),
+    ).toBeInTheDocument();
+    expect(
+      within(card).queryByRole("button", { name: /始终信任/ }),
+    ).toBeNull();
+  });
+
   it("浮窗确认卡：文件访问三选一（拒绝 / 始终允许该目录 / 允许一次）", async () => {
     const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
     render(

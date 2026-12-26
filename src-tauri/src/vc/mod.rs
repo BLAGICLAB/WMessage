@@ -372,5 +372,12 @@ mod tests {
                 "{marker} 的函数体必须消费语音会话改动类动作预算"
             );
         }
+        // 坐标级鼠标在 click / drag 也有真实副作用，同样必须计入改动预算
+        let mouse = include_str!("../bot_ui/mouse.rs");
+        let mouse_prod = crate::bot::test_files::prod_slice(mouse);
+        assert!(
+            mouse_prod.contains("consume_mutating(session_id)"),
+            "ui_mouse 的 click / drag 必须消费语音会话改动类动作预算"
+        );
     }
 }

@@ -10,7 +10,7 @@
 //! ——高权限进程（如以管理员运行的程序）不会被注入，这是 Windows 的硬限制。
 
 use windows::core::GUID;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
@@ -26,17 +26,18 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_TAB, VK_UP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
+    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, GetWindowRect, SetCursorPos, SetForegroundWindow, ShowWindow,
+    GetCursorPos, GetSystemMetrics, GetWindowRect, SetCursorPos, SetForegroundWindow, ShowWindow,
     PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_RESTORE,
 };
 
-use super::{NodeIdentity, UiNode, UiWindow};
+use super::{NodeIdentity, ScreenHit, UiMouseButton, UiNode, UiRect, UiWindow};
 
 /// UIAutomation 的 CLSID / IID（系统固定值）
 const CLSID_UIAUTOMATION: GUID = GUID::from_u128(0xFF48DBA4_60EF_4201_AA87_54103EEF594E);
@@ -578,6 +579,205 @@ pub fn scroll_window(
     if unsafe { SetCursorPos(cx, cy) }.is_err() {
         return Err("无法移动光标到窗口中心".to_string());
     }
+    // WHEEL_DELTA = 120（滚轮一行 / 齿的标准增量）
+    let amount: i32 = (lines.clamp(1, 30) * 120) as i32;
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: match direction {
+                    // mouseData 字段是 DWORD（u32），滚轮增量按有符号解释——负值
+                    // 经补码重解释，与 Win32 文档口径一致
+                    super::UiScrollDirection::Up => amount as u32,
+                    super::UiScrollDirection::Down => (-amount) as u32,
+                },
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    if sent != 1 {
+        return Err(format!(
+            "注入滚轮失败（SendInput 只发出 {sent}/1 条——多半是被 UIPI 拦了：目标程序权限更高）"
+        ));
+    }
+    Ok(())
+}
+
+// agent 鼠标（窗口矩形 / 落点命中 / 坐标鼠标事件）
+
+/// 目标窗口当前在屏幕上的矩形（GetWindowRect，物理像素）
+pub fn window_frame(window_id: &str) -> Result<UiRect, String> {
+    let hwnd = parse_hwnd(window_id)?;
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }
+        .map_err(|e| format!("读不到窗口位置（窗口已关闭？）：{e}"))?;
+    Ok(UiRect {
+        x: rect.left as f64,
+        y: rect.top as f64,
+        width: (rect.right - rect.left) as f64,
+        height: (rect.bottom - rect.top) as f64,
+    })
+}
+
+/// UIA 元素 → UiNode（窗口落点命中与整屏坐标命中共用）
+fn node_from_element(el: &IUIAutomationElement, id: String) -> UiNode {
+    let rect = unsafe { el.CurrentBoundingRectangle() }.ok();
+    let is_password = unsafe { el.CurrentIsPassword() }
+        .ok()
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+    UiNode {
+        id,
+        role: bstr_text(unsafe { el.CurrentLocalizedControlType() }),
+        title: bstr_text(unsafe { el.CurrentName() }),
+        description: bstr_text(unsafe { el.CurrentHelpText() }),
+        value: if is_password { None } else { value_of(el) },
+        identifier: Some(bstr_text(unsafe { el.CurrentAutomationId() })).filter(|s| !s.is_empty()),
+        enabled: unsafe { el.CurrentIsEnabled() }.ok().map(|b| b.as_bool()),
+        position: rect.map(|r| (r.left as f64, r.top as f64)),
+        size: rect.map(|r| ((r.right - r.left) as f64, (r.bottom - r.top) as f64)),
+        depth: 0,
+        actionable: supports_invoke(el),
+        is_password,
+    }
+}
+
+/// 屏幕坐标点命中的控件（读不到返回 Ok(None)）
+pub fn hit_test(window_id: &str, x: f64, y: f64) -> Result<Option<UiNode>, String> {
+    let _hwnd = parse_hwnd(window_id)?;
+    let _com = ComGuard::new()?;
+    let auto = automation()?;
+    let point = POINT {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    };
+    let el = match unsafe { auto.ElementFromPoint(point) } {
+        Ok(el) => el,
+        Err(_) => return Ok(None),
+    };
+    Ok(Some(node_from_element(&el, format!("{window_id}.hit"))))
+}
+
+/// 整屏矩形（虚拟桌面，物理像素；与整屏截图的 VirtualScreen 同口径）
+pub fn primary_screen_frame() -> Result<UiRect, String> {
+    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) } as f64;
+    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) } as f64;
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) } as f64;
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) } as f64;
+    if width <= 0.0 || height <= 0.0 {
+        return Err("读不到虚拟桌面尺寸".into());
+    }
+    Ok(UiRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// 整屏坐标点命中的控件与所属应用（系统级命中；读不到返回 Err 由调用方 fail-closed）
+pub fn screen_hit_test(x: f64, y: f64) -> Result<Option<ScreenHit>, String> {
+    let _com = ComGuard::new()?;
+    let auto = automation()?;
+    let point = POINT {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    };
+    let el = unsafe { auto.ElementFromPoint(point) }
+        .map_err(|e| format!("整屏坐标命中读取失败：{e}"))?;
+    let pid = unsafe { el.CurrentProcessId() }.unwrap_or(0);
+    if pid <= 0 {
+        return Err("整屏坐标命中读不到所属进程".into());
+    }
+    let node = node_from_element(&el, format!("screen.{pid}.hit"));
+    Ok(Some(ScreenHit {
+        node,
+        pid: pid as i32,
+        app: pid_to_app_name(pid as i32),
+    }))
+}
+
+/// 当前鼠标位置（屏幕物理像素）
+pub fn cursor_position() -> Result<(f64, f64), String> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.map_err(|e| format!("读不到当前鼠标位置：{e}"))?;
+    Ok((pt.x as f64, pt.y as f64))
+}
+
+/// 发一个带绝对坐标的鼠标事件（虚拟桌面坐标换算成 0-65535 归一化值）
+fn send_mouse_flag_at(x: f64, y: f64, flag: MOUSE_EVENT_FLAGS, what: &str) -> Result<(), String> {
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) } as f64;
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) } as f64;
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) } as f64;
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) } as f64;
+    let (sx, sy) = super::pixels_to_normalized_absolute(x, y, vx, vy, vw, vh)
+        .ok_or_else(|| format!("鼠标落点（{x:.0}, {y:.0}）不在当前虚拟桌面范围内，已放弃{what}"))?;
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: sx,
+                dy: sy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | flag,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    if sent != 1 {
+        return Err(format!(
+            "注入{what}失败（SendInput 只发出 {sent}/1 条——多半是被 UIPI 拦了：目标程序权限更高）"
+        ));
+    }
+    Ok(())
+}
+
+/// 移动系统鼠标到屏幕坐标
+pub fn move_cursor_to(x: f64, y: f64) -> Result<(), String> {
+    send_mouse_flag_at(x, y, MOUSEEVENTF_MOVE, "鼠标移动")
+}
+
+/// 按键 → (按下, 抬起) 的 SendInput 鼠标事件标志
+fn mouse_button_flags(button: UiMouseButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    match button {
+        UiMouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        UiMouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        UiMouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }
+}
+
+/// 在屏幕坐标按下指定鼠标键
+pub fn press_button_at(button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    let (down, _) = mouse_button_flags(button);
+    send_mouse_flag_at(x, y, down, "鼠标按下")
+}
+
+/// 在屏幕坐标抬起指定鼠标键
+pub fn release_button_at(button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    let (_, up) = mouse_button_flags(button);
+    send_mouse_flag_at(x, y, up, "鼠标抬起")
+}
+
+/// 按住指定鼠标键拖到屏幕坐标（移动事件沿用当前按下的键位状态）
+pub fn drag_button_to(_button: UiMouseButton, x: f64, y: f64) -> Result<(), String> {
+    send_mouse_flag_at(x, y, MOUSEEVENTF_MOVE, "鼠标拖拽")
+}
+
+/// 在屏幕坐标处滚轮滚动：先把指针移到该点，再发滚轮输入
+pub fn scroll_at(
+    x: f64,
+    y: f64,
+    direction: super::UiScrollDirection,
+    lines: i64,
+) -> Result<(), String> {
+    send_mouse_flag_at(x, y, MOUSEEVENTF_MOVE, "滚轮定位")?;
     // WHEEL_DELTA = 120（滚轮一行 / 齿的标准增量）
     let amount: i32 = (lines.clamp(1, 30) * 120) as i32;
     let input = INPUT {

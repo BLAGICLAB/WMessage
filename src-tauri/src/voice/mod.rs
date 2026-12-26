@@ -27,6 +27,7 @@ use tauri::{AppHandle, Emitter};
 use crate::error::{CommandError, CommandResult};
 mod asr;
 mod audio;
+pub(crate) mod cursor;
 pub(crate) mod hotkey;
 pub(crate) mod models;
 pub(crate) mod permission;

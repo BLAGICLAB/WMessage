@@ -56,7 +56,7 @@ export type VcPillConfirm = {
   detail: string;
   /** danger | file_access */
   kind: string;
-  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / generic_danger / file_access */
+  /** 触发原因：untrusted_app / untitled_control / irreversible_action / enter_key / screen_target / generic_danger / file_access */
   reason: string | null;
   /** 分级：high = 高危；normal = 普通需确认（缺省按历史口径当高危） */
   severity: string | null;

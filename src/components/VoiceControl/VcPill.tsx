@@ -394,6 +394,7 @@ const CONFIRM_REASON_LABELS: Record<string, string> = {
   untitled_control: "无标题控件",
   irreversible_action: "不可逆动作",
   enter_key: "回车等于确认 / 发送",
+  screen_target: "整屏坐标（窗口外目标）操作",
   generic_danger: "危险操作",
   file_access: "文件访问",
 };

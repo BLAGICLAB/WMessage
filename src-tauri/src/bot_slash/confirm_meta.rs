@@ -7,7 +7,7 @@ use tauri::AppHandle;
 
 use crate::vc::policy::{
     CONFIRM_REASON_ENTER_KEY, CONFIRM_REASON_GENERIC_DANGER, CONFIRM_REASON_IRREVERSIBLE_ACTION,
-    CONFIRM_REASON_UNTITLED_CONTROL, CONFIRM_REASON_UNTRUSTED_APP,
+    CONFIRM_REASON_SCREEN_TARGET, CONFIRM_REASON_UNTITLED_CONTROL, CONFIRM_REASON_UNTRUSTED_APP,
 };
 
 /// UI 确认弹窗里「始终信任此应用」要写入的名单条目
@@ -58,10 +58,12 @@ impl ConfirmMeta {
 }
 
 /// 确认原因 → 弹窗分级：只有不可逆动作 / 回车 / 其它危险操作标「高危」，
-/// 应用不在信任名单与无标题控件只是普通「需确认」
+/// 应用不在信任名单、无标题控件与整屏坐标目标只是普通「需确认」
 pub(super) fn confirm_severity(reason: &str) -> &'static str {
     match reason {
-        CONFIRM_REASON_UNTRUSTED_APP | CONFIRM_REASON_UNTITLED_CONTROL => "normal",
+        CONFIRM_REASON_UNTRUSTED_APP
+        | CONFIRM_REASON_UNTITLED_CONTROL
+        | CONFIRM_REASON_SCREEN_TARGET => "normal",
         CONFIRM_REASON_IRREVERSIBLE_ACTION
         | CONFIRM_REASON_ENTER_KEY
         | CONFIRM_REASON_GENERIC_DANGER => "high",
@@ -215,7 +217,7 @@ pub(super) async fn wait_confirm_reply(
 mod tests {
     use super::*;
     use crate::vc::policy::{
-        CONFIRM_REASON_ENTER_KEY, CONFIRM_REASON_IRREVERSIBLE_ACTION,
+        CONFIRM_REASON_ENTER_KEY, CONFIRM_REASON_IRREVERSIBLE_ACTION, CONFIRM_REASON_SCREEN_TARGET,
         CONFIRM_REASON_UNTITLED_CONTROL, CONFIRM_REASON_UNTRUSTED_APP,
     };
 
@@ -236,6 +238,7 @@ mod tests {
     fn confirm_severity_distinguishes_trust_prompts_from_irreversible() {
         assert_eq!(confirm_severity(CONFIRM_REASON_UNTRUSTED_APP), "normal");
         assert_eq!(confirm_severity(CONFIRM_REASON_UNTITLED_CONTROL), "normal");
+        assert_eq!(confirm_severity(CONFIRM_REASON_SCREEN_TARGET), "normal");
         assert_eq!(confirm_severity(CONFIRM_REASON_IRREVERSIBLE_ACTION), "high");
         assert_eq!(confirm_severity(CONFIRM_REASON_ENTER_KEY), "high");
         assert_eq!(confirm_severity(CONFIRM_REASON_GENERIC_DANGER), "high");

@@ -163,3 +163,33 @@ pub(crate) fn image_part_from_file(p: &std::path::Path) -> Option<serde_json::Va
         "image_url": {"url": format!("data:{mime};base64,{b64}")}
     }))
 }
+
+/// 工具附图超限时允许读入内存的上限：整屏 PNG 常超单图 3MB 上限但远没到这一步；
+/// 更大的文件（几 GB 全景图 / 改名视频）仍按元数据直接拒绝，整文件不进堆。
+const TOOL_IMAGE_READ_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// 工具附图降采样的最宽像素（与语音截图同口径，不增信息只省 token）
+const TOOL_IMAGE_MAX_WIDTH: u32 = 1280;
+
+/// 工具结果附图：正常大小的图片按原样编码；超过单图上限的图片先缩放重编码到
+/// 上限内再附图（整屏截图常 >3MB，直接跳过会让模型看不到却以为已经看过）。
+pub(crate) fn tool_image_part_from_file(p: &std::path::Path) -> Option<serde_json::Value> {
+    if let Some(part) = image_part_from_file(p) {
+        return Some(part);
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let meta = std::fs::metadata(p).ok()?;
+    if meta.len() == 0 || meta.len() > TOOL_IMAGE_READ_LIMIT_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(p).ok()?;
+    let scaled =
+        crate::vc::context::scale_png_within_budget(&bytes, TOOL_IMAGE_MAX_WIDTH, MAX_IMAGE_BYTES)?;
+    image_part_from_png_bytes(&scaled)
+}

@@ -1,8 +1,9 @@
-//! UI 自动化工具层（六件套 + 按键 / 滚动 / 批次执行）+ 安全闸。
+//! UI 自动化工具层（六件套 + 按键 / 滚动 / agent 鼠标 / 批次执行）+ 安全闸。
 //!
 //! 六件套：`list_windows` / `activate_window` / `ui_inspect` / `ui_click` /
-//! `ui_type` / `wait_for_element`；另有 `ui_key` / `ui_scroll` 与把确定性动作
-//! 按顺序直跑的 `ui_batch`（`batch.rs`，每步仍逐个走单工具与全部闸）。
+//! `ui_type` / `wait_for_element`；另有 `ui_key` / `ui_scroll`、坐标级 agent
+//! 鼠标 `ui_mouse`（`mouse.rs`，带可见光标浮层）与把确定性动作按顺序直跑的
+//! `ui_batch`（`batch.rs`，每步仍逐个走单工具与全部闸）。
 //!
 //! 四道闸（这活儿是替用户操作别的应用，权限面最大，必须层层收）：
 //! 1. **总开关**：设置页没开「UI 自动化」时全部拒绝（flag 文件，`ui::ui_enabled`）；
@@ -27,9 +28,11 @@ use crate::bot::registry::ToolResult;
 use crate::ui::{UiNode, UiWindow};
 
 mod batch;
+mod mouse;
 mod trust;
 pub use batch::tool_ui_batch;
 pub(crate) use batch::MAX_STEPS as MAX_BATCH_STEPS;
+pub use mouse::tool_ui_mouse;
 pub(crate) use trust::app_is_trusted;
 #[cfg(test)]
 pub(crate) use trust::app_is_trusted_in;

@@ -464,6 +464,15 @@ pub(super) fn call_ui_batch<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFutu
     })
 }
 
+pub(super) fn call_ui_mouse<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
+    let interactive = ctx.interactive;
+    let session_id = ctx.session_id;
+    let feedback = ctx.feedback;
+    Box::pin(async move {
+        crate::bot_ui::tool_ui_mouse(ctx.app, args, interactive, session_id, feedback).await
+    })
+}
+
 pub(super) fn call_hand_off_to_chat<'a>(ctx: &'a ToolCtx<'a>, args: &'a str) -> ToolFuture<'a> {
     let interactive = ctx.interactive;
     let session_id = ctx.session_id;

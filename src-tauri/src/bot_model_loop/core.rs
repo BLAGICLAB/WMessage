@@ -77,7 +77,7 @@ pub(super) fn encode_tool_images(
     for p in paths {
         out.push((
             p.clone(),
-            crate::bot_chat::image_part_from_file(std::path::Path::new(p)),
+            crate::bot_chat::tool_image_part_from_file(std::path::Path::new(p)),
         ));
     }
     for (i, bytes) in inline.iter().enumerate() {

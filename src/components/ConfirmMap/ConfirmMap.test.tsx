@@ -151,6 +151,27 @@ describe("ConfirmMap", () => {
     expect(screen.queryByTestId("confirm-map-trust-app")).toBeNull();
   });
 
+  it("整屏坐标目标为普通需确认并展示触发原因，无始终信任按钮", async () => {
+    render(<ConfirmMap />);
+    await act(async () => {
+      emit({
+        id: "screen-1",
+        tool: "ui_mouse",
+        detail: "在整屏坐标（窗口外目标）里点击坐标 (960, 30)",
+        kind: "danger",
+        sessionId: "s1",
+        reason: "screen_target",
+        severity: "normal",
+      });
+    });
+    expect(screen.getByTestId("confirm-map-normal-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("confirm-map-reason").textContent).toContain(
+      "整屏坐标",
+    );
+    expect(screen.queryByText(/高危/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("confirm-map-trust-app")).toBeNull();
+  });
+
   it("点确认 → 调 invoke('bot_confirm_response', approved=true) + modal 消失", async () => {
     render(<ConfirmMap />);
     await act(async () => {
