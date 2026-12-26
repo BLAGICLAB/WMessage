@@ -321,3 +321,17 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 测试：`voice::listen` 13 例、`voice::asr_lane` 9 例、`voice::tests` 2 例（临时字载荷驼峰序列化、生产仅 `asr::transcribe` 一处调用且临时字只发 `vc-pill`）、`voice::` 合计 120 passed/2 ignored；`vcPillReducer.test.ts` 4 例、`VcPill.test.tsx` 新增临时字展示/刷新/乱序错句丢弃/终稿清空，4 文件 70 例；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`npx tsc --noEmit`、`npx oxlint src`、`npx knip --no-progress`、Windows 目标交叉检查通过。
 - 文档：`SPEC.md` 6-152、矩阵 6-152、卡 ACC-P-46、`docs/acceptance/event-names.md` 328（新增广播事件 `vc-partial`）、架构 420 文件/19.4 万行与 voice 树/§6.4 条目、事实表、设计/台账同步、验收队列重生成。
 - **未实机覆盖（如实声明）**：真实麦克风临时字首条时延与刷新间隔、慢 ASR 降频/停用、终稿并发 30 次无 busy、取消/错误无迟到临时字、连续录音 20 次无残留尚未在运行中的 Tauri 实机验证；Windows 实机未验证。
+
+
+## 14. 路线 A+ 第一阶段批 2（2026-12-26）
+
+> 状态：**批 2 已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-153、验收卡 ACC-P-47。
+
+**落地内容**：
+
+- 预取内核（`src-tauri/src/vc/context.rs`）：`SpeechStart` 经 `start_prefetch` 单飞预取（同句重复起点不触发；新句覆盖旧句并取消旧句在途结果；预取前检查 `ui_enabled`，未开不读屏；只缓存 `Ok(ContextOutcome::Ready)`，`Skipped`/`Failed` 不缓存）。句级单槽在终稿创建 `turnId` 后由 `migrate_prefetch_to_turn` 迁入回合槽（TTL 30 秒，插入/迁入时清理过期项；`cancel_active_prefetch` / `clear_turn_prefetch` / `clear_all_prefetch` 清理）。`resolve_prefetch(app, turn_id)`：在途最多等 400ms；消费前重读遮蔽名单（失败按同一文案阻断且不消费旧内容）、重枚举 focused 窗口复检 `id + app + title` 一致与 `captured_at` ≤5 秒；命中返回 ScreenContext，否则按 `stale/mismatch/blocked/miss/error` 回落。
+- 消费接线（`src-tauri/src/vc/runner.rs` / `bot_chat.rs` / `vc/fastpath.rs`）：`begin_vc_turn(app, session_id, turn_id, transcript)` 消费预取，命中直接用预取结果暂存截图/上下文（不调 `assemble`、不重复截图），拒绝/阻断/回落路径保留既有 Err/跳过口径；每次消费审计 `vc.prefetch { turn, result, age_ms }`；`VcTurnGuard` Drop 清回合预取槽；`bot_chat` 仅向 `begin_vc_turn` 传入 `voiceTurnId`（既有顺序不变）；快车道命中立即清该回合预取。
+- 生命周期（`src-tauri/src/voice/mod.rs`）：`SpeechStart` 触发 `start_prefetch`；终稿创建 turnId 后 `migrate_prefetch_to_turn`；收口失败/取消（`finish_phase`、`cancel_sync`）作废当前句预取；`discard_tracked_turn` / `vc_turn_end` / `VoiceTurnGuard` Drop 清回合槽；`clear_tracked_turn` 关闭时清空全部预取。
+- 测试：`vc::context` 21 例（新增预取 7 例）、`vc::runner` 预取接线/审计字段/守卫清槽/拒绝清槽、`vc::fastpath` 清预取守卫、`voice::tests` 23 例（含生命周期守卫 1 例）、`bot_chat::user_turn_tests` 15 例；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、Windows 目标交叉检查通过。
+- 文档：`SPEC.md` 6-153、矩阵 6-153、卡 ACC-P-47、`event-names.md` 329（新增 `vc.prefetch`）、架构行数与描述、事实表、设计/台账/验收队列同步。
+- **未实机覆盖（如实声明）**：真实麦克风起点后预取触发时延与静音期零读屏、说话 ≥1.5 秒轮命中率与起点→上下文时延、换窗/过期/名单新增/自身窗口/UI 开关关闭回落、取消与回合结束无残留、审计与日志无界面内容、预取截图无落盘尚未在运行中的 Tauri 实机验证；Windows 实机未验证。

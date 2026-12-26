@@ -506,3 +506,43 @@ fn partial_is_isolated_to_pill_and_asr_is_serialized() {
         "旧整段 VAD/识别路径不得残留"
     );
 }
+
+/// 预取生命周期接线守卫：终稿迁槽、失败/取消作废当前句、回合收尾清槽、关闭清空
+#[test]
+fn prefetch_lifecycle_hooks_present() {
+    let prod = include_str!("mod.rs");
+    assert!(
+        prod.contains("migrate_prefetch_to_turn(&utterance_id, &turn_id)"),
+        "终稿创建 turnId 后必须把当前句预取迁入回合槽"
+    );
+    assert!(
+        prod.contains("context::cancel_active_prefetch()"),
+        "收口失败/取消必须作废当前句预取"
+    );
+    assert!(
+        prod.contains("context::clear_turn_prefetch(turn_id)"),
+        "discard_tracked_turn 必须清回合预取槽"
+    );
+    assert!(
+        prod.contains("context::clear_all_prefetch()"),
+        "关闭语音操控等清空路径必须作废全部预取槽"
+    );
+    let vc_turn_end = prod
+        .split("pub fn vc_turn_end")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("vc_turn_end 必须存在");
+    assert!(
+        vc_turn_end.contains("clear_turn_prefetch(&turn_id)"),
+        "vc_turn_end 必须清理该回合预取槽"
+    );
+    let cancel_sync = prod
+        .split("fn cancel_sync")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("cancel_sync 必须存在");
+    assert!(
+        cancel_sync.contains("cancel_active_prefetch()"),
+        "取消录音必须作废当前句预取"
+    );
+}

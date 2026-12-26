@@ -1,6 +1,6 @@
 # 语音操控路线 A+ 第一阶段实施方案（2026-12-26）
 
-> 状态：**执行中**（批 1 已实施，L1 通过、实机未验；批 2~4 待实施）。
+> 状态：**执行中**（批 1~2 已实施，L1 通过、实机未验；批 3~4 待实施）。
 >
 > 已确认口径：
 > - **路线 B 暂不做**：不接公司算力中心的 DeepSeek flash 1214，不做 B0 探针/B1/B2；后续触发条件仍是「实机证据表明截图/模型往返是主要体验瓶颈」。
@@ -406,6 +406,6 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 | 批次 | 状态 | 证据/说明 |
 |---|---|---|
 | 批 1 实时聆听内核 + 流式临时字 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-152、ACC-P-46；`voice/listen.rs`、`voice/asr_lane.rs`、`vcPillReducer.ts`；`voice::` 120 passed/2 ignored、前端 4 文件 70 passed |
-| 批 2 上下文预取 | 待实施 | — |
+| 批 2 上下文预取 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-153、ACC-P-47；`vc/context.rs` 预取状态机、`vc/runner.rs` 消费与 `vc.prefetch` 审计、`voice/mod.rs` 起点/迁槽/清理钩子；`vc::` 85 passed、`voice::` 121 passed/2 ignored |
 | 批 3 免提 + 打断 | 待实施 | — |
 | 批 4 D-9 鼠标抢占 / 停止词 / 延迟诊断 | 待实施 | — |

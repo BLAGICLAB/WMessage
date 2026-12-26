@@ -247,6 +247,11 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 - **已对齐（2026-10-31）**：MCP http 端点 host 与 provider base_url 已并入目的地闸的
   统一判定源（`bot_web/destination.rs::user_configured_hosts`）——用户配的出口天然属
   信任域，不再另立第二套账。
+- **语音起点上下文预取**（2026-12-26，`vc/context.rs` / `vc/runner.rs`）：
+  **语音编排变化、工具/闸序不变**——语音起点用流式 VAD `SpeechStart` 在产品侧单飞预取前台窗口
+  上下文（只缓存 Ready、只存内存、TTL 30 秒），`begin_vc_turn` 消费前重读遮蔽名单并复检窗口
+  身份与 ≤5 秒年龄，命中不调用 `assemble`、不重复截图，失败/过期/换窗/名单拒绝回落 `assemble`；
+  审计 `vc.prefetch { turn, result, age_ms }`；无新增工具，不改 dispatch 闸序、预算、确认与遮蔽名单口径。
 - **语音实时聆听内核与流式临时字**（2026-12-26，`voice/listen.rs` / `voice/asr_lane.rs`）：
   **语音编排变化、工具/闸序不变**——录音期新增流式 VAD 分段与单线程串行 ASR 队列
   （临时字只发浮窗 `vc-partial`，不落库、不写审计文本、不进快车道/工具参数/确认；终稿继续

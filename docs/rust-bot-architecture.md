@@ -616,26 +616,28 @@ src-tauri/src/
 │   ├── vc/policy.rs (384) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
 │   ├── vc/scope.rs (88) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
-│   ├── vc/context.rs (792) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
+│   ├── vc/context.rs (1395) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
 │   │                 （容器裁剪 + 150 行 / 6000 字符显式截断）+ 前台窗口截图（内存、缩放）
 │   │                 + 树语义差分与 settle 终帧双给（内存直传、单张 ≤VC_SHOT_MAX_BYTES、
 │   │                 超限逐级缩宽最低 480）+ 截图与上下文文本的内存槽（stage/take/discard，
 │   │                 读后即焚）+ format_screen_context（含 ui_batch 批处理指引）+
 │   │                 无外部前台窗口时返回 Skipped（own_window / no_foreground）并给 format_skipped_context
 │   │                 （指引 list_windows/activate_window、桌面 / 菜单栏 / Dock 目标先 screenshot 再用 ui_mouse 整屏坐标、open_url）
+│   │                 + 语音起点上下文预取（句级单槽 / 回合槽、单句单飞、只缓存 Ready、30s TTL、
+│   │                 消费前重读遮蔽名单并复检窗口身份与 ≤5s 年龄、在途最多等 400ms 回落 assemble）
 │   ├── vc/blocklist.rs (333) 遮蔽名单：名单内应用在前台时不开麦克风、不读树不截图
 │   │                 （voice-blocklist.json；vc_blocklist_get / vc_blocklist_set）；
 │   │                 整屏截图按「任一可见窗口命中」拒绝（含非前台窗口）
 │   ├── vc/trace_shots.rs (224) 动作留痕截图（AI_Gen_Files/wm-ui-*.png，含旧 settle 文件）占用统计与一键清除
 │   │                 （vc_trace_shots_info / vc_trace_shots_clear；wm-screen-*.png 同纳清理）
-│   ├── vc/fastpath.rs (931) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
+│   ├── vc/fastpath.rs (934) 语音回合本地命令快车道：整句匹配切窗口（切换到/切到/回到/激活/聚焦…）
 │   │                 与滚动（上/下滚可选行数与单位，中文数字，默认 5 行 / 一页 20 行 / 上限 30 行）→
 │   │                 对应工具规则 deny/ask 回落模型 → 解析窗口目标（应用/标题精确 > 应用包含 >
 │   │                 标题包含，平票仅唯一前台可破局）→ 经 execute_tool_fast_path 走完整 dispatch
 │   │                 （钩子/规则/tool.call/return/trace，feedback=false）直接执行（不读屏不截图、
 │   │                 不调模型）→ 落行与广播事件同正常回合同序、审计 vc.fast_path；停止发生在落行后
-│   │                 输出「⏹ 已停止/stopped」；命中后按转录首行改语音会话自动标题；未命中/枚举
-│   │                 失败/窗口歧义返回 None 零副作用回落模型
+│   │                 输出「⏹ 已停止/stopped」；命中即丢弃该回合预取；命中后按转录首行改语音会话
+│   │                 自动标题；未命中/枚举失败/窗口歧义返回 None 零副作用回落模型
 │   ├── vc/model.rs (1216) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
 │   │                 vc_voice_model_set，配置写锁 + 条目校验 + 同值幂等；vc.voice_model_change）→
 │   │                 内置双图 7/3 PNG 探针（vc_probe_model，OpenAI / Anthropic 图文请求、
@@ -646,21 +648,23 @@ src-tauri/src/
 │   │                 追加〔视觉降级〕说明，广播 vc-vision-fallback 并审计 vc.vision_fallback；
 │   │                 目标解析失败保持原行为）；会话级判定缓存 ensure_voice_shot_decision
 │   │                 （动作后反馈复用，不重复探针/审计；注销会话时清理）
-│   └── vc/runner.rs (562) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
-│                     装配屏幕上下文（树文本 + 尽力截图）→ 登记语音会话 → 清零动作预算 →
-│                     暂存截图与上下文文本（无外部前台窗口跳过上下文并说明）；Err 零副作用，
-│                     guard Drop 注销会话并清两槽；vc_voice_session 独立语音会话（10 分钟空闲
+│   └── vc/runner.rs (671) 一轮语音指令 begin_vc_turn：前置检查（非空转录 / UI 总开关）→
+│                     消费 turnId 预取（命中不调 assemble / 过期换窗名单拒绝回落 assemble）→
+│                     登记语音会话 → 清零动作预算 → 暂存截图与上下文文本（无外部前台窗口跳过
+│                     上下文并说明），审计 vc.prefetch；Err 零副作用，guard Drop 注销会话、
+│                     清两槽并清回合预取槽；vc_voice_session 独立语音会话（10 分钟空闲
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1093) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1103) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
 │   │                 在途语音回合登记（同热键按下停止；后端 bind_tracked_turn 与
 │   │                 vc_turn_bind/end 双绑定）+ 20Hz 电平广播 vc-level；录音期接入流式
 │   │                 聆听 worker，临时字只经 emit_partial 发 vc-pill 的 vc-partial（当前句
-│   │                 单槽守卫，不落库/审计），终稿经全局 ASR 队列串行识别
-│   ├── voice/tests.rs (508) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行守卫等单测（独立测试子模块）
+│   │                 单槽守卫，不落库/审计），终稿经全局 ASR 队列串行识别；SpeechStart
+│   │                 触发屏幕上下文预取、终稿迁入 turnId 槽、取消/失败与回合收尾清槽
+│   ├── voice/tests.rs (548) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期守卫等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (865) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、

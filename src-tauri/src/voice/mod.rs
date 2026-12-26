@@ -389,6 +389,7 @@ fn listen_event_sink<R: tauri::Runtime>(app: AppHandle<R>) -> listen::ListenEven
     Arc::new(move |event| match event {
         listen::ListenEvent::SpeechStart { utterance_id } => {
             set_current_utterance(&utterance_id);
+            crate::vc::context::start_prefetch(app.clone(), &utterance_id);
         }
         listen::ListenEvent::BargeIn { utterance_id } => {
             log::debug!(target: "voice", "检测到打断候选 utterance={utterance_id}");
@@ -697,6 +698,8 @@ fn finalize_capture<R: tauri::Runtime>(
     active.level_stop = None;
     active.timer_stop = None;
     let finish_phase = |app: &AppHandle<R>, guard: &mut FinalizeGuard, phase: VcPhase| {
+        // 空语音 / 识别失败 / 取消：当前句预取不再有用，立即作废
+        crate::vc::context::cancel_active_prefetch();
         let mut st = capture_state();
         FinalizeGuard::clear_locked(&mut st, seq);
         emit_state(app, &phase);
@@ -808,6 +811,8 @@ fn finalize_capture<R: tauri::Runtime>(
         return;
     }
     let turn_id = uuid::Uuid::new_v4().to_string();
+    // 终稿已定：把当前句预取迁到回合槽，供 begin_vc_turn 消费（未命中则回落）
+    crate::vc::context::migrate_prefetch_to_turn(&utterance_id, &turn_id);
     // 先登记再发事件：主窗口/热键可能在事件到达后立刻动作，不能有窗口期
     turn_tracker().track(&turn_id, Instant::now());
     FinalizeGuard::clear_locked(&mut st, seq);
@@ -846,6 +851,7 @@ fn cancel_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> 
         active.level_stop = None;
         active.timer_stop = None;
     }
+    crate::vc::context::cancel_active_prefetch();
     let phase = VcPhase::Cancelled;
     emit_state(app, &phase);
     Ok(phase)
@@ -940,6 +946,7 @@ pub(crate) fn tracked_turn_session() -> Option<String> {
 /// 丢弃某条在途登记（命令层前置失败时不让它占住热键）
 pub(crate) fn discard_tracked_turn(turn_id: &str) {
     turn_tracker().end(turn_id);
+    crate::vc::context::clear_turn_prefetch(turn_id);
 }
 
 /// 语音回合命令层守卫：正常收尾与早退路径都收掉在途登记并补发终态行。
@@ -1007,6 +1014,7 @@ impl<R: tauri::Runtime> VoiceTurnGuard<R> {
 impl<R: tauri::Runtime> Drop for VoiceTurnGuard<R> {
     fn drop(&mut self) {
         self.finish("failed", Some("语音回合未完成"));
+        crate::vc::context::clear_turn_prefetch(&self.turn_id);
     }
 }
 
@@ -1020,6 +1028,7 @@ pub fn vc_turn_bind(turn_id: String, session_id: String) -> CommandResult<()> {
 /// 主窗口通知语音回合已结束（拒绝 / 发送失败 / 握手兜底）
 #[tauri::command]
 pub fn vc_turn_end<R: tauri::Runtime>(app: AppHandle<R>, turn_id: String) -> CommandResult<()> {
+    crate::vc::context::clear_turn_prefetch(&turn_id);
     if let Some(turn) = turn_tracker().end(&turn_id) {
         if let Some(sid) = turn.session_id.as_deref() {
             crate::bot::clear_pending_stop(&app, sid);
@@ -1043,6 +1052,7 @@ pub(crate) fn note_bot_turn_status(session_id: Option<&str>, status: &str) {
 /// 关闭语音操控时清掉在途登记，避免重新开启后热键被旧状态占住
 pub(crate) fn clear_tracked_turn() {
     turn_tracker().clear();
+    crate::vc::context::clear_all_prefetch();
 }
 
 /// 当前内核状态（胶囊挂载时对齐用；事件是主通道，命令是兜底）。

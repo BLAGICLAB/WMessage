@@ -8,6 +8,8 @@
 //! 或本轮截图额度用尽时只给差分文本。
 
 use crate::ui::UiNode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// 树文本行数上限（方案 §4.4）
 pub(crate) const VC_CONTEXT_MAX_LINES: usize = 150;
@@ -465,6 +467,363 @@ pub(crate) fn format_tree(nodes: &[UiNode]) -> String {
     out
 }
 
+// ── 语音起点屏幕上下文预取（句级槽 → 回合槽，只缓存 Ready、只存内存）──────
+
+/// 预取结果最长可用时间：超过按过期回落重新装配
+const PREFETCH_MAX_AGE: Duration = Duration::from_secs(5);
+/// 未被消费的回合预取槽保留上限：超时在下次插入 / 清理时丢弃
+const PREFETCH_TTL: Duration = Duration::from_secs(30);
+/// 终稿先到而预取仍在途时的最长等待
+const PREFETCH_WAIT: Duration = Duration::from_millis(400);
+
+/// 前台窗口身份快照：预取与消费时必须一致（id + app + title）
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WindowKey {
+    id: String,
+    app: String,
+    title: String,
+}
+
+impl WindowKey {
+    fn of_window(w: &crate::ui::UiWindow) -> Self {
+        Self {
+            id: w.id.clone(),
+            app: w.app.clone(),
+            title: w.title.clone(),
+        }
+    }
+
+    fn of_context(ctx: &ScreenContext) -> Self {
+        Self {
+            id: ctx.window_id.clone(),
+            app: ctx.app.clone(),
+            title: ctx.title.clone(),
+        }
+    }
+}
+
+/// 预取到的就绪上下文：采集时刻 + 窗口身份 + 装配结果（仅存内存）
+struct PrefetchedReady {
+    captured_at: Instant,
+    window_key: WindowKey,
+    outcome: ScreenContext,
+}
+
+enum PrefetchState {
+    Pending,
+    Ready(Box<PrefetchedReady>),
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+struct PrefetchEntry {
+    started_at: Instant,
+    state: std::sync::Mutex<PrefetchState>,
+    done_tx: tokio::sync::watch::Sender<bool>,
+    done_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+impl PrefetchEntry {
+    fn new() -> Arc<Self> {
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        Arc::new(Self {
+            started_at: Instant::now(),
+            state: std::sync::Mutex::new(PrefetchState::Pending),
+            done_tx,
+            done_rx,
+        })
+    }
+
+    fn finish(&self, next: PrefetchState) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(*st, PrefetchState::Cancelled) {
+            return;
+        }
+        *st = next;
+        drop(st);
+        self.done_tx.send_replace(true);
+    }
+
+    fn cancel(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        *st = PrefetchState::Cancelled;
+        drop(st);
+        self.done_tx.send_replace(true);
+    }
+}
+
+struct PrefetchStore {
+    utterance: Option<(String, Arc<PrefetchEntry>)>,
+    turns: std::collections::HashMap<String, (Instant, Arc<PrefetchEntry>)>,
+}
+
+static PREFETCH: std::sync::OnceLock<std::sync::Mutex<PrefetchStore>> = std::sync::OnceLock::new();
+
+fn prefetch_store() -> &'static std::sync::Mutex<PrefetchStore> {
+    PREFETCH.get_or_init(|| {
+        std::sync::Mutex::new(PrefetchStore {
+            utterance: None,
+            turns: std::collections::HashMap::new(),
+        })
+    })
+}
+
+fn prune_prefetch_at(
+    now: Instant,
+    turns: &mut std::collections::HashMap<String, (Instant, Arc<PrefetchEntry>)>,
+) {
+    turns.retain(|_, (inserted_at, _)| now.saturating_duration_since(*inserted_at) <= PREFETCH_TTL);
+}
+
+/// 占用当前句的预取槽：同句重复起点不重复触发（返回 None）；新句覆盖旧句并
+/// 取消旧槽在途结果（旧句的预取不会再被任何回合消费）
+fn claim_utterance_slot(utterance_id: &str) -> Option<Arc<PrefetchEntry>> {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    prune_prefetch_at(Instant::now(), &mut store.turns);
+    if let Some((id, existing)) = store.utterance.as_ref() {
+        if id == utterance_id {
+            return None;
+        }
+        existing.cancel();
+    }
+    let entry = PrefetchEntry::new();
+    store.utterance = Some((utterance_id.to_string(), Arc::clone(&entry)));
+    Some(entry)
+}
+
+/// 语音起点触发单飞预取：先检查 UI 自动化总开关（未开不读屏），再装配
+/// 屏幕上下文；只缓存 `Ok(ContextOutcome::Ready)`，`Skipped` / `Err` 不缓存
+/// （消费时回落 `assemble` 重新走校验，跳过原因语义不变）
+pub(crate) fn start_prefetch<R: tauri::Runtime>(app: tauri::AppHandle<R>, utterance_id: &str) {
+    let Some(entry) = claim_utterance_slot(utterance_id) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if !crate::ui::ui_enabled(&app).await {
+            entry.finish(PrefetchState::Skipped);
+            return;
+        }
+        match assemble(&app).await {
+            Ok(ContextOutcome::Ready(ctx)) => {
+                let window_key = WindowKey::of_context(&ctx);
+                let captured_at = entry.started_at;
+                entry.finish(PrefetchState::Ready(Box::new(PrefetchedReady {
+                    captured_at,
+                    window_key,
+                    outcome: ctx,
+                })));
+            }
+            Ok(ContextOutcome::Skipped(_)) => entry.finish(PrefetchState::Skipped),
+            Err(_) => entry.finish(PrefetchState::Failed),
+        }
+    });
+}
+
+/// 终稿产生后把当前句的预取槽迁到回合槽（其他句的槽不动）
+pub(crate) fn migrate_prefetch_to_turn(utterance_id: &str, turn_id: &str) {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    prune_prefetch_at(Instant::now(), &mut store.turns);
+    match store.utterance.take() {
+        Some((id, entry)) if id == utterance_id => {
+            store
+                .turns
+                .insert(turn_id.to_string(), (Instant::now(), entry));
+        }
+        Some(other) => {
+            store.utterance = Some(other);
+        }
+        None => {}
+    }
+}
+
+/// 取消当前句的预取（录音取消 / 收口失败 / 无语音）
+pub(crate) fn cancel_active_prefetch() {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, entry)) = store.utterance.take() {
+        entry.cancel();
+    }
+}
+
+/// 清掉指定回合的预取槽（回合结束 / 拒绝 / 取消 / 守卫 Drop）
+pub(crate) fn clear_turn_prefetch(turn_id: &str) {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, entry)) = store.turns.remove(turn_id) {
+        entry.cancel();
+    }
+}
+
+/// 关闭语音操控 / 退出时清空所有预取槽（含在途结果作废）
+pub(crate) fn clear_all_prefetch() {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, entry)) = store.utterance.take() {
+        entry.cancel();
+    }
+    for (_, (_, entry)) in store.turns.drain() {
+        entry.cancel();
+    }
+}
+
+#[cfg(test)]
+pub(crate) static PREFETCH_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn install_turn_prefetch_for_test(turn_id: &str) {
+    let entry = PrefetchEntry::new();
+    entry.finish(PrefetchState::Skipped);
+    prefetch_store()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .turns
+        .insert(turn_id.to_string(), (Instant::now(), entry));
+}
+
+#[cfg(test)]
+pub(crate) fn turn_prefetch_present_for_test(turn_id: &str) -> bool {
+    prefetch_store()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .turns
+        .contains_key(turn_id)
+}
+
+/// 消费侧复检结论（纯函数可测）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecheckDecision {
+    Hit,
+    Stale,
+    Mismatch,
+    BlockedApp,
+}
+
+/// 消费前复检：当前 focused 窗口必须与预取身份完全一致、不在遮蔽名单，且
+/// 预取未超过 PREFETCH_MAX_AGE
+fn recheck_prefetch_ready(
+    ready: &PrefetchedReady,
+    focused: Option<&WindowKey>,
+    blocked_apps: &[String],
+    age: Duration,
+) -> RecheckDecision {
+    let Some(focused) = focused else {
+        return RecheckDecision::Mismatch;
+    };
+    if crate::vc::blocklist::app_is_blocked(&focused.app, blocked_apps) {
+        return RecheckDecision::BlockedApp;
+    }
+    if focused != &ready.window_key {
+        return RecheckDecision::Mismatch;
+    }
+    if age > PREFETCH_MAX_AGE {
+        return RecheckDecision::Stale;
+    }
+    RecheckDecision::Hit
+}
+
+/// `begin_vc_turn` 消费预取的结论：命中 / 直接阻断 / 回落 assemble
+pub(crate) enum PrefetchOutcome {
+    Hit { ctx: ScreenContext, age_ms: u64 },
+    Blocked { message: String, age_ms: u64 },
+    Fallback { result: &'static str, age_ms: u64 },
+}
+
+/// 取走指定回合的预取并决定是否可用：
+/// 1. 在途预取最多等 PREFETCH_WAIT，超时按 error 回落；
+/// 2. 只接受 Ready；Skipped/Cancelled 按 miss、Failed 按 error 回落；
+/// 3. 重新读遮蔽名单（失败按同口径阻断本轮）、重新枚举 focused 窗口并复检
+///    身份一致 + age ≤ PREFETCH_MAX_AGE；任一项不通过都丢弃旧内容回落 assemble。
+pub(crate) async fn resolve_prefetch<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    turn_id: &str,
+) -> PrefetchOutcome {
+    let entry = {
+        let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+        store.turns.remove(turn_id).map(|(_, entry)| entry)
+    };
+    let Some(entry) = entry else {
+        return PrefetchOutcome::Fallback {
+            result: "miss",
+            age_ms: 0,
+        };
+    };
+    let elapsed_ms = || entry.started_at.elapsed().as_millis() as u64;
+    let mut done = entry.done_rx.clone();
+    loop {
+        if *done.borrow() {
+            break;
+        }
+        if tokio::time::timeout(PREFETCH_WAIT, done.changed())
+            .await
+            .is_err()
+        {
+            return PrefetchOutcome::Fallback {
+                result: "error",
+                age_ms: elapsed_ms(),
+            };
+        }
+    }
+    let state = {
+        let mut st = entry.state.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::replace(&mut *st, PrefetchState::Cancelled)
+    };
+    let ready = match state {
+        PrefetchState::Ready(ready) => *ready,
+        PrefetchState::Skipped | PrefetchState::Cancelled => {
+            return PrefetchOutcome::Fallback {
+                result: "miss",
+                age_ms: elapsed_ms(),
+            };
+        }
+        PrefetchState::Failed | PrefetchState::Pending => {
+            return PrefetchOutcome::Fallback {
+                result: "error",
+                age_ms: elapsed_ms(),
+            };
+        }
+    };
+    let blocked = match crate::vc::blocklist::blocked_apps_with(app) {
+        Ok(blocked) => blocked,
+        Err(e) => {
+            return PrefetchOutcome::Blocked {
+                message: format!("读取遮蔽名单失败，为保护隐私不抓取屏幕上下文：{e}"),
+                age_ms: elapsed_ms(),
+            };
+        }
+    };
+    let wins = match tauri::async_runtime::spawn_blocking(crate::ui::list_windows).await {
+        Ok(Ok(wins)) => wins,
+        _ => {
+            return PrefetchOutcome::Fallback {
+                result: "error",
+                age_ms: elapsed_ms(),
+            };
+        }
+    };
+    let focused = wins.iter().find(|w| w.focused).map(WindowKey::of_window);
+    match recheck_prefetch_ready(
+        &ready,
+        focused.as_ref(),
+        &blocked,
+        ready.captured_at.elapsed(),
+    ) {
+        RecheckDecision::Hit => PrefetchOutcome::Hit {
+            ctx: ready.outcome,
+            age_ms: elapsed_ms(),
+        },
+        RecheckDecision::Stale => PrefetchOutcome::Fallback {
+            result: "stale",
+            age_ms: elapsed_ms(),
+        },
+        RecheckDecision::Mismatch => PrefetchOutcome::Fallback {
+            result: "mismatch",
+            age_ms: elapsed_ms(),
+        },
+        RecheckDecision::BlockedApp => PrefetchOutcome::Fallback {
+            result: "blocked",
+            age_ms: elapsed_ms(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +1147,249 @@ mod tests {
         ] {
             assert!(text.contains(needle), "屏幕上下文缺「{needle}」：{text}");
         }
+    }
+
+    fn ready_fixture() -> PrefetchedReady {
+        PrefetchedReady {
+            captured_at: Instant::now(),
+            window_key: WindowKey {
+                id: "w-1".into(),
+                app: "Finder".into(),
+                title: "下载".into(),
+            },
+            outcome: ScreenContext {
+                app: "Finder".into(),
+                title: "下载".into(),
+                window_id: "w-1".into(),
+                tree_text: "- id: 1:0 | 角色: AXButton | 标题: 好\n".into(),
+                screenshot_png: None,
+            },
+        }
+    }
+
+    /// 消费前复检：身份一致且 age ≤5s 才命中；换窗 / 无 focused / 名单命中 / 过期全部拒绝
+    #[test]
+    fn prefetch_recheck_requires_same_window_fresh_and_unblocked() {
+        let ready = ready_fixture();
+        let same = WindowKey {
+            id: "w-1".into(),
+            app: "Finder".into(),
+            title: "下载".into(),
+        };
+        assert_eq!(
+            recheck_prefetch_ready(&ready, Some(&same), &[], Duration::from_secs(5)),
+            RecheckDecision::Hit,
+            "恰好 5 秒仍算命中（阈值是超过 5 秒才算过期）"
+        );
+        assert_eq!(
+            recheck_prefetch_ready(
+                &ready,
+                Some(&same),
+                &[],
+                Duration::from_secs(5) + Duration::from_millis(1)
+            ),
+            RecheckDecision::Stale,
+            "超过 5 秒必须按过期处理"
+        );
+        assert_eq!(
+            recheck_prefetch_ready(&ready, None, &[], Duration::from_millis(100)),
+            RecheckDecision::Mismatch,
+            "无外部 focused 窗口不得命中"
+        );
+        let other_title = WindowKey {
+            title: "别处".into(),
+            ..same.clone()
+        };
+        assert_eq!(
+            recheck_prefetch_ready(&ready, Some(&other_title), &[], Duration::from_millis(100)),
+            RecheckDecision::Mismatch,
+            "窗口标题变化必须视为换窗"
+        );
+        let other_app = WindowKey {
+            app: "Chrome".into(),
+            ..same.clone()
+        };
+        assert_eq!(
+            recheck_prefetch_ready(&ready, Some(&other_app), &[], Duration::from_millis(100)),
+            RecheckDecision::Mismatch,
+            "应用变化必须视为换窗"
+        );
+        let blocked = vec!["Finder".to_string()];
+        assert_eq!(
+            recheck_prefetch_ready(&ready, Some(&same), &blocked, Duration::from_millis(100)),
+            RecheckDecision::BlockedApp,
+            "预取后加入遮蔽名单的应用不得命中"
+        );
+    }
+
+    /// 句级槽单句单飞：同句重复起点不重复触发；新句覆盖旧句并作废旧句在途结果
+    #[tokio::test]
+    async fn prefetch_claim_is_single_flight_and_new_sentence_cancels_old() {
+        let _g = PREFETCH_TEST_LOCK.lock().await;
+        clear_all_prefetch();
+        let first = claim_utterance_slot("u-1").expect("新句应占用槽");
+        assert!(
+            claim_utterance_slot("u-1").is_none(),
+            "同句后续 VAD 抖动不得重复触发预取"
+        );
+        let second = claim_utterance_slot("u-2").expect("新句覆盖旧句");
+        {
+            let st = first.state.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                matches!(*st, PrefetchState::Cancelled),
+                "旧句在途预取必须作废"
+            );
+        }
+        clear_all_prefetch();
+        {
+            let st = second.state.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                matches!(*st, PrefetchState::Cancelled),
+                "清空时当前句预取必须作废"
+            );
+        }
+    }
+
+    /// 预取槽只在句 id 匹配时迁入回合槽；跨句 / 错回合不会泄漏；clear 后可清
+    #[tokio::test]
+    async fn prefetch_migrates_only_matching_utterance_and_turn() {
+        let _g = PREFETCH_TEST_LOCK.lock().await;
+        clear_all_prefetch();
+        let entry = claim_utterance_slot("u-src").expect("占用句级槽");
+        entry.finish(PrefetchState::Skipped);
+        migrate_prefetch_to_turn("u-other", "t-other");
+        assert!(
+            !turn_prefetch_present_for_test("t-other"),
+            "错句不得迁入回合槽"
+        );
+        migrate_prefetch_to_turn("u-src", "t-src");
+        assert!(
+            turn_prefetch_present_for_test("t-src"),
+            "匹配句应迁入回合槽"
+        );
+        clear_turn_prefetch("t-src");
+        assert!(
+            !turn_prefetch_present_for_test("t-src"),
+            "clear 后回合槽必须不存在"
+        );
+        clear_all_prefetch();
+    }
+
+    /// 回合预取槽 TTL：超 30 秒的旧槽在清理时丢弃，未过期保留
+    #[test]
+    fn prefetch_ttl_prunes_only_expired_turn_slots() {
+        let t0 = Instant::now();
+        let mut turns = std::collections::HashMap::new();
+        turns.insert("old".to_string(), (t0, PrefetchEntry::new()));
+        turns.insert(
+            "fresh".to_string(),
+            (t0 + PREFETCH_TTL, PrefetchEntry::new()),
+        );
+        let now = t0 + PREFETCH_TTL + Duration::from_secs(1);
+        prune_prefetch_at(now, &mut turns);
+        assert!(!turns.contains_key("old"), "超过 30 秒的回合预取槽必须清理");
+        assert!(turns.contains_key("fresh"), "未过期的回合预取槽必须保留");
+    }
+
+    /// 终稿先到而预取仍在途：最多等 400ms 后按 error 回落且槽位一次性清掉
+    #[tokio::test]
+    async fn resolve_prefetch_times_out_pending_and_falls_back() {
+        let _g = PREFETCH_TEST_LOCK.lock().await;
+        clear_all_prefetch();
+        let entry = PrefetchEntry::new();
+        prefetch_store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .turns
+            .insert("t-pending".to_string(), (Instant::now(), entry));
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let started = Instant::now();
+        let out = resolve_prefetch(&handle, "t-pending").await;
+        assert!(
+            started.elapsed() >= PREFETCH_WAIT,
+            "在途预取必须等待到超时才回落"
+        );
+        match out {
+            PrefetchOutcome::Fallback { result, .. } => {
+                assert_eq!(result, "error", "在途等待超时按 error 回落 assemble")
+            }
+            _ => panic!("在途超时必须回落 assemble"),
+        }
+        assert!(
+            !turn_prefetch_present_for_test("t-pending"),
+            "消费后槽位必须清掉，不能二次消费"
+        );
+        match resolve_prefetch(&handle, "t-pending").await {
+            PrefetchOutcome::Fallback { result, age_ms } => {
+                assert_eq!(result, "miss");
+                assert_eq!(age_ms, 0);
+            }
+            _ => panic!("已消费的回合再次取必须 miss"),
+        }
+        clear_all_prefetch();
+    }
+
+    /// 预取被跳过 / 失败不缓存：resolve 直接按 miss / error 回落，不读界面也不消费旧图
+    #[tokio::test]
+    async fn resolve_prefetch_skipped_and_failed_fall_back_without_ui() {
+        let _g = PREFETCH_TEST_LOCK.lock().await;
+        clear_all_prefetch();
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let skipped = PrefetchEntry::new();
+        skipped.finish(PrefetchState::Skipped);
+        let failed = PrefetchEntry::new();
+        failed.finish(PrefetchState::Failed);
+        {
+            let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+            store
+                .turns
+                .insert("t-skip".to_string(), (Instant::now(), skipped));
+            store
+                .turns
+                .insert("t-fail".to_string(), (Instant::now(), failed));
+        }
+        match resolve_prefetch(&handle, "t-skip").await {
+            PrefetchOutcome::Fallback { result, .. } => assert_eq!(result, "miss"),
+            _ => panic!("跳过预取必须回落 assemble"),
+        }
+        match resolve_prefetch(&handle, "t-fail").await {
+            PrefetchOutcome::Fallback { result, .. } => assert_eq!(result, "error"),
+            _ => panic!("预取失败必须回落 assemble"),
+        }
+        clear_all_prefetch();
+    }
+
+    /// 预取段只存内存不落盘不写审计；预取仅由 SpeechStart 分支一处触发（静音期不读屏）
+    #[test]
+    fn prefetch_stays_in_memory_and_only_triggers_on_speech_start() {
+        let src = include_str!("context.rs");
+        let section = src
+            .split("// ── 语音起点屏幕上下文预取")
+            .nth(1)
+            .and_then(|s| s.split("#[cfg(test)]").next())
+            .expect("预取段必须存在");
+        for forbidden in ["std::fs", "File::", "write_event", "vc.prefetch"] {
+            assert!(
+                !section.contains(forbidden),
+                "预取自身不得落盘或写审计（{forbidden}）"
+            );
+        }
+        let prod = include_str!("../voice/mod.rs");
+        assert_eq!(
+            prod.matches("context::start_prefetch(").count(),
+            1,
+            "预取只能在 SpeechStart 一处触发"
+        );
+        let start = prod
+            .find("ListenEvent::SpeechStart")
+            .expect("SpeechStart 分支");
+        let barge = prod.find("ListenEvent::BargeIn").expect("BargeIn 分支");
+        let prefetch = prod.find("context::start_prefetch(").expect("起点预取调用");
+        assert!(
+            start < prefetch && prefetch < barge,
+            "预取必须在 SpeechStart 分支内触发（静音不 list_windows / inspect_tree / 截图）"
+        );
     }
 }

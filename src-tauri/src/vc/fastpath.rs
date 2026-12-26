@@ -569,6 +569,8 @@ pub(crate) async fn try_voice_fast_path(
         action,
         command_name,
     } = job;
+    // 快车道不读屏：命中后该回合预取不再可能被消费，立刻丢掉
+    crate::vc::context::clear_turn_prefetch(turn_id);
     let started = std::time::Instant::now();
     let _vc_guard = crate::vc::runner::begin_vc_fast_turn(app, session_id, content);
     crate::vc::runner::retitle_voice_session(app, session_id, content)
@@ -897,6 +899,7 @@ mod tests {
             "ui_enabled",
             "tool_rule_for",
             "rule_permits_fast_path",
+            "clear_turn_prefetch",
         ] {
             assert!(prod.contains(needle), "快车道生产代码必须接线 {needle}");
         }

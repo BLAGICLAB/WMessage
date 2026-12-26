@@ -283,7 +283,7 @@ pub(crate) async fn bot_chat_entry(
         // 命令层守卫先于 begin_vc_turn 挂上：早退（拒绝/异常）也会收掉在途
         // 登记并补终态行，热键不会被一条永远不结束的回合占住
         let guard = crate::voice::VoiceTurnGuard::new(app.clone(), turn_id, sid);
-        let vc_guard = crate::vc::runner::begin_vc_turn(app, sid, &content)
+        let vc_guard = crate::vc::runner::begin_vc_turn(app, sid, turn_id, &content)
             .await
             .map_err(CommandError::Internal)?;
         crate::voice::bind_tracked_turn(turn_id, sid);
