@@ -62,8 +62,8 @@ fn user_row_lands_with_client_id_and_event_echoes_it() {
     );
 }
 
-/// 语音会话的行事件标记 sessionKind=voice：语音记录页只认这类事件刷新，
-/// 聊天消息事件不再触发语音记录页无效 reload
+/// 语音会话的行事件标记 sessionKind=voice：语音页只认这类事件刷新，
+/// 聊天消息事件不再触发语音页无效 reload
 #[test]
 fn voice_session_row_event_marks_session_kind_voice() {
     let app = test_handle();

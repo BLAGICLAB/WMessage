@@ -1,5 +1,5 @@
 // 主窗口导航与命令面板的 App 级集成：12 个入口逐个切换（整页替换不残页）、
-// ⌘K 过滤后回车跳转目标页、胶囊 vc-open-record 定位语音记录。组件级细节分别在
+// ⌘K 过滤后回车跳转目标页、胶囊 vc-open-record 定位语音。组件级细节分别在
 // CommandPalette.test 与各页测试里。
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -122,7 +122,7 @@ describe("主窗口导航", () => {
       schedule: screen.queryByRole("heading", { name: "定时" }),
       apps: screen.queryByRole("heading", { name: "程序" }),
       activity: screen.queryByRole("heading", { name: "执行活动" }),
-      voiceRecords: screen.queryByRole("heading", { name: "语音记录" }),
+      voiceRecords: screen.queryByRole("heading", { name: "语音" }),
       notifications: screen.queryByRole("heading", { level: 1, name: "通知" }),
     });
     type Key = keyof ReturnType<typeof markers>;
@@ -134,7 +134,7 @@ describe("主窗口导航", () => {
       { label: "工作区", key: "workspace" },
       { label: "回收站", key: "trash" },
       { label: "聊天", key: "chat" },
-      { label: "语音记录", key: "voiceRecords" },
+      { label: "语音", key: "voiceRecords" },
       { label: "定时", key: "schedule" },
       { label: "程序", key: "apps" },
       { label: "活动", key: "activity" },
@@ -211,7 +211,7 @@ describe("主窗口导航", () => {
     });
   });
 
-  it("vc-open-record 事件：切到语音记录页并定位到目标语音会话", async () => {
+  it("vc-open-record 事件：切到语音页并定位到目标语音会话", async () => {
     const handlers: Record<string, (e: { payload: unknown }) => void> = {};
     mocks.listenMock.mockImplementation(
       async (event: string, cb: (e: { payload: unknown }) => void) => {
@@ -257,9 +257,9 @@ describe("主窗口导航", () => {
       handlers["vc-open-record"]({ payload: { sessionId: "v2" } });
     });
     expect(
-      await screen.findByRole("heading", { name: "语音记录" }),
+      await screen.findByRole("heading", { name: "语音" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "语音记录" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "语音" })).toHaveAttribute(
       "aria-current",
       "true",
     );

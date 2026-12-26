@@ -87,7 +87,7 @@ pub async fn bot_sessions_load(app: AppHandle) -> CommandResult<Vec<BotSession>>
     .map_err(|e| CommandError::from(format!("会话列表读取线程 join 失败：{e}")))?
 }
 
-/// 语音会话列表（语音记录页）：只列独立语音会话行（session_kind='voice'），
+/// 语音会话列表（语音页）：只列独立语音会话行（session_kind='voice'），
 /// 按最近更新倒序；聊天会话与子 agent 会话都不出现（bot_sessions_load 反之只列
 /// 聊天会话，两侧共用同一张表与同一份 BotSession 形状）。
 #[tauri::command]
@@ -115,7 +115,7 @@ pub async fn vc_voice_sessions_load(app: AppHandle) -> CommandResult<Vec<BotSess
             .map_err(|e| CommandError::DbError(e.to_string()))
     })
     .await
-    .map_err(|e| CommandError::Internal(format!("语音记录读取线程 join 失败：{e}")))?
+    .map_err(|e| CommandError::Internal(format!("语音读取线程 join 失败：{e}")))?
 }
 
 //
@@ -306,7 +306,7 @@ pub fn bot_session_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> Co
     Ok(())
 }
 
-/// 语音记录单条删除（只在会话确实是 `session_kind='voice'` 时执行完整会话级联）
+/// 语音单条删除（只在会话确实是 `session_kind='voice'` 时执行完整会话级联）
 pub fn voice_record_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> CommandResult<()> {
     let kind: Option<String> = conn
         .query_row(
@@ -320,7 +320,7 @@ pub fn voice_record_delete_inner(conn: &mut rusqlite::Connection, id: &str) -> C
         return Err(CommandError::InvalidArgument {
             field: "id".into(),
             value: id.to_string(),
-            reason: "语音记录不存在".into(),
+            reason: "语音不存在".into(),
         });
     }
     bot_session_delete_inner(conn, id)
@@ -338,7 +338,7 @@ fn voice_session_ids(conn: &rusqlite::Connection) -> CommandResult<Vec<String>> 
         .map_err(|e| CommandError::DbError(e.to_string()))
 }
 
-/// 全部语音记录删除（事务内一次性删除所有 `session_kind='voice'` 会话及其消息）
+/// 全部语音删除（事务内一次性删除所有 `session_kind='voice'` 会话及其消息）
 pub fn voice_records_clear_inner(conn: &mut rusqlite::Connection) -> CommandResult<u64> {
     let ids = voice_session_ids(conn)?;
     if ids.is_empty() {
@@ -374,7 +374,7 @@ pub fn set_voice_session_default_title_inner(
     .map_err(|e| e.to_string())
 }
 
-/// 删除单条语音记录（只允许 `session_kind='voice'`；语音回合执行中拒绝）
+/// 删除单条语音（只允许 `session_kind='voice'`；语音回合执行中拒绝）
 #[tauri::command]
 pub async fn vc_voice_record_delete(app: AppHandle, id: String) -> CommandResult<()> {
     if crate::vc::is_vc_session(Some(&id)) {
@@ -393,7 +393,7 @@ pub async fn vc_voice_record_delete(app: AppHandle, id: String) -> CommandResult
         voice_record_delete_inner(&mut conn, &sid)
     })
     .await
-    .map_err(|e| CommandError::Internal(format!("语音记录删除线程 join 失败：{e}")))??;
+    .map_err(|e| CommandError::Internal(format!("语音删除线程 join 失败：{e}")))??;
     crate::vc::runner::forget_voice_session(&id);
     crate::audit::write_event(
         &app,
@@ -409,7 +409,7 @@ pub async fn vc_voice_record_delete(app: AppHandle, id: String) -> CommandResult
     Ok(())
 }
 
-/// 清空全部语音记录（有语音回合执行中时拒绝；返回删除条数）
+/// 清空全部语音（有语音回合执行中时拒绝；返回删除条数）
 #[tauri::command]
 pub async fn vc_voice_records_clear(app: AppHandle) -> CommandResult<u64> {
     let app_bg = app.clone();
@@ -422,13 +422,13 @@ pub async fn vc_voice_records_clear(app: AppHandle) -> CommandResult<u64> {
         let ids = voice_session_ids(&conn)?;
         if ids.iter().any(|id| crate::vc::is_vc_session(Some(id))) {
             return Err(CommandError::VcBusy(
-                "语音回合进行中，结束后再清空语音记录".into(),
+                "语音回合进行中，结束后再清空全部语音".into(),
             ));
         }
         voice_records_clear_inner(&mut conn)
     })
     .await
-    .map_err(|e| CommandError::Internal(format!("语音记录清空线程 join 失败：{e}")))??;
+    .map_err(|e| CommandError::Internal(format!("语音清空线程 join 失败：{e}")))??;
     crate::vc::runner::forget_voice_session_slot();
     if removed > 0 {
         crate::audit::write_event(
@@ -579,7 +579,7 @@ mod tests {
             listed.contains(&chat.id) && !listed.contains(&voice.id),
             "聊天会话列表只列 chat 会话，语音会话不出现：{listed:?}"
         );
-        // 语音记录页的对偶查询：只列 voice 会话，聊天会话不出现
+        // 语音页的对偶查询：只列 voice 会话，聊天会话不出现
         let voice_listed: Vec<String> = conn
             .prepare(
                 "SELECT id FROM bot_sessions \
@@ -593,18 +593,18 @@ mod tests {
         assert_eq!(
             voice_listed,
             vec![voice.id.clone()],
-            "语音记录查询只列 voice 会话：{voice_listed:?}"
+            "语音查询只列 voice 会话：{voice_listed:?}"
         );
     }
 
-    /// 语音记录页查询与聊天列表的口径互斥：源内查询条件锁死（防写错成
+    /// 语音页查询与聊天列表的口径互斥：源内查询条件锁死（防写错成
     /// session_kind='chat' 或漏过滤子 agent）
     #[test]
     fn voice_sessions_query_lists_only_voice_sessions() {
         let src = include_str!("bot_sessions.rs");
         let at = src
             .find("pub async fn vc_voice_sessions_load(")
-            .expect("语音记录查询命令");
+            .expect("语音查询命令");
         let body: String = src[at..].chars().take(900).collect();
         assert!(body.contains("is_subagent = 0 AND session_kind = 'voice'"));
         assert!(body.contains("ORDER BY updated_at DESC"));
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(title(&chat.id), "语音操控");
     }
 
-    /// 语音记录删除/清空命令必须注册进 invoke_handler（漏注册前端调用直接报错）
+    /// 语音删除/清空命令必须注册进 invoke_handler（漏注册前端调用直接报错）
     #[test]
     fn voice_record_delete_commands_are_registered() {
         let startup = include_str!("../startup/commands.rs");

@@ -337,7 +337,7 @@ pub async fn vc_pill_open_settings<R: tauri::Runtime>(app: AppHandle<R>) -> Comm
 }
 
 /// 点按浮窗「在主窗口查看」：把主窗口带到前台；带 sessionId 时同时通知主窗口
-/// 打开语音记录页并定位该语音会话（语音会话是独立会话行，不进聊天列表，
+/// 打开语音页并定位该语音会话（语音会话是独立会话行，不进聊天列表，
 /// 不能走聊天面板的切会话路径）。
 #[tauri::command]
 pub async fn vc_pill_open_main<R: tauri::Runtime>(
@@ -353,7 +353,7 @@ pub async fn vc_pill_open_main<R: tauri::Runtime>(
             "vc-open-record",
             serde_json::json!({ "sessionId": sid }),
         )
-        .map_err(|e| CommandError::Internal(format!("通知主窗口打开语音记录失败：{e}")))?;
+        .map_err(|e| CommandError::Internal(format!("通知主窗口打开语音失败：{e}")))?;
     }
     Ok(())
 }
@@ -390,7 +390,7 @@ mod tests {
         }
     }
 
-    /// 「在主窗口查看」带会话号时发 vc-open-record（语音记录页按会话定位）：
+    /// 「在主窗口查看」带会话号时发 vc-open-record（语音页按会话定位）：
     /// 语音会话是独立会话行、不进聊天列表，不能走 chat-focus-session
     #[test]
     fn open_main_routes_voice_session_to_records() {

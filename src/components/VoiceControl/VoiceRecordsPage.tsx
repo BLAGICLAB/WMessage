@@ -1,4 +1,4 @@
-// 语音记录页：列出独立语音会话（session_kind='voice'）并查看历史。
+// 语音页：列出独立语音会话（session_kind='voice'）并查看历史。
 // 语音会话不进聊天列表（bot_sessions_load 只返回 chat），只能从这里回看；
 // 桌面胶囊「在主窗口查看」走 vc-open-record 事件定位到具体语音会话。
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -148,7 +148,7 @@ export function VoiceRecordsPage({
   const deleteSelected = async () => {
     if (!selected || busy) return;
     setActionError("");
-    const ok = await confirm(`删除这条语音记录？\n\n${selected.title}`);
+    const ok = await confirm(`删除这条语音？\n\n${selected.title}`);
     if (!ok) return;
     setBusy(true);
     try {
@@ -170,7 +170,7 @@ export function VoiceRecordsPage({
     if (sessions.length === 0 || busy) return;
     setActionError("");
     const ok = await confirm(
-      `清空全部语音记录？共 ${sessions.length} 条，删除后不可恢复。`,
+      `清空全部语音？共 ${sessions.length} 条，删除后不可恢复。`,
     );
     if (!ok) return;
     setBusy(true);
@@ -193,7 +193,7 @@ export function VoiceRecordsPage({
     <div className="flex h-full min-h-0 flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-[var(--t1)]">语音记录</h2>
+          <h2 className="text-lg font-semibold text-[var(--t1)]">语音</h2>
           <p className="mt-1 text-xs text-[var(--t5)]">
             语音操控的指令与回复；复杂任务转交给聊天助手后会在聊天里继续执行
           </p>
@@ -212,7 +212,7 @@ export function VoiceRecordsPage({
       {loadError && (
         <div className="flex items-center gap-2">
           <p role="alert" className="min-w-0 text-xs text-[var(--danger)]">
-            语音记录加载失败：{loadError}
+            语音加载失败：{loadError}
           </p>
           <button
             type="button"
@@ -225,7 +225,7 @@ export function VoiceRecordsPage({
       )}
       {actionError && (
         <p role="alert" className="text-xs text-[var(--danger)]">
-          语音记录删除失败：{actionError}
+          语音删除失败：{actionError}
         </p>
       )}
       {!loaded ? (
@@ -235,7 +235,7 @@ export function VoiceRecordsPage({
           <div className="nm-card p-5">
             <EmptyState
               icon={<Mic size={18} />}
-              title="暂无语音记录"
+              title="暂无语音"
               description="按住语音热键说出指令，识别完成后的对话会记录在这里。"
             />
           </div>
@@ -281,7 +281,7 @@ export function VoiceRecordsPage({
             })}
           </aside>
           <section
-            aria-label="语音记录详情"
+            aria-label="语音详情"
             className="nm-card flex min-w-0 flex-1 flex-col p-4"
           >
             {selected && (
@@ -305,7 +305,7 @@ export function VoiceRecordsPage({
             {historyError ? (
               <div className="mt-4 flex items-center gap-2">
                 <p role="alert" className="min-w-0 text-xs text-[var(--danger)]">
-                  语音记录详情加载失败：{historyError}
+                  语音详情加载失败：{historyError}
                 </p>
                 <button
                   type="button"
@@ -321,7 +321,7 @@ export function VoiceRecordsPage({
               </p>
             ) : messages.length === 0 ? (
               <p className="mt-6 text-center text-xs text-[var(--t5)]">
-                这条语音记录还没有对话内容。
+                这条语音还没有对话内容。
               </p>
             ) : (
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pt-3">

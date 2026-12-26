@@ -22,7 +22,9 @@ use cpal::FromSample;
 /// 识别模型的输入采样率
 pub(crate) const TARGET_RATE: u32 = 16_000;
 
-/// 一次投递的帧长（样本数）：~512 样本 @16k = 32ms，VAD 的标准窗
+/// 一次投递的帧长（样本数）：恰好 512 样本 @16k = 32ms，VAD 的标准窗。
+/// 下游分段器按「帧数 × 32ms」换算预录/起点/打断/断句阈值，VAD 也要求每窗
+/// 512 样本（短帧会被补零并清掉上下文）；回调输出不足一帧时须留存到下次回调。
 pub(crate) const FRAME_SAMPLES: usize = 512;
 
 /// 电平增益：正常说话 RMS 通常只占满幅 5%–20%，乘 4 让音量落在 0.2–0.8
@@ -190,7 +192,39 @@ where
     f32::from_sample(sample)
 }
 
-/// 按设备的实际采样格式建流：回调里转 f32 → 混单声道 → 状态化重采样 → 投帧。
+/// 固定帧长重分块器：把任意长度的 16k 采样流切成恰好 [`FRAME_SAMPLES`] 样本的
+/// 整帧，不足一帧的余样留到下一次回调。cpal 回调粒度由设备缓冲决定（48k 下
+/// 常见 512 帧回调，重采样后约 171 样本），直接按回调切块会产出短帧。
+pub(crate) struct FrameChunker {
+    pending: Vec<i16>,
+}
+
+impl FrameChunker {
+    pub(crate) fn new() -> Self {
+        Self {
+            pending: Vec::with_capacity(FRAME_SAMPLES),
+        }
+    }
+
+    /// 追加一段采样，返回本次凑齐的整帧（每帧恰好 FRAME_SAMPLES 样本）
+    pub(crate) fn push(&mut self, input: &[i16]) -> Vec<Vec<i16>> {
+        self.pending.extend_from_slice(input);
+        let full = self.pending.len() / FRAME_SAMPLES;
+        if full == 0 {
+            return Vec::new();
+        }
+        let rest = self.pending.split_off(full * FRAME_SAMPLES);
+        let frames = self
+            .pending
+            .chunks_exact(FRAME_SAMPLES)
+            .map(<[i16]>::to_vec)
+            .collect();
+        self.pending = rest;
+        frames
+    }
+}
+
+/// 按设备的实际采样格式建流：回调里转 f32 → 混单声道 → 状态化重采样 → 固定帧投递。
 /// cpal 回调跑在音频驱动线程上，只做轻量转换与投递。
 fn build_input_stream<T>(
     device: &cpal::Device,
@@ -207,6 +241,7 @@ where
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let mut resampler = StreamResampler::new(rate);
+    let mut chunker = FrameChunker::new();
     let err_cb = move |err| {
         // 音频线程里的错误只打日志（无法上抛）；流断开时 channel
         // 关闭，管理者侧 recv 超时自然收尾
@@ -223,9 +258,8 @@ where
                 if lvl > 0.0 {
                     level_cb.fetch_max(lvl.to_bits(), Ordering::Relaxed);
                 }
-                for frame in mono16k.chunks(FRAME_SAMPLES) {
-                    // 尾部零头也投（VAD 的窗按流式滚动，不要求整窗）
-                    if frame_tx.send(frame.to_vec()).is_err() {
+                for frame in chunker.push(&mono16k) {
+                    if frame_tx.send(frame).is_err() {
                         return; // 接收端已关：停止投递
                     }
                 }
@@ -618,6 +652,83 @@ mod tests {
         slot.fetch_max(0.3_f32.to_bits(), Ordering::Relaxed);
         assert_eq!(f32::from_bits(slot.swap(0, Ordering::Relaxed)), 0.7);
         assert_eq!(f32::from_bits(slot.swap(0, Ordering::Relaxed)), 0.0);
+    }
+
+    /// 回调输出必须跨回调重分块为恰好 512 样本整帧：48k 下常见 512 帧回调
+    /// 重采样后仅约 171 样本；直接按回调切块会在 VAD 窗前补零并让 listen.rs
+    /// 的帧数阈值整体缩短（设计 700ms 的静音断句实际只剩约 235ms）。
+    #[test]
+    fn callback_output_is_reblocked_into_exact_512_sample_frames() {
+        let callback_frames = 512usize;
+        let callbacks = 20usize;
+        let source: Vec<f32> = (0..callback_frames * callbacks)
+            .map(|i| (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 48_000.0).sin() * 0.2)
+            .collect();
+        let mut resampler = StreamResampler::new(48_000);
+        let mut chunker = FrameChunker::new();
+        let mut frames = Vec::new();
+        for cb in source.chunks(callback_frames) {
+            let mono16k = resampler.push(cb);
+            assert!(mono16k.len() < FRAME_SAMPLES, "48k 单次回调不足一帧");
+            frames.extend(chunker.push(&mono16k));
+        }
+        assert!(!frames.is_empty());
+        assert!(
+            frames.iter().all(|f| f.len() == FRAME_SAMPLES),
+            "投递帧必须恰好 512 样本"
+        );
+        let flat: Vec<i16> = frames.concat();
+        let whole = resample_to_16k(&source, 48_000);
+        assert_eq!(frames.len(), whole.len() / FRAME_SAMPLES);
+        assert_eq!(flat.len(), frames.len() * FRAME_SAMPLES);
+        assert_eq!(
+            &flat[..],
+            &whole[..flat.len()],
+            "整帧内容必须与整段重采样一致"
+        );
+    }
+
+    /// 重分块器：任意输入粒度都只吐 512 整帧，跨调用余样不丢且顺序连续
+    #[test]
+    fn frame_chunker_carries_remainder_across_variable_input_sizes() {
+        let input: Vec<i16> = (0..3000).map(|i| (i % 1000) as i16 - 500).collect();
+        let sizes = [1usize, 171, 341, 512, 160, 7, 1024];
+        let mut chunker = FrameChunker::new();
+        let mut frames = Vec::new();
+        let mut offset = 0usize;
+        let mut n = 0usize;
+        while offset < input.len() {
+            let take = sizes[n % sizes.len()].min(input.len() - offset);
+            frames.extend(chunker.push(&input[offset..offset + take]));
+            offset += take;
+            n += 1;
+        }
+        assert!(
+            frames.iter().all(|f| f.len() == FRAME_SAMPLES),
+            "每帧必须恰好 512 样本"
+        );
+        assert_eq!(frames.len(), 5, "3000 样本只够 5 个整帧");
+        assert_eq!(frames.concat(), input[..2560], "余样 440 样本留在缓冲");
+        frames.extend(chunker.push(&[7i16; 72]));
+        assert_eq!(frames.len(), 6);
+        assert_eq!(&frames[5][..440], &input[2560..]);
+        assert!(frames[5][440..].iter().all(|&v| v == 7));
+    }
+
+    /// 接线守卫：采集回调必须经 FrameChunker 重分块后再投递
+    #[test]
+    fn capture_callback_reblocks_before_sending() {
+        let src = include_str!("audio.rs");
+        let body = src
+            .split("fn build_input_stream<T>")
+            .nth(1)
+            .and_then(|s| s.split("/// 一帧 PCM 的归一化电平").next())
+            .expect("build_input_stream 必须存在");
+        assert!(body.contains("FrameChunker"), "回调必须经固定帧重分块");
+        assert!(
+            !body.contains(".chunks(FRAME_SAMPLES)"),
+            "不得再按单次回调直接切短帧投递"
+        );
     }
 
     /// 设备枚举：开发机至少有一个输入设备（无麦环境会红——那是环境问题，

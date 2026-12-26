@@ -220,7 +220,7 @@ pub(crate) fn forget_voice_session(id: &str) {
     }
 }
 
-/// 清空全部语音记录时同时清掉进程级会话槽
+/// 清空全部语音时同时清掉进程级会话槽
 pub(crate) fn forget_voice_session_slot() {
     *voice_session_slot()
         .lock()
@@ -528,7 +528,7 @@ mod tests {
         );
     }
 
-    /// 删除语音记录时清掉进程会话槽（匹配才清；清空全部无条件清）
+    /// 删除语音时清掉进程会话槽（匹配才清；清空全部无条件清）
     #[test]
     fn forget_voice_session_clears_only_matching_slot() {
         let slot = voice_session_slot();

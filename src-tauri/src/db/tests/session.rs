@@ -207,7 +207,7 @@ fn deleting_a_session_cascades_work_items() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// 语音记录单条删除与清空：只动 session_kind='voice' 的会话及其消息，
+/// 语音单条删除与清空：只动 session_kind='voice' 的会话及其消息，
 /// 删聊天 id 必须被拒，清空后聊天会话与消息原样保留
 #[test]
 fn voice_records_delete_and_clear_only_touch_voice_sessions() {
@@ -235,7 +235,7 @@ fn voice_records_delete_and_clear_only_touch_voice_sessions() {
             voice_record_delete_inner(&mut conn, "c1"),
             Err(crate::error::CommandError::InvalidArgument { .. })
         ),
-        "非语音会话不得走语音记录删除"
+        "非语音会话不得走语音删除"
     );
     voice_record_delete_inner(&mut conn, "v1").unwrap();
     let count = |conn: &rusqlite::Connection, table: &str, where_sql: &str| -> i64 {

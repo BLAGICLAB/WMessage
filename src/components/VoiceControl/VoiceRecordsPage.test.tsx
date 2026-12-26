@@ -75,7 +75,7 @@ describe("VoiceRecordsPage", () => {
         within(list).getByRole("button", { name: /打开计算器/ }),
       ).toHaveAttribute("aria-current", "true");
     });
-    const detail = screen.getByRole("region", { name: "语音记录详情" });
+    const detail = screen.getByRole("region", { name: "语音详情" });
     expect(await within(detail).findByText("已打开计算器")).toBeInTheDocument();
     expect(mocks.invokeMock).toHaveBeenCalledWith("bot_history_load", {
       sessionId: "v2",
@@ -111,7 +111,7 @@ describe("VoiceRecordsPage", () => {
         within(list).getByRole("button", { name: /语音操控/ }),
       ).toHaveAttribute("aria-current", "true");
     });
-    const detail = screen.getByRole("region", { name: "语音记录详情" });
+    const detail = screen.getByRole("region", { name: "语音详情" });
     expect(await within(detail).findByText("十点整")).toBeInTheDocument();
 
     rerender(<VoiceRecordsPage focusSessionId="v2" focusNonce={2} />);
@@ -129,7 +129,7 @@ describe("VoiceRecordsPage", () => {
       return null;
     });
     render(<VoiceRecordsPage />);
-    expect(await screen.findByText("暂无语音记录")).toBeInTheDocument();
+    expect(await screen.findByText("暂无语音")).toBeInTheDocument();
     expect(mocks.invokeMock).not.toHaveBeenCalledWith(
       "bot_history_load",
       expect.anything(),
@@ -149,9 +149,9 @@ describe("VoiceRecordsPage", () => {
     const user = userEvent.setup();
     render(<VoiceRecordsPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "语音记录加载失败：磁盘错误",
+      "语音加载失败：磁盘错误",
     );
-    expect(screen.queryByText("暂无语音记录")).toBeNull();
+    expect(screen.queryByText("暂无语音")).toBeNull();
     fail = false;
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(
@@ -174,15 +174,15 @@ describe("VoiceRecordsPage", () => {
     const user = userEvent.setup();
     render(<VoiceRecordsPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "语音记录详情加载失败：读库失败",
+      "语音详情加载失败：读库失败",
     );
     fail = false;
     await user.click(screen.getByRole("button", { name: "重试" }));
-    const detail = screen.getByRole("region", { name: "语音记录详情" });
+    const detail = screen.getByRole("region", { name: "语音详情" });
     expect(await within(detail).findByText("已打开计算器")).toBeInTheDocument();
   });
 
-  it("删除单条语音记录：确认后调用删除命令并刷新列表", async () => {
+  it("删除单条语音：确认后调用删除命令并刷新列表", async () => {
     let sessions = [...SESSIONS];
     mocks.invokeMock.mockImplementation(
       async (cmd: string, args?: { sessionId?: string; id?: string }) => {
@@ -199,7 +199,7 @@ describe("VoiceRecordsPage", () => {
     const user = userEvent.setup();
     render(<VoiceRecordsPage />);
     const detail = await screen.findByRole("region", {
-      name: "语音记录详情",
+      name: "语音详情",
     });
     expect(await within(detail).findByText("已打开计算器")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "删除这条" }));
@@ -209,7 +209,7 @@ describe("VoiceRecordsPage", () => {
       });
     });
     expect(mocks.askMock).toHaveBeenCalledWith(
-      expect.stringContaining("删除这条语音记录"),
+      expect.stringContaining("删除这条语音"),
       expect.objectContaining({ kind: "warning" }),
     );
     const list = screen.getByRole("complementary", { name: "语音会话列表" });
@@ -256,11 +256,11 @@ describe("VoiceRecordsPage", () => {
     await screen.findByText("已打开计算器");
     await user.click(screen.getByRole("button", { name: "删除这条" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "语音记录删除失败：语音回合进行中",
+      "语音删除失败：语音回合进行中",
     );
   });
 
-  it("清空全部语音记录：确认后调用清空命令并回到空态", async () => {
+  it("清空全部语音：确认后调用清空命令并回到空态", async () => {
     let sessions = [...SESSIONS];
     mocks.invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "vc_voice_sessions_load") return sessions;
@@ -282,7 +282,7 @@ describe("VoiceRecordsPage", () => {
       expect.stringContaining("共 2 条"),
       expect.objectContaining({ kind: "warning" }),
     );
-    expect(await screen.findByText("暂无语音记录")).toBeInTheDocument();
+    expect(await screen.findByText("暂无语音")).toBeInTheDocument();
   });
 
   it("bot-msg-upserted：只认语音会话事件，当前会话有新消息才重载历史", async () => {
@@ -303,7 +303,7 @@ describe("VoiceRecordsPage", () => {
     );
     render(<VoiceRecordsPage />);
     const detail = await screen.findByRole("region", {
-      name: "语音记录详情",
+      name: "语音详情",
     });
     expect(await within(detail).findByText("现在几点")).toBeInTheDocument();
     await waitFor(() => {
@@ -314,7 +314,7 @@ describe("VoiceRecordsPage", () => {
     const historyBefore = countCalls("bot_history_load");
     const sessionsBefore = countCalls("vc_voice_sessions_load");
 
-    // 聊天会话事件：不刷新语音记录页
+    // 聊天会话事件：不刷新语音页
     await act(async () => {
       mocks.handlers.get("bot-msg-upserted")!({
         payload: {

@@ -95,8 +95,8 @@ const AGENT_ITEMS: {
 }[] = [
   // 机器人聊天（挂件退役后收进主窗口）
   { key: "chat", label: "聊天", icon: MessageSquare },
-  // 语音记录：独立语音会话（不进聊天列表）的指令与回复回看
-  { key: "voice-records", label: "语音记录", icon: Mic },
+  // 语音：独立语音会话（不进聊天列表）的指令与回复回看
+  { key: "voice-records", label: "语音", icon: Mic },
   // 定时任务模块：任务卡到点自动执行的集中管理（列表=状态面板）
   { key: "schedule", label: "定时", icon: AlarmClock },
   // 程序模块（M1 起新增，apps 工具箱；详见 docs/APPS-DESIGN-2026-10-15.md）
@@ -212,8 +212,8 @@ function App() {
   useEffect(() => {
     if (view !== "apps") setAppsFocus(null);
   }, [view]);
-  // 语音记录定位目标：胶囊「在主窗口查看」发 vc-open-record 带 sessionId，
-  // 切到语音记录页并选中该语音会话；离开视图即清（同归档/程序定位口径）
+  // 语音定位目标：胶囊「在主窗口查看」发 vc-open-record 带 sessionId，
+  // 切到语音页并选中该语音会话；离开视图即清（同归档/程序定位口径）
   const [voiceRecordsFocus, setVoiceRecordsFocus] = useState<{
     sessionId: string;
     nonce: number;
