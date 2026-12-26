@@ -104,6 +104,36 @@ describe("VcPill", () => {
     expect(bar.textContent).toContain("松开发送");
   });
 
+  it("录音中显示临时文字（aria-live），终稿/离开录音态后清空", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    emitState({ phase: "recording" });
+    emit("vc-partial", {
+      utteranceId: "u1",
+      seq: 1,
+      text: "帮我打开计算",
+    });
+    const live = await screen.findByLabelText("识别中的临时文字");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    expect(live).toHaveTextContent("帮我打开计算");
+
+    // 同句更高序号刷新；乱序/错句丢弃
+    emit("vc-partial", { utteranceId: "u1", seq: 2, text: "帮我打开计算器" });
+    await waitFor(() =>
+      expect(live).toHaveTextContent("帮我打开计算器"),
+    );
+    emit("vc-partial", { utteranceId: "u1", seq: 1, text: "旧文字" });
+    emit("vc-partial", { utteranceId: "u2", seq: 9, text: "错句" });
+    expect(live).toHaveTextContent("帮我打开计算器");
+
+    // 终稿到达：临时字清空，转入发送中卡片
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我打开计算器" });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("识别中的临时文字")).toBeNull(),
+    );
+    expect(screen.getByText("帮我打开计算器")).toBeInTheDocument();
+  });
+
   it("点按胶囊深链设置页", async () => {
     const onOpenSettings = vi.fn();
     render(<VcPill onOpenSettings={onOpenSettings} />);

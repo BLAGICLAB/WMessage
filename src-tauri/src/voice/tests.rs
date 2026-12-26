@@ -458,3 +458,51 @@ fn voice_turn_guard_converges_terminal_status() {
         "会话缺失的拒绝分支必须丢弃在途登记，避免占住热键"
     );
 }
+
+/// 临时字事件载荷：camelCase，只带 utteranceId / seq / text
+#[test]
+fn partial_event_payload_serializes_camel_case() {
+    let s = serde_json::to_string(&VcPartial {
+        utterance_id: "u-1".into(),
+        seq: 3,
+        text: "帮我打开".into(),
+    })
+    .expect("序列化");
+    assert_eq!(s, r#"{"utteranceId":"u-1","seq":3,"text":"帮我打开"}"#);
+}
+
+/// 接线守卫：临时字只发 vc-pill，不落库 / 不写审计 / 不进快车道或模型；
+/// 生产链路只有串行 ASR 队列一处直接调用识别（partial 与终稿不撞锁）
+#[test]
+fn partial_is_isolated_to_pill_and_asr_is_serialized() {
+    let src = include_str!("mod.rs");
+    let prod = src.split("#[cfg(test)]").next().expect("生产段");
+    let emit = prod
+        .split("fn emit_partial")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("emit_partial 必须存在");
+    assert!(
+        emit.contains("\"vc-pill\"") && emit.contains("\"vc-partial\""),
+        "临时字只发 vc-pill 的 vc-partial 事件"
+    );
+    for forbidden in ["audit::", "fastpath", "bot_chat", "db::", "write_event"] {
+        assert!(
+            !emit.contains(forbidden),
+            "临时字出口不得触达 {forbidden}（只做视觉反馈）"
+        );
+    }
+    assert_eq!(
+        prod.matches("asr::transcribe(").count(),
+        1,
+        "生产代码只允许 ASRLane 的识别闭包一处直接调用 asr::transcribe"
+    );
+    assert!(
+        prod.contains("submit_final") && prod.contains("submit_partial"),
+        "终稿与临时字都必须走全局串行 ASR 队列"
+    );
+    assert!(
+        !prod.contains("transcribe_with_timeout(app, trimmed)"),
+        "旧整段 VAD/识别路径不得残留"
+    );
+}

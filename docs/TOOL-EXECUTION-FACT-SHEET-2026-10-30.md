@@ -247,6 +247,10 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
 - **已对齐（2026-10-31）**：MCP http 端点 host 与 provider base_url 已并入目的地闸的
   统一判定源（`bot_web/destination.rs::user_configured_hosts`）——用户配的出口天然属
   信任域，不再另立第二套账。
+- **语音实时聆听内核与流式临时字**（2026-12-26，`voice/listen.rs` / `voice/asr_lane.rs`）：
+  **语音编排变化、工具/闸序不变**——录音期新增流式 VAD 分段与单线程串行 ASR 队列
+  （临时字只发浮窗 `vc-partial`，不落库、不写审计文本、不进快车道/工具参数/确认；终稿继续
+  走既有 `vc-transcript-ready` 与语音回合入口）；无新增工具、无工具表与 dispatch 闸序变化。
 - **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
   整句命中「切窗口 / 滚动」时，不调模型，先经 `fast_path_preflight` 预检（整句解析、UI 总
   开关、per-tool 规则 deny/ask 回落）再调用 `dispatch::execute_tool_fast_path` 走完整

@@ -17,8 +17,9 @@ const CHUNK: usize = 512;
 /// 样本拼在本块前面（输入 576 样本），否则语音概率恒接近 0
 const CONTEXT_SAMPLES: usize = 64;
 /// 判定「有人在说话」的概率阈值（官方示例口径 0.5）
-const SPEECH_THRESHOLD: f32 = 0.5;
+pub(crate) const SPEECH_THRESHOLD: f32 = 0.5;
 /// 尾部保留的静音样本数（300ms）：给尾音留呼吸，切太紧会吃掉收尾辅音
+#[cfg(test)]
 const TAIL_PAD_SAMPLES: usize = TARGET_RATE as usize * 300 / 1000;
 /// RNN 状态张量的形状（Silero v5 固定 [2,1,128]，展平 256 个 f32）
 const STATE_FLOATS: usize = 256;
@@ -106,6 +107,13 @@ impl VadSession {
         self.state = None;
         self.context.fill(0.0);
     }
+
+    /// 流式逐块打分：16k i16 块 → 语音概率（推进 RNN 状态与上下文）。
+    /// 采集线程不调用；由聆听线程按块喂入。
+    pub(crate) fn score_chunk(&mut self, chunk: &[i16]) -> Result<f32, String> {
+        let f32chunk: Vec<f32> = chunk.iter().map(|&s| s as f32 / 32767.0).collect();
+        self.speech_probability(&f32chunk)
+    }
 }
 
 /// 16k i16 语音段 → 裁掉首尾静音后的段落（i16）。全程无语音时返回空段
@@ -115,6 +123,7 @@ impl VadSession {
 /// 规则：逐块打分，首个 ≥ 阈值的块为语音起点，末个 ≥ 阈值的块为终点
 /// （尾部外扩 300ms 留收尾辅音）；中间的低概率块保留（说话中的短停顿
 /// 不是静音边界）。
+#[cfg(test)]
 pub(crate) fn trim_silence(pcm: &[i16], vad: &mut VadSession) -> Vec<i16> {
     vad.reset();
     let mut first: Option<usize> = None;

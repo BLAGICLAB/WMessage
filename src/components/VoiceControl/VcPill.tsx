@@ -48,9 +48,11 @@ const WAVE_INTERVAL_MS = 80;
 
 function RecordingBar({
   level,
+  partial,
   onCancel,
 }: {
   level: number;
+  partial: string;
   onCancel: () => void;
 }) {
   const [sec, setSec] = useState(0);
@@ -79,38 +81,50 @@ function RecordingBar({
   const mm = Math.floor(sec / 60);
   const ss = String(sec % 60).padStart(2, "0");
   return (
-    <div
-      role="status"
-      aria-label="语音操控：录音中，松开热键结束"
-      title="录音中——松开热键结束"
-      className={`${SHELL} h-9 gap-2 whitespace-nowrap rounded-full px-3 text-xs`}
-    >
-      <span
-        aria-hidden
-        className="vc-pill-rec-dot h-2 w-2 rounded-full bg-red-500"
-      />
-      <span aria-hidden className="vc-pill-wave flex h-4 items-end gap-[2px]">
-        {bars.map((bar) => (
-          <span
-            key={bar.id}
-            className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
-            style={{ height: `${Math.max(15, Math.round(bar.v * 100))}%` }}
-          />
-        ))}
-      </span>
-      <span className="tabular-nums">
-        录音中 {mm}:{ss}
-      </span>
-      <span className="text-[var(--t5)]">松开发送</span>
-      <button
-        type="button"
-        aria-label="取消录音"
-        title="取消录音"
-        onClick={onCancel}
-        className="ml-1 rounded-full px-1 text-sm leading-none text-[var(--t5)] hover:bg-[var(--hover-bg)]"
+    <div className="vc-pill-recording flex flex-col items-end gap-1.5">
+      <div
+        role="status"
+        aria-label="语音操控：录音中，松开热键结束"
+        title="录音中——松开热键结束"
+        className={`${SHELL} h-9 gap-2 whitespace-nowrap rounded-full px-3 text-xs`}
       >
-        ×
-      </button>
+        <span
+          aria-hidden
+          className="vc-pill-rec-dot h-2 w-2 rounded-full bg-red-500"
+        />
+        <span aria-hidden className="vc-pill-wave flex h-4 items-end gap-[2px]">
+          {bars.map((bar) => (
+            <span
+              key={bar.id}
+              className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+              style={{ height: `${Math.max(15, Math.round(bar.v * 100))}%` }}
+            />
+          ))}
+        </span>
+        <span className="tabular-nums">
+          录音中 {mm}:{ss}
+        </span>
+        <span className="text-[var(--t5)]">松开发送</span>
+        <button
+          type="button"
+          aria-label="取消录音"
+          title="取消录音"
+          onClick={onCancel}
+          className="ml-1 rounded-full px-1 text-sm leading-none text-[var(--t5)] hover:bg-[var(--hover-bg)]"
+        >
+          ×
+        </button>
+      </div>
+      {partial && (
+        <p
+          aria-live="polite"
+          aria-label="识别中的临时文字"
+          className="nm-card vc-pill-partial w-[340px] max-w-full overflow-y-auto whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-xs leading-5 text-[var(--t2)]"
+          style={{ maxHeight: "4.5em" }}
+        >
+          {partial}
+        </p>
+      )}
     </div>
   );
 }
@@ -717,7 +731,13 @@ export function VcPill({
   }
 
   if (state.phase === "recording") {
-    return <RecordingBar level={level} onCancel={() => onCancel?.()} />;
+    return (
+      <RecordingBar
+        level={level}
+        partial={state.partial}
+        onCancel={() => onCancel?.()}
+      />
+    );
   }
 
   if (state.phase === "finalizing") {

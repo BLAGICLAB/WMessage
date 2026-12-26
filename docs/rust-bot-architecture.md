@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 418 个文件、约 19.2 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 420 个文件、约 19.4 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -653,12 +653,14 @@ src-tauri/src/
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (951) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1093) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state 四命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
 │   │                 在途语音回合登记（同热键按下停止；后端 bind_tracked_turn 与
-│   │                 vc_turn_bind/end 双绑定）+ 20Hz 电平广播 vc-level
-│   ├── voice/tests.rs (460) 状态机 / 命令 / 事件 / 在途回合等单测（独立测试子模块）
+│   │                 vc_turn_bind/end 双绑定）+ 20Hz 电平广播 vc-level；录音期接入流式
+│   │                 聆听 worker，临时字只经 emit_partial 发 vc-pill 的 vc-partial（当前句
+│   │                 单槽守卫，不落库/审计），终稿经全局 ASR 队列串行识别
+│   ├── voice/tests.rs (508) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行守卫等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (865) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起开关）、事务式注册/切换/回滚、
@@ -684,7 +686,15 @@ src-tauri/src/
 │   ├── voice/models.rs (538) 三模型实测 URL+sha256 + 按需下载 + 进度事件（就绪校验按文件戳缓存）
 │   ├── voice/audio.rs (651) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样 +
 │   │                 独立原子槽实时电平峰值（不消费 PCM 帧）
-│   ├── voice/vad.rs (220) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 静音裁剪）
+│   ├── voice/vad.rs (229) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 流式 score_chunk；
+│   │                 静音裁剪仅测试保留）
+│   ├── voice/listen.rs (997) 流式聆听内核：32ms 帧分段状态机（400ms 预录不截首字、
+│   │                 2 帧起点 / 3 帧 barge、免提 700ms 静音断句 + 300ms 尾音、单句 30s 上限、
+│   │                 PTT 松手手动收口）、独立采集线程轮询命令与 200ms 尾帧排空、
+│   │                 PartialScheduler（1200ms 起始 / 550ms 节拍）
+│   ├── voice/asr_lane.rs (608) 全局单线程 ASR 队列：partial 单飞合并最新 + 12s 尾窗、
+│   │                 PartialThrottle 降频/停用、final 丢弃排队 partial 并优先于在途后续执行、
+│   │                 串行 finals 不报 busy；临时字只经回调发 vc-pill
 │   └── voice/asr.rs (1013) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
 ├── bot_desktop.rs (880) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/
@@ -1079,7 +1089,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 418 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 420 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1192,10 +1202,12 @@ flowchart TD
 - `vc/model.rs`
 - `vc/runner.rs`
 - `voice/asr.rs`
+- `voice/asr_lane.rs`
 - `voice/audio.rs`
 - `voice/cursor.rs`
 - `voice/hotkey.rs`
 - `voice/hotkey_tests.rs`
+- `voice/listen.rs`
 - `voice/mod.rs`
 - `voice/models.rs`
 - `voice/permission.rs`

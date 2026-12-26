@@ -6,9 +6,9 @@
 
 ## 0. 批次总览
 
-> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial`、拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
+> **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial` 已于 2026-12-26 补上，见 §13；拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
 >
-> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-partial` / `vc-caption` / `vc-error` 仍未实现；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）；上轮只读审计 P1（N-01 转交确认与每轮 1 次上限）与 P2/P3（N-02~N-06、N-08、N-09）整改已落地工作区（未提交），见 §11.1 与台账 §三对应行。
+> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-caption` / `vc-error` 仍未实现（`vc-partial` 已于 2026-12-26 落地，见 §13）；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）；上轮只读审计 P1（N-01 转交确认与每轮 1 次上限）与 P2/P3（N-02~N-06、N-08、N-09）整改已落地工作区（未提交），见 §11.1 与台账 §三对应行。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -107,7 +107,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 6. 两键热键与浮窗改造（阶段 A，2026-12-24）
 
-> 状态：**已实施**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。阶段 B（macOS `NSPanel` 非激活/全屏覆盖、Windows noactivate、同热键停止、真实波形、自动收起）见 §7；`vc-partial`、拖动/位置记忆未做。
+> 状态：**已实施**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。阶段 B（macOS `NSPanel` 非激活/全屏覆盖、Windows noactivate、同热键停止、真实波形、自动收起）见 §7；`vc-partial` 已于 2026-12-26 落地（见 §13），拖动/位置记忆未做。
 
 **落地内容**：
 
@@ -127,7 +127,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 7. 原生非激活/全屏覆盖、同热键停止、真实波形与自动收起（阶段 B，2026-12-24）
 
-> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：`vc-partial` 流式识别文字、浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透。另 2026-12-25 审计登记仍未实现并挂账：D-9 鼠标抢占、R6 诊断卡、`vc-caption` / `vc-error`（`vc-confirm` 已在修复轮补上后端通知与浮窗待确认态，并已落地语音浮窗确认卡：确认只由浮窗呈现并可直接操作，见 §12；D-11 操控模型+视觉探针已于同批落地，见 ACC-P-43）。
+> 状态：**已实施（核心 + 波形 + 自动收起 + 录音条单行宽度修复）**；方案与依据见 [VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md](./VOICE-CONTROL-HOTKEY-OVERLAY-REDESIGN-2026-12-24.md) §3.6。未做：浮窗拖动/位置记忆、`set_ignore_cursor_events(true)` 点击穿透（`vc-partial` 流式识别文字已于 2026-12-26 落地，见 §13）。另 2026-12-25 审计登记仍未实现并挂账：D-9 鼠标抢占、R6 诊断卡、`vc-caption` / `vc-error`（`vc-confirm` 已在修复轮补上后端通知与浮窗待确认态，并已落地语音浮窗确认卡：确认只由浮窗呈现并可直接操作，见 §12；D-11 操控模型+视觉探针已于同批落地，见 ACC-P-43）。
 
 **落地内容**：
 
@@ -308,3 +308,16 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 **验收**：定向 `cargo test --lib -- voice_confirm pending_confirms confirm_skill_pause` 9 passed；`npx vitest run` 4 文件 86 passed；`cargo check` 通过；全量门禁结果见交付说明。
 
 **未实机覆盖（如实声明）**：尚未在运行中的 Tauri 实机验证浮窗确认卡呈现与按钮操作、主窗口不置前不弹窗、`vc_pending_confirms` 重查还原、系统通知与真实 `ui_type` 确认卡脱敏对照；Windows 未验证。
+
+
+## 13. 路线 A+ 第一阶段批 1（2026-12-26）
+
+> 状态：**批 1 已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-152、验收卡 ACC-P-46。方案与验收口径见 [VOICE-CONTROL-A-PLUS-PHASE1-2026-12-26.md](./VOICE-CONTROL-A-PLUS-PHASE1-2026-12-26.md)。
+
+**落地内容**：
+
+- 后端流式聆听内核：新增 `src-tauri/src/voice/listen.rs`（32ms 帧分段状态机：400ms 预录 13 帧不截首字、2 帧/64ms 起点、3 帧/96ms barge 一次、免提 22 帧/700ms 静音断句并裁尾音 300ms、单句 30s 上限、PTT 松手手动收口；`ListeningHandle` 独立采集线程 10ms 轮询收口/取消、Finalize 排空 200ms 尾帧、取消/丢弃即停并 join；`PartialScheduler` 1200ms 起始/550ms 节拍）与 `src-tauri/src/voice/asr_lane.rs`（全局单线程 ASR 队列：partial 单飞合并最新、输入最近 12s 尾窗、`PartialThrottle` 单次超 400ms 间隔翻倍上限 2s、连续 2 次超 1200ms 本轮停用、final 丢弃排队 partial 并在在途后优先执行、finals 串行不报 busy、partial 错误吞掉）。`voice/vad.rs` 暴露 `score_chunk` 流式评分（静音裁剪仅测试保留）；`voice/mod.rs` 接入 worker 与 `asr_lane`，`CURRENT_UTTERANCE` 当前句单槽与 `emit_partial` 唯一出口只发 `vc-pill` 的 `vc-partial { utteranceId, seq, text }`，终稿继续走 `submit_final` + 30s 超时与既有错误口径。
+- 前端临时字：`src/components/VoiceControl/vcPillReducer.ts` 承接原 `useVcPillState.ts` 纯 reducer（增 `partial` 仅录音态接收、首条绑定句 id、同句 seq 严格递增、错句/乱序/空文本丢弃、不覆盖 transcript、离开录音/终稿/新录音/取消/错误/收起清空）；`useVcPillState.ts` 只留订阅与 hook（订阅 `vc-partial` 校验载荷后 dispatch）；`VcPill.tsx` 录音条下方显示 `aria-live="polite"` 临时字条（限高 4.5em 可滚动，不纳入回复区）。
+- 测试：`voice::listen` 13 例、`voice::asr_lane` 9 例、`voice::tests` 2 例（临时字载荷驼峰序列化、生产仅 `asr::transcribe` 一处调用且临时字只发 `vc-pill`）、`voice::` 合计 120 passed/2 ignored；`vcPillReducer.test.ts` 4 例、`VcPill.test.tsx` 新增临时字展示/刷新/乱序错句丢弃/终稿清空，4 文件 70 例；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`npx tsc --noEmit`、`npx oxlint src`、`npx knip --no-progress`、Windows 目标交叉检查通过。
+- 文档：`SPEC.md` 6-152、矩阵 6-152、卡 ACC-P-46、`docs/acceptance/event-names.md` 328（新增广播事件 `vc-partial`）、架构 420 文件/19.4 万行与 voice 树/§6.4 条目、事实表、设计/台账同步、验收队列重生成。
+- **未实机覆盖（如实声明）**：真实麦克风临时字首条时延与刷新间隔、慢 ASR 降频/停用、终稿并发 30 次无 busy、取消/错误无迟到临时字、连续录音 20 次无残留尚未在运行中的 Tauri 实机验证；Windows 实机未验证。

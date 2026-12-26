@@ -19,16 +19,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 
 use crate::error::{CommandError, CommandResult};
 mod asr;
+mod asr_lane;
 mod audio;
 pub(crate) mod cursor;
 pub(crate) mod hotkey;
+pub(crate) mod listen;
 pub(crate) mod models;
 pub(crate) mod permission;
 pub(crate) mod pill;
@@ -67,6 +69,69 @@ pub(crate) struct VcTranscriptReady {
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct VcLevel {
     pub(crate) level: f32,
+}
+
+/// 临时识别文字事件载荷：仅发 vc-pill 做视觉反馈
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VcPartial {
+    pub(crate) utterance_id: String,
+    pub(crate) seq: u64,
+    pub(crate) text: String,
+}
+
+/// 当前正在聆听的句子 id：临时字结果只在该句仍是当前句且未收口时送达浮窗
+static CURRENT_UTTERANCE: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_current_utterance(utterance_id: &str) {
+    *CURRENT_UTTERANCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(utterance_id.to_string());
+}
+
+fn clear_current_utterance(utterance_id: &str) {
+    let mut cur = CURRENT_UTTERANCE.lock().unwrap_or_else(|e| e.into_inner());
+    if cur.as_deref() == Some(utterance_id) {
+        *cur = None;
+    }
+}
+
+fn is_current_utterance(utterance_id: &str) -> bool {
+    CURRENT_UTTERANCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(utterance_id)
+}
+
+/// 全局串行识别队列：partial 与 final 共用，避免两路同时 try_lock 撞 ENGINE
+fn asr_lane<R: tauri::Runtime>(app: &AppHandle<R>) -> &'static asr_lane::AsrLane {
+    static LANE: OnceLock<asr_lane::AsrLane> = OnceLock::new();
+    LANE.get_or_init(|| {
+        let worker_app = app.clone();
+        let transcribe: asr_lane::TranscribeFn =
+            Arc::new(move |pcm: &[i16]| asr::transcribe(&worker_app, pcm));
+        let partial_app = app.clone();
+        let on_partial: asr_lane::PartialSink =
+            Arc::new(move |utterance_id: &str, seq: u64, text: &str| {
+                emit_partial(&partial_app, utterance_id, seq, text);
+            });
+        asr_lane::AsrLane::spawn(transcribe, on_partial)
+    })
+}
+
+/// 临时字唯一出口：只发 vc-pill 做视觉反馈；不落库、不写审计、不进快车道/模型
+fn emit_partial<R: tauri::Runtime>(app: &AppHandle<R>, utterance_id: &str, seq: u64, text: &str) {
+    if !is_current_utterance(utterance_id) || text.trim().is_empty() {
+        return;
+    }
+    let _ = app.emit_to(
+        "vc-pill",
+        "vc-partial",
+        VcPartial {
+            utterance_id: utterance_id.to_string(),
+            seq,
+            text: text.to_string(),
+        },
+    );
 }
 
 /// 一次语音回合的在途登记：识别完成即建立，模型循环终态 / 命令层收尾清理
@@ -181,10 +246,8 @@ fn turn_tracker() -> std::sync::MutexGuard<'static, TurnTracker> {
 struct Active {
     /// 录音会话序号：60 秒看门狗只收口自己那一段
     id: u64,
-    /// 采集帧接收端（流本体在专属线程里，kill 发送端 drop 即停）
-    rx: Option<mpsc::Receiver<Vec<i16>>>,
-    /// 停止信号发送端：drop = 常驻线程收尾 = 流停
-    kill: Option<mpsc::Sender<()>>,
+    /// 聆听线程（消费采集帧，实时 VAD/分段/临时字；收口与取消都经它）
+    worker: Option<listen::ListeningHandle>,
     /// 电平广播线程停止信号：drop = 线程收尾并补发 0 电平
     level_stop: Option<mpsc::Sender<()>>,
     /// 60 秒看门狗停止信号：drop = 线程立即退出
@@ -300,14 +363,18 @@ where
     }
 }
 
-/// 限时识别：模型推理在后台线程执行，超时视为失败（孤儿线程由引擎锁挡住并发）
+/// 限时终稿识别：经全局串行 ASR 队列（partial 在途不会撞锁），仍按既有超时口径
 fn transcribe_with_timeout<R: tauri::Runtime>(
     app: &AppHandle<R>,
+    utterance_id: &str,
     pcm: Vec<i16>,
 ) -> Result<String, String> {
-    let worker = app.clone();
+    let rx = asr_lane(app).submit_final(utterance_id, pcm);
     let budget = Duration::from_secs(ASR_TIMEOUT_SECS);
-    match run_with_timeout(budget, move || asr::transcribe(&worker, &pcm)) {
+    match run_with_timeout(budget, move || {
+        rx.recv()
+            .unwrap_or_else(|_| Err("语音识别线程异常退出".into()))
+    }) {
         Ok(result) => result,
         Err(message) => Err(message),
     }
@@ -315,6 +382,46 @@ fn transcribe_with_timeout<R: tauri::Runtime>(
 
 fn emit_state<R: tauri::Runtime>(app: &AppHandle<R>, phase: &VcPhase) {
     let _ = app.emit("vc-state", phase);
+}
+
+/// 聆听线程事件出口：维护当前句 id（临时字栅栏）并清理收口后的排队 partial
+fn listen_event_sink<R: tauri::Runtime>(app: AppHandle<R>) -> listen::ListenEventSink {
+    Arc::new(move |event| match event {
+        listen::ListenEvent::SpeechStart { utterance_id } => {
+            set_current_utterance(&utterance_id);
+        }
+        listen::ListenEvent::BargeIn { utterance_id } => {
+            log::debug!(target: "voice", "检测到打断候选 utterance={utterance_id}");
+        }
+        listen::ListenEvent::UtteranceEnded { utterance_id } => {
+            clear_current_utterance(&utterance_id);
+            asr_lane(&app).cancel_partials(&utterance_id);
+        }
+        listen::ListenEvent::Utterance {
+            utterance_id,
+            pcm,
+            reason,
+        } => {
+            log::debug!(
+                target: "voice",
+                "聆听线程产出语音段 utterance={utterance_id} samples={} reason={reason:?}",
+                pcm.len()
+            );
+        }
+        listen::ListenEvent::VadError { message } => {
+            log::warn!(target: "voice", "流式 VAD 打分失败：{message}");
+        }
+    })
+}
+
+/// 临时字提交出口：只对当前句提交（结束/取消后的迟到提交直接丢弃）
+fn listen_partial_sink<R: tauri::Runtime>(app: AppHandle<R>) -> listen::PartialFn {
+    Arc::new(move |utterance_id, seq, pcm| {
+        if !is_current_utterance(utterance_id) {
+            return;
+        }
+        asr_lane(&app).submit_partial(utterance_id, seq, pcm);
+    })
 }
 
 /// PTT 热键事件队列：按下/松开按到达顺序串行处理。
@@ -480,16 +587,23 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
             ));
         }
     };
-    let level = job.level;
+    let level = Arc::clone(&job.level);
     let record_id = RECORD_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     let (level_stop_tx, level_stop_rx) = mpsc::channel::<()>();
     // 60 秒看门狗：到点仍停在同一段录音上就自动收口；提前结束/取消时
     // timer_stop 发送端被 drop，线程立即醒来退出
     let (timer_stop_tx, timer_stop_rx) = mpsc::channel::<()>();
+    // 采集帧交给独立聆听线程消费（流式 VAD / 预录 / 临时字），cpal 回调只投帧
+    let worker = listen::spawn(
+        app,
+        job,
+        listen::ListenMode::Ptt,
+        listen_event_sink(app.clone()),
+        listen_partial_sink(app.clone()),
+    );
     st.active = Some(Active {
         id: record_id,
-        rx: Some(job.rx),
-        kill: job.kill,
+        worker: Some(worker),
         level_stop: Some(level_stop_tx),
         timer_stop: Some(timer_stop_tx),
         started_at: Instant::now(),
@@ -570,50 +684,84 @@ fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase>
     Ok(phase)
 }
 
-/// 收口线程主体：停流 → 排空 PCM → VAD 裁剪 → 识别 → 提交/报错。
-/// 终态广播与放开收口闸在同一把状态锁内完成：按下侧看到闸放开时终态
-/// 已经发出，不会出现 Idle 晚于新录音 Recording 的乱序。
+/// 收口线程主体：向聆听线程要最终语音段（停流→排空尾帧→流式 VAD 分段）→
+/// 限时识别 → 提交/报错。终态广播与放开收口闸在同一把状态锁内完成：按下侧
+/// 看到闸放开时终态已经发出，不会出现 Idle 晚于新录音 Recording 的乱序。
 fn finalize_capture<R: tauri::Runtime>(
     app: &AppHandle<R>,
     mut active: Active,
     mut guard: FinalizeGuard,
 ) {
     let seq = guard.seq;
-    // 停采集：drop kill 发送端 → 常驻线程收尾 → 流停；rx 留着收尾帧。
     // 电平线程与 60 秒看门狗同时停掉，避免识别阶段继续广播或再次触发收口。
-    active.kill = None;
     active.level_stop = None;
     active.timer_stop = None;
-    let mut pcm: Vec<i16> = active.rx.take().map(drain_frames).unwrap_or_default();
-    if truncate_to_record_limit(active.started_at.elapsed(), &mut pcm) {
-        log::warn!(target: "voice", "录音达到 {MAX_RECORD_SECS}s 上限，已截断并自动收口");
-    }
     let finish_phase = |app: &AppHandle<R>, guard: &mut FinalizeGuard, phase: VcPhase| {
         let mut st = capture_state();
         FinalizeGuard::clear_locked(&mut st, seq);
         emit_state(app, &phase);
         guard.disarm();
     };
-    // VAD 裁剪：模型缺失时如实报错（不静默降级成整段送识别）
-    let trimmed = match vad::VadSession::load(app) {
-        Ok(mut session) => vad::trim_silence(&pcm, &mut session),
-        Err(e) => {
+    let outcome = match active.worker.as_mut() {
+        Some(worker) => match worker.request_finalize() {
+            Some(rx) => match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(outcome) => outcome,
+                Err(_) => listen::ListenOutcome::Error {
+                    code: "vad_unavailable",
+                    message: "语音收口超时，请重试".into(),
+                },
+            },
+            None => listen::ListenOutcome::Error {
+                code: "vad_unavailable",
+                message: "语音聆听线程已退出".into(),
+            },
+        },
+        None => listen::ListenOutcome::NoSpeech,
+    };
+    if let Some(worker) = active.worker.as_mut() {
+        worker.join_worker();
+    }
+    let (utterance_id, mut pcm) = match outcome {
+        listen::ListenOutcome::Error { code, message } => {
             finish_phase(
                 app,
                 &mut guard,
                 VcPhase::Error {
-                    code: "vad_unavailable".into(),
-                    message: e,
+                    code: code.into(),
+                    message,
                 },
             );
             return;
         }
+        listen::ListenOutcome::NoSpeech => {
+            let phase = if finalize_cancelled() {
+                VcPhase::Cancelled
+            } else {
+                VcPhase::Error {
+                    code: "no_speech".into(),
+                    message: "没有识别到语音".into(),
+                }
+            };
+            finish_phase(app, &mut guard, phase);
+            return;
+        }
+        listen::ListenOutcome::Utterance {
+            utterance_id,
+            pcm,
+            reason,
+        } => {
+            log::debug!(target: "voice", "PTT 收口语音段 samples={} reason={reason:?}", pcm.len());
+            (utterance_id, pcm)
+        }
     };
+    if truncate_to_record_limit(active.started_at.elapsed(), &mut pcm) {
+        log::warn!(target: "voice", "录音达到 {MAX_RECORD_SECS}s 上限，已截断并自动收口");
+    }
     if finalize_cancelled() {
         finish_phase(app, &mut guard, VcPhase::Cancelled);
         return;
     }
-    if trimmed.is_empty() {
+    if pcm.is_empty() {
         finish_phase(
             app,
             &mut guard,
@@ -624,7 +772,7 @@ fn finalize_capture<R: tauri::Runtime>(
         );
         return;
     }
-    let transcript = match transcribe_with_timeout(app, trimmed) {
+    let transcript = match transcribe_with_timeout(app, &utterance_id, pcm) {
         Ok(transcript) if transcript.trim().is_empty() => {
             finish_phase(
                 app,
@@ -691,11 +839,12 @@ fn cancel_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> 
         st.active.take()
     };
     if let Some(mut active) = active {
-        active.kill = None; // 常驻线程收尾，流停
+        // 取消聆听线程（停流、丢缓冲、清当前句与临时字栅栏），等它退出
+        if let Some(mut worker) = active.worker.take() {
+            worker.cancel();
+        }
         active.level_stop = None;
         active.timer_stop = None;
-        // 排空残留帧（发送端已关，try_recv 很快 Err，循环自然结束）
-        while active_rx_drain(&mut active).is_some() {}
     }
     let phase = VcPhase::Cancelled;
     emit_state(app, &phase);
@@ -709,11 +858,8 @@ pub(crate) fn cancel_active<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn active_rx_drain(active: &mut Active) -> Option<Vec<i16>> {
-    active.rx.as_ref().and_then(|rx| rx.try_recv().ok())
-}
-
-/// 排空采集帧通道（release 收尾用；电平走独立原子槽，不消费这里的 PCM）
+/// 排空采集帧通道（测试锁定电平读取不消费 PCM；生产消费在聆听线程）
+#[cfg(test)]
 fn drain_frames(rx: mpsc::Receiver<Vec<i16>>) -> Vec<i16> {
     let mut pcm = Vec::new();
     while let Ok(frame) = rx.recv_timeout(Duration::from_millis(200)) {
@@ -910,14 +1056,10 @@ pub fn vc_state() -> CommandResult<VcPhase> {
 /// 测试钩子：装一段假录音会话（无真实采集设备也能验关闭开关取消录音）
 #[cfg(test)]
 pub(crate) fn install_active_for_test() {
-    let (kill_tx, _kill_rx) = mpsc::channel::<()>();
     let (level_tx, _level_rx) = mpsc::channel::<()>();
-    let (frame_tx, frame_rx) = mpsc::channel::<Vec<i16>>();
-    drop(frame_tx);
     capture_state().active = Some(Active {
         id: 0,
-        rx: Some(frame_rx),
-        kill: Some(kill_tx),
+        worker: None,
         level_stop: Some(level_tx),
         timer_stop: None,
         started_at: Instant::now(),
