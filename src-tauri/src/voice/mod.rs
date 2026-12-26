@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::error::{CommandError, CommandResult};
+use session::CaptureGate;
 mod asr;
 mod asr_lane;
 mod audio;
@@ -35,6 +36,7 @@ pub(crate) mod models;
 pub(crate) mod permission;
 pub(crate) mod pill;
 mod pill_native;
+mod session;
 mod vad;
 
 /// 单段录音上限（秒）：到点自动收口（voice-input 方案同口径）
@@ -102,6 +104,13 @@ fn is_current_utterance(utterance_id: &str) -> bool {
         == Some(utterance_id)
 }
 
+fn take_current_utterance() -> Option<String> {
+    CURRENT_UTTERANCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
 /// 全局串行识别队列：partial 与 final 共用，避免两路同时 try_lock 撞 ENGINE
 fn asr_lane<R: tauri::Runtime>(app: &AppHandle<R>) -> &'static asr_lane::AsrLane {
     static LANE: OnceLock<asr_lane::AsrLane> = OnceLock::new();
@@ -140,6 +149,8 @@ struct TrackedTurn {
     turn_id: String,
     session_id: Option<String>,
     created_at: Instant,
+    /// 未绑定被打断：一旦绑定立即要求停止（开口打断旧轮）
+    stop_when_bound: bool,
 }
 
 /// 按下热键时的裁决：停止在途回合 / 等会话绑定 / 开始新录音
@@ -148,6 +159,13 @@ enum PressDecision {
     Stop(String),
     IgnorePendingTurn,
     Record,
+}
+
+/// 打断目标：已绑定直接停；未绑定先记绑定即停
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StopTarget {
+    Bound { turn_id: String, session_id: String },
+    Unbound { turn_id: String },
 }
 
 #[derive(Default)]
@@ -161,18 +179,30 @@ impl TurnTracker {
             turn_id: turn_id.to_string(),
             session_id: None,
             created_at: now,
+            stop_when_bound: false,
         });
     }
 
-    fn bind(&mut self, turn_id: &str, session_id: &str) {
+    fn try_track(&mut self, turn_id: &str, now: Instant) -> bool {
+        if self.current.is_some() {
+            return false;
+        }
+        self.track(turn_id, now);
+        true
+    }
+
+    /// 绑定会话；返回该回合是否在未绑定期间已被打断（需立刻停止）
+    fn bind(&mut self, turn_id: &str, session_id: &str) -> bool {
         if session_id.trim().is_empty() {
-            return;
+            return false;
         }
         if let Some(turn) = self.current.as_mut() {
             if turn.turn_id == turn_id {
                 turn.session_id = Some(session_id.to_string());
+                return std::mem::take(&mut turn.stop_when_bound);
             }
         }
+        false
     }
 
     fn end(&mut self, turn_id: &str) -> Option<TrackedTurn> {
@@ -232,20 +262,97 @@ impl TurnTracker {
             == Some(session_id)
     }
 
+    fn mark_stop_target(&mut self) -> Option<StopTarget> {
+        let turn = self.current.as_mut()?;
+        match &turn.session_id {
+            Some(sid) => Some(StopTarget::Bound {
+                turn_id: turn.turn_id.clone(),
+                session_id: sid.clone(),
+            }),
+            None => {
+                turn.stop_when_bound = true;
+                Some(StopTarget::Unbound {
+                    turn_id: turn.turn_id.clone(),
+                })
+            }
+        }
+    }
+
+    fn reap_stale_unbound(&mut self, now: Instant) -> Option<String> {
+        let stale = self.current.as_ref().is_some_and(|turn| {
+            turn.session_id.is_none()
+                && now.saturating_duration_since(turn.created_at)
+                    >= Duration::from_secs(TURN_BIND_TIMEOUT_SECS)
+        });
+        if stale {
+            self.current.take().map(|turn| turn.turn_id)
+        } else {
+            None
+        }
+    }
+
     fn clear(&mut self) {
         self.current = None;
     }
 }
 
 static TURN: Mutex<TurnTracker> = Mutex::new(TurnTracker { current: None });
+static TURN_CHANGE: std::sync::Condvar = std::sync::Condvar::new();
 
 fn turn_tracker() -> std::sync::MutexGuard<'static, TurnTracker> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn wake_turn_waiters() {
+    TURN_CHANGE.notify_all();
+}
+
+/// 等回合表变化或超时（待发转录线程等待旧轮清空）
+fn wait_turn_change(timeout: Duration) {
+    let guard = turn_tracker();
+    let _ = TURN_CHANGE.wait_timeout(guard, timeout);
+}
+
+fn tracker_has_current() -> bool {
+    turn_tracker().current.is_some()
+}
+
+/// 仅在回合表空闲时登记新回合（免提单槽不变量）
+fn try_track_turn_if_idle(turn_id: &str) -> bool {
+    let tracked = turn_tracker().try_track(turn_id, Instant::now());
+    if tracked {
+        wake_turn_waiters();
+    }
+    tracked
+}
+
+fn mark_stop_target() -> Option<StopTarget> {
+    turn_tracker().mark_stop_target()
+}
+
+/// 回收超过绑定等待上限的未绑定回合；返回被回收的 turnId
+fn reap_stale_unbound_turn(now: Instant) -> Option<String> {
+    let reaped = turn_tracker().reap_stale_unbound(now);
+    if let Some(turn_id) = reaped.as_deref() {
+        crate::vc::context::clear_turn_prefetch(turn_id);
+        wake_turn_waiters();
+    }
+    reaped
+}
+
+fn end_tracked_turn(turn_id: &str) -> Option<TrackedTurn> {
+    let removed = turn_tracker().end(turn_id);
+    if removed.is_some() {
+        wake_turn_waiters();
+    }
+    removed
+}
+
 struct Active {
     /// 录音会话序号：60 秒看门狗只收口自己那一段
     id: u64,
+    /// 聆听模式：PTT 手动收口 / 免提自动断句
+    mode: listen::ListenMode,
     /// 聆听线程（消费采集帧，实时 VAD/分段/临时字；收口与取消都经它）
     worker: Option<listen::ListeningHandle>,
     /// 电平广播线程停止信号：drop = 线程收尾并补发 0 电平
@@ -326,6 +433,28 @@ fn current_phase(finalizing: bool, active: bool) -> VcPhase {
     }
 }
 
+/// `vc_state` / `vc_session_state` 共用的当前阶段：免提会话不占用 PTT 录音态
+fn current_vc_phase() -> VcPhase {
+    let st = capture_state();
+    let recording = st
+        .active
+        .as_ref()
+        .is_some_and(|active| active.mode == listen::ListenMode::Ptt);
+    current_phase(st.finalizing, recording)
+}
+
+/// `vc_session_state` 快照：扁平 phase + 可选错误字段 + handsFree
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VcSessionSnapshot {
+    phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    hands_free: bool,
+}
+
 /// 超过录音上限时把 PCM 截断到上限长度；返回是否触达上限
 fn truncate_to_record_limit(elapsed: Duration, pcm: &mut Vec<i16>) -> bool {
     if elapsed < Duration::from_secs(MAX_RECORD_SECS) {
@@ -389,28 +518,34 @@ fn listen_event_sink<R: tauri::Runtime>(app: AppHandle<R>) -> listen::ListenEven
     Arc::new(move |event| match event {
         listen::ListenEvent::SpeechStart { utterance_id } => {
             set_current_utterance(&utterance_id);
+            session::on_speech_start();
             crate::vc::context::start_prefetch(app.clone(), &utterance_id);
         }
         listen::ListenEvent::BargeIn { utterance_id } => {
             log::debug!(target: "voice", "检测到打断候选 utterance={utterance_id}");
+            session::on_barge_in(app.clone(), &utterance_id);
         }
         listen::ListenEvent::UtteranceEnded { utterance_id } => {
             clear_current_utterance(&utterance_id);
             asr_lane(&app).cancel_partials(&utterance_id);
+            session::on_speech_ended();
         }
         listen::ListenEvent::Utterance {
             utterance_id,
             pcm,
             reason,
         } => {
+            let max_duration = reason == listen::SegmentEndReason::MaxDuration;
             log::debug!(
                 target: "voice",
                 "聆听线程产出语音段 utterance={utterance_id} samples={} reason={reason:?}",
                 pcm.len()
             );
+            session::on_utterance(app.clone(), utterance_id, pcm, max_duration);
         }
         listen::ListenEvent::VadError { message } => {
             log::warn!(target: "voice", "流式 VAD 打分失败：{message}");
+            session::on_vad_error(app.clone(), message);
         }
     })
 }
@@ -456,6 +591,67 @@ pub(crate) fn ptt_hotkey(app: &tauri::AppHandle, pressed: bool) {
     }
 }
 
+/// 前置失败统一「发错误态 + 上抛」：胶囊即时转错误并给行动指引，
+/// 命令层同时拿到带稳定错误码的 Err（两条通道一个真相）
+fn precondition_fail<R: tauri::Runtime>(app: &AppHandle<R>, err: CommandError) -> CommandError {
+    let phase = VcPhase::Error {
+        code: err.code().as_str().into(),
+        message: err.message(),
+    };
+    emit_state(app, &phase);
+    err
+}
+
+/// 采集前置门统一出口：命令类失败发错误态并上抛；遮蔽名单类失败发错误态并原地返回
+fn apply_capture_gate<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    stage: &str,
+) -> CommandResult<Option<VcPhase>> {
+    let Err(gate) = session::capture_gate(app, stage) else {
+        return Ok(None);
+    };
+    match gate {
+        CaptureGate::Disabled => Err(precondition_fail(app, CommandError::VcDisabled)),
+        CaptureGate::UiAutomationOff => {
+            Err(precondition_fail(app, CommandError::VcUiAutomationOff))
+        }
+        CaptureGate::ModelUnavailable(detail) => Err(precondition_fail(
+            app,
+            CommandError::VcModelUnavailable(detail),
+        )),
+        CaptureGate::MicDenied(detail) => {
+            Err(precondition_fail(app, CommandError::VcMicDenied(detail)))
+        }
+        blocked => {
+            let phase = blocked.error_phase();
+            emit_state(app, &phase);
+            Ok(Some(phase))
+        }
+    }
+}
+
+/// 电平广播线程：约 20Hz 发 vc-level，停止信号到达时补发 0 电平
+fn spawn_level_thread<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    level: Arc<std::sync::atomic::AtomicU32>,
+    level_stop_rx: mpsc::Receiver<()>,
+) {
+    std::thread::spawn(move || loop {
+        let stop = match level_stop_rx.recv_timeout(Duration::from_millis(LEVEL_EMIT_INTERVAL_MS)) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        };
+        let polled = f32::from_bits(level.swap(0, Ordering::Relaxed));
+        let payload = VcLevel {
+            level: if stop { 0.0 } else { polled },
+        };
+        let _ = app.emit_to("vc-pill", "vc-level", payload);
+        if stop {
+            break;
+        }
+    });
+}
+
 /// 按下热键（开始录音）。前置检查按序快速失败：
 /// 功能开关 → UI 自动化总开关 → 模型就绪 → 麦克风权限 → 无并发会话 → 采集打开。
 #[tauri::command]
@@ -467,23 +663,27 @@ pub async fn vc_press<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcP
 }
 
 fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
-    // 前置失败统一「发错误态 + 上抛」：胶囊即时转错误并给行动指引，
-    // 命令层同时拿到带稳定错误码的 Err（两条通道一个真相）
-    fn precondition_fail<R: tauri::Runtime>(app: &AppHandle<R>, err: CommandError) -> CommandError {
-        let phase = VcPhase::Error {
-            code: err.code().as_str().into(),
-            message: err.message(),
-        };
-        emit_state(app, &phase);
-        err
-    }
     // 每次按下把浮窗锚定到鼠标所在显示器（录音与回复期间不再随鼠标跳屏；
     // 前置检查失败转错误态时卡片也出现在当前屏）
     crate::voice::pill::anchor_to_cursor(app);
+    // 免提会话中按热键 = 停止当前轮并退出免提、立即关麦；不进入开录音逻辑
+    if session::is_active() {
+        match session::stop_with_phase(app, session::StopReason::Hotkey, VcPhase::Idle) {
+            Ok(true) => return Ok(VcPhase::Idle),
+            Ok(false) => {}
+            Err(e) => return Err(CommandError::Internal(format!("停止免提会话失败：{e}"))),
+        }
+    }
     // 上一轮语音回合还在途：同热键按下 = 停止它，而不是开新录音。
     // 裁决结果先存局部再 match：守卫若跨 arm 存活，停止路径里再取
     // 回合表会自锁。
-    let decision = turn_tracker().decide_press(Instant::now());
+    let decision = {
+        let decision = turn_tracker().decide_press(Instant::now());
+        if decision == PressDecision::Record {
+            wake_turn_waiters();
+        }
+        decision
+    };
     match decision {
         PressDecision::Record => {}
         PressDecision::IgnorePendingTurn => {
@@ -506,61 +706,8 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
             return Ok(VcPhase::Idle);
         }
     }
-    if !crate::vc::config::vc_enabled_with(app) {
-        return Err(precondition_fail(app, CommandError::VcDisabled));
-    }
-    if !crate::ui::ui_enabled_with(app, &crate::ui::SystemUiTokenStore) {
-        return Err(precondition_fail(app, CommandError::VcUiAutomationOff));
-    }
-    if !models::models_ready(app) {
-        return Err(precondition_fail(
-            app,
-            CommandError::VcModelUnavailable(
-                "语音模型未下载：请到 设置 › 语音操控 下载语音模型".into(),
-            ),
-        ));
-    }
-    let mic = permission::current();
-    if mic != permission::MicPermission::Granted {
-        return Err(precondition_fail(
-            app,
-            CommandError::VcMicDenied(permission::hint_for(mic, permission::is_bundled())),
-        ));
-    }
-    // 遮蔽名单：前台应用命中名单时不开麦克风、不采集；名单读不出来也
-    // 不开麦（fail-closed）——隐私开关坏了不能静默退回采集
-    match crate::vc::blocklist::blocked_focused_app(app) {
-        Ok(Some(app_name)) => {
-            crate::audit::write_event(
-                app,
-                crate::audit::AuditLevel::Info,
-                "vc.blocked_app_skip",
-                &[("app", app_name.clone())],
-            );
-            let phase = VcPhase::Error {
-                code: "blocked_app".into(),
-                message: format!(
-                    "「{app_name}」在你设置的遮蔽名单里：不读取界面也不截图。可在 设置 › 语音操控 调整遮蔽名单。"
-                ),
-            };
-            emit_state(app, &phase);
-            return Ok(phase);
-        }
-        Ok(None) => {}
-        Err(e) => {
-            crate::audit::write_event(
-                app,
-                crate::audit::AuditLevel::Warn,
-                "vc.blocklist_unavailable",
-                &[("stage", "press".to_string())],
-            );
-            let phase = VcPhase::Error {
-                code: "blocklist_unavailable".into(),
-                message: format!("读取遮蔽名单失败，为保护隐私不开启录音：{e}"),
-            };
-            emit_state(app, &phase);
-            return Ok(phase);
-        }
+    if let Some(phase) = apply_capture_gate(app, "press")? {
+        return Ok(phase);
     }
     // 状态检查、建流与登记在同一把锁内完成：收口中保持 finalizing；已有
     // 会话幂等保持 recording；否则持锁建流并登记，杜绝「检查空闲 → 松锁 →
@@ -604,6 +751,7 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     );
     st.active = Some(Active {
         id: record_id,
+        mode: listen::ListenMode::Ptt,
         worker: Some(worker),
         level_stop: Some(level_stop_tx),
         timer_stop: Some(timer_stop_tx),
@@ -612,21 +760,7 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     // 终态广播在持锁时先发：与松开侧的 Finalizing 严格按发生顺序到达
     let phase = VcPhase::Recording;
     emit_state(app, &phase);
-    let level_app = app.clone();
-    std::thread::spawn(move || loop {
-        let stop = match level_stop_rx.recv_timeout(Duration::from_millis(LEVEL_EMIT_INTERVAL_MS)) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
-            Err(mpsc::RecvTimeoutError::Timeout) => false,
-        };
-        let polled = f32::from_bits(level.swap(0, Ordering::Relaxed));
-        let payload = VcLevel {
-            level: if stop { 0.0 } else { polled },
-        };
-        let _ = level_app.emit_to("vc-pill", "vc-level", payload);
-        if stop {
-            break;
-        }
-    });
+    spawn_level_thread(app.clone(), level, level_stop_rx);
     let timer_app = app.clone();
     std::thread::spawn(move || {
         match timer_stop_rx.recv_timeout(Duration::from_secs(MAX_RECORD_SECS)) {
@@ -661,6 +795,14 @@ pub async fn vc_release<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<V
 fn release_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     let (active, seq) = {
         let mut st = capture_state();
+        if st
+            .active
+            .as_ref()
+            .is_some_and(|active| active.mode == listen::ListenMode::Handsfree)
+        {
+            // 免提会话由自动断句收口，热键松开不碰它
+            return Ok(VcPhase::Idle);
+        }
         let Some(active) = st.active.take() else {
             // 收口进行中收到重复松开：如实返回 finalizing，不覆盖状态
             if st.finalizing {
@@ -815,6 +957,7 @@ fn finalize_capture<R: tauri::Runtime>(
     crate::vc::context::migrate_prefetch_to_turn(&utterance_id, &turn_id);
     // 先登记再发事件：主窗口/热键可能在事件到达后立刻动作，不能有窗口期
     turn_tracker().track(&turn_id, Instant::now());
+    wake_turn_waiters();
     FinalizeGuard::clear_locked(&mut st, seq);
     let payload = VcTranscriptReady {
         turn_id,
@@ -835,6 +978,11 @@ pub async fn vc_cancel<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Vc
 }
 
 fn cancel_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
+    // 免提中取消 = 丢弃当前句/在途识别与待发句，保持免提聆听
+    if session::is_active() {
+        session::discard_current(app);
+        return Ok(VcPhase::Idle);
+    }
     let active = {
         let mut st = capture_state();
         // 收口（VAD/识别）进行中：置取消标记，收口线程在产出转录前放弃结果
@@ -857,11 +1005,121 @@ fn cancel_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> 
     Ok(phase)
 }
 
-/// 供开关关闭等路径调用：取消进行中的录音/收口（停流、停电平、丢弃缓冲）
+/// 供开关关闭 / 退出等路径调用：取消进行中的录音/收口；免提则停止会话并关麦
 pub(crate) fn cancel_active<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if session::is_active() {
+        if let Err(e) =
+            session::stop_with_phase(app, session::StopReason::Disabled, VcPhase::Cancelled)
+        {
+            log::warn!(target: "voice", "关闭开关时停止免提会话失败：{e}");
+        }
+        return;
+    }
     if let Err(e) = cancel_sync(app) {
         log::warn!(target: "voice", "取消进行中的语音会话失败：{e}");
     }
+}
+
+/// 应用退出清理：停止免提会话并关麦
+pub(crate) fn stop_handsfree_for_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    session::stop_for_exit(app);
+}
+
+/// 开启免提会话：与 PTT 按下相同的前置门 → 打开采集 → 持续聆听（自动断句）
+#[tauri::command]
+pub async fn vc_handsfree_start<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcPhase> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || handsfree_start_sync(&app2))
+        .await
+        .map_err(|e| CommandError::IoError(format!("免提启动任务失败：{e}")))?
+}
+
+fn handsfree_start_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
+    crate::voice::pill::anchor_to_cursor(app);
+    if let Some(phase) = apply_capture_gate(app, "handsfree")? {
+        return Ok(phase);
+    }
+    let mut sess = session::lock_state();
+    if sess.is_active() {
+        return Err(precondition_fail(
+            app,
+            CommandError::VcBusy("免提会话已在进行中".into()),
+        ));
+    }
+    let mut st = capture_state();
+    if st.finalizing {
+        return Err(precondition_fail(
+            app,
+            CommandError::VcBusy("正在收口上一段语音".into()),
+        ));
+    }
+    if st.active.is_some() {
+        return Err(precondition_fail(
+            app,
+            CommandError::VcBusy("当前已有录音会话".into()),
+        ));
+    }
+    let job = match audio::start_capture() {
+        Ok(job) => job,
+        Err(e) => {
+            drop(st);
+            drop(sess);
+            return Err(precondition_fail(
+                app,
+                CommandError::VcMicDenied(format!("麦克风不可用：打开采集设备失败（{e}）")),
+            ));
+        }
+    };
+    let level = Arc::clone(&job.level);
+    let record_id = RECORD_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let (level_stop_tx, level_stop_rx) = mpsc::channel::<()>();
+    let worker = listen::spawn(
+        app,
+        job,
+        listen::ListenMode::Handsfree,
+        listen_event_sink(app.clone()),
+        listen_partial_sink(app.clone()),
+    );
+    let (generation, watchdog_rx) = sess.activate(Instant::now());
+    st.active = Some(Active {
+        id: record_id,
+        mode: listen::ListenMode::Handsfree,
+        worker: Some(worker),
+        level_stop: Some(level_stop_tx),
+        timer_stop: None,
+        started_at: Instant::now(),
+    });
+    session::emit_session_event(app, true, true, None);
+    emit_state(app, &VcPhase::Idle);
+    spawn_level_thread(app.clone(), level, level_stop_rx);
+    drop(st);
+    drop(sess);
+    session::spawn_watchdog(app.clone(), generation, watchdog_rx);
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "vc.handsfree_start",
+        &[],
+    );
+    Ok(VcPhase::Idle)
+}
+
+/// 结束免提会话：幂等；关闭采集、丢弃当前句与预取、停止当前轮并广播会话结束
+#[tauri::command]
+pub async fn vc_handsfree_stop<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcPhase> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || handsfree_stop_sync(&app2))
+        .await
+        .map_err(|e| CommandError::IoError(format!("免提停止任务失败：{e}")))?
+}
+
+fn handsfree_stop_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
+    if session::stop_with_phase(app, session::StopReason::User, VcPhase::Idle)
+        .map_err(CommandError::Internal)?
+    {
+        return Ok(VcPhase::Idle);
+    }
+    Ok(current_vc_phase())
 }
 
 /// 排空采集帧通道（测试锁定电平读取不消费 PCM；生产消费在聆听线程）
@@ -874,9 +1132,19 @@ fn drain_frames(rx: mpsc::Receiver<Vec<i16>>) -> Vec<i16> {
     pcm
 }
 
-/// 把在一途语音回合绑定到聊天会话（只认当前在途的同一 turnId）
-pub(crate) fn bind_tracked_turn(turn_id: &str, session_id: &str) {
-    turn_tracker().bind(turn_id, session_id);
+/// 把在一途语音回合绑定到聊天会话（只认当前在途的同一 turnId）；
+/// 未绑定期间被开口打断的回合在绑定成功这一刻立刻走语音停止路径
+pub(crate) fn bind_tracked_turn<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    turn_id: &str,
+    session_id: &str,
+) {
+    let stop_now = turn_tracker().bind(turn_id, session_id);
+    if stop_now {
+        if let Err(e) = crate::bot::bot_stop_for_voice(app, Some(session_id.to_string())) {
+            log::warn!(target: "voice", "绑定即停的语音回合停止失败：{e}");
+        }
+    }
 }
 
 /// 正在执行的语音回合映射（sessionId → turnId）：流式事件出口据此盖
@@ -945,7 +1213,7 @@ pub(crate) fn tracked_turn_session() -> Option<String> {
 
 /// 丢弃某条在途登记（命令层前置失败时不让它占住热键）
 pub(crate) fn discard_tracked_turn(turn_id: &str) {
-    turn_tracker().end(turn_id);
+    let _ = end_tracked_turn(turn_id);
     crate::vc::context::clear_turn_prefetch(turn_id);
 }
 
@@ -980,7 +1248,7 @@ impl<R: tauri::Runtime> VoiceTurnGuard<R> {
             return;
         }
         self.finished = true;
-        turn_tracker().end(&self.turn_id);
+        let _ = end_tracked_turn(&self.turn_id);
         crate::bot::clear_pending_stop(&self.app, &self.session_id);
         self.emit_terminal("completed", None);
     }
@@ -1003,7 +1271,7 @@ impl<R: tauri::Runtime> VoiceTurnGuard<R> {
             return;
         }
         self.finished = true;
-        let removed = turn_tracker().end(&self.turn_id);
+        let removed = end_tracked_turn(&self.turn_id);
         crate::bot::clear_pending_stop(&self.app, &self.session_id);
         if removed.is_some() {
             self.emit_terminal(status, detail);
@@ -1020,8 +1288,12 @@ impl<R: tauri::Runtime> Drop for VoiceTurnGuard<R> {
 
 /// 主窗口把语音回合交给聊天发送链后绑定会话（只认当前在途的同一 turnId）
 #[tauri::command]
-pub fn vc_turn_bind(turn_id: String, session_id: String) -> CommandResult<()> {
-    bind_tracked_turn(&turn_id, &session_id);
+pub fn vc_turn_bind<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    turn_id: String,
+    session_id: String,
+) -> CommandResult<()> {
+    bind_tracked_turn(&app, &turn_id, &session_id);
     Ok(())
 }
 
@@ -1029,7 +1301,7 @@ pub fn vc_turn_bind(turn_id: String, session_id: String) -> CommandResult<()> {
 #[tauri::command]
 pub fn vc_turn_end<R: tauri::Runtime>(app: AppHandle<R>, turn_id: String) -> CommandResult<()> {
     crate::vc::context::clear_turn_prefetch(&turn_id);
-    if let Some(turn) = turn_tracker().end(&turn_id) {
+    if let Some(turn) = end_tracked_turn(&turn_id) {
         if let Some(sid) = turn.session_id.as_deref() {
             crate::bot::clear_pending_stop(&app, sid);
         }
@@ -1046,12 +1318,20 @@ pub fn vc_stop<R: tauri::Runtime>(app: AppHandle<R>, session_id: String) -> Resu
 
 /// 模型循环出口的终态上报：绑定的语音回合结束时清掉在途登记
 pub(crate) fn note_bot_turn_status(session_id: Option<&str>, status: &str) {
-    turn_tracker().terminal_status(session_id, status);
+    let mut tracker = turn_tracker();
+    let had_current = tracker.current.is_some();
+    tracker.terminal_status(session_id, status);
+    let cleared = had_current && tracker.current.is_none();
+    drop(tracker);
+    if cleared {
+        wake_turn_waiters();
+    }
 }
 
 /// 关闭语音操控时清掉在途登记，避免重新开启后热键被旧状态占住
 pub(crate) fn clear_tracked_turn() {
     turn_tracker().clear();
+    wake_turn_waiters();
     crate::vc::context::clear_all_prefetch();
 }
 
@@ -1059,8 +1339,16 @@ pub(crate) fn clear_tracked_turn() {
 /// 只读不发事件：挂载查询不得用快照冲掉事件流里刚到的录音/工作态。
 #[tauri::command]
 pub fn vc_state() -> CommandResult<VcPhase> {
-    let st = capture_state();
-    Ok(current_phase(st.finalizing, st.active.is_some()))
+    Ok(current_vc_phase())
+}
+
+/// 浮窗挂载快照：当前阶段 + 免提会话是否在聆听
+#[tauri::command]
+pub fn vc_session_state() -> CommandResult<VcSessionSnapshot> {
+    Ok(VcSessionSnapshot::from_phase(
+        &current_vc_phase(),
+        session::is_active(),
+    ))
 }
 
 /// 测试钩子：装一段假录音会话（无真实采集设备也能验关闭开关取消录音）
@@ -1069,6 +1357,7 @@ pub(crate) fn install_active_for_test() {
     let (level_tx, _level_rx) = mpsc::channel::<()>();
     capture_state().active = Some(Active {
         id: 0,
+        mode: listen::ListenMode::Ptt,
         worker: None,
         level_stop: Some(level_tx),
         timer_stop: None,
@@ -1080,6 +1369,22 @@ pub(crate) fn install_active_for_test() {
 #[cfg(test)]
 pub(crate) fn active_for_test() -> bool {
     capture_state().active.is_some()
+}
+
+/// 当前在途回合快照（测试用）
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct TurnSnapshot {
+    pub(crate) turn_id: String,
+    pub(crate) session_id: Option<String>,
+}
+
+#[cfg(test)]
+pub(crate) fn turn_snapshot() -> Option<TurnSnapshot> {
+    turn_tracker().current.as_ref().map(|turn| TurnSnapshot {
+        turn_id: turn.turn_id.clone(),
+        session_id: turn.session_id.clone(),
+    })
 }
 
 /// 测试串行锁：全局在途回合表是进程单例，跨模块测试改它时共用此锁

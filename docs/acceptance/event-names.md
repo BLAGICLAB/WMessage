@@ -9,7 +9,7 @@
 > 为什么不用「只取发射点」：有些事件的落点是 `format!` 拼串或别的 helper（如 `skill_step_fail`），
 > 只认发射点会漏收真事件，而漏收的代价是卡里写了白名单外的名字、门禁当场拦下。
 >
-> 共 329 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
+> 共 336 条。表外的名字有两种合法用法：运行时拼出的（`前缀.{动作}` 形态，源码里能找到 `前缀.{`）、
 > 以及中文期望文案（按 `format!` 运行时拼出，按既有约定不进对拍闸）。
 
 - `api.handler_panic`
@@ -285,6 +285,8 @@
 - `voice.model_resolve_failed`
 - `voice.model_vendor_not_verified`
 - `vc.auto_collapse_change`
+- `vc.barge_in`
+- `vc.barge_in_dropped`
 - `vc.blocked_app_skip`
 - `vc.blocklist_change`
 - `vc.blocklist_unavailable`
@@ -292,6 +294,8 @@
 - `vc.confirm_required`
 - `vc.enable_toggle`
 - `vc.fast_path`
+- `vc.handsfree_start`
+- `vc.handsfree_stop`
 - `vc.hotkey_change`
 - `vc.prefetch`
 - `vc.probe_model`
@@ -299,6 +303,7 @@
 - `vc.trace_shots_clear`
 - `vc.turn_start`
 - `vc.turn_timeout`
+- `vc.utterance_truncated`
 - `vc.vision_fallback`
 - `vc.voice_model_change`
 - `vc.voice_records_delete`
@@ -375,3 +380,5 @@
 - `vc-vision-fallback`
 - `vc-cursor-visual`
 - `vc-partial`
+- `vc-session`
+- `vc-barge-in`

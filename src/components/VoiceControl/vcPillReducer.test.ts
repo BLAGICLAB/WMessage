@@ -97,3 +97,135 @@ describe("vcPillReducer 临时字", () => {
     expect(dismissed.partialUtteranceId).toBeNull();
   });
 });
+
+describe("vcPillReducer 免提会话与开口打断", () => {
+  const handsFreeOn: VcPillAction = {
+    type: "session",
+    active: true,
+    handsFree: true,
+  };
+  const handsFreeOff: VcPillAction = {
+    type: "session",
+    active: false,
+    handsFree: false,
+  };
+  const workingTurn: VcPillAction[] = [
+    { type: "transcript", turnId: "t1", text: "帮我查天气" },
+    { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "帮我查天气" },
+  ];
+
+  it("开启免提保留当前卡片，notice 可更新；结束免提整体清空回待命", () => {
+    let s = run([
+      handsFreeOn,
+      ...workingTurn,
+      { type: "session", active: true, handsFree: true, notice: "单句已达 30 秒上限" },
+    ]);
+    expect(s.phase).toBe("working");
+    expect(s.turnId).toBe("t1");
+    expect(s.handsFree).toBe(true);
+    expect(s.notice).toBe("单句已达 30 秒上限");
+
+    s = vcPillReducer(s, handsFreeOff);
+    expect(s.phase).toBe("idle");
+    expect(s.handsFree).toBe(false);
+    expect(s.notice).toBeNull();
+    expect(s.turnId).toBeNull();
+    expect(s.transcript).toBe("");
+  });
+
+  it("免提中任意阶段接收临时字并允许新句重绑；PTT 仍只在录音态接收", () => {
+    let s = run([handsFreeOn, ...workingTurn]);
+    expect(s.phase).toBe("working");
+    s = vcPillReducer(s, partial("u1", 1, "我先说"));
+    expect(s.partial).toBe("我先说");
+    expect(s.partialUtteranceId).toBe("u1");
+    expect(s.speechActive).toBe(true);
+
+    s = vcPillReducer(s, partial("u2", 1, "改口"));
+    expect(s.partial).toBe("改口");
+    expect(s.partialUtteranceId).toBe("u2");
+    // 同句低序号/重复丢弃（旧句迟到由后端当前句栅栏拦截）
+    s = vcPillReducer(s, partial("u2", 1, "重复"));
+    expect(s.partial).toBe("改口");
+    expect(s.partialSeq).toBe(1);
+
+    const ptt = run([
+      { type: "transcript", turnId: "t2", text: "打字" },
+      { type: "turn_accepted", turnId: "t2", sessionId: "s2", text: "打字" },
+    ]);
+    expect(vcPillReducer(ptt, partial("u3", 1, "迟到")).partial).toBe("");
+  });
+
+  it("开口打断只命中当前回合：置正在听你改口并清字幕，错 turnId / 非免提忽略", () => {
+    const base = run([
+      handsFreeOn,
+      ...workingTurn,
+      { type: "bot_tool", sessionId: "s1", id: "c1", name: "ui_click" },
+    ]);
+    expect(base.caption).toBe("正在点击控件");
+    const stale = vcPillReducer(base, {
+      type: "barge_in",
+      interruptedTurnId: "t0",
+      utteranceId: "u9",
+    });
+    expect(stale).toBe(base);
+
+    let s = vcPillReducer(base, {
+      type: "barge_in",
+      interruptedTurnId: "t1",
+      utteranceId: "u2",
+    });
+    expect(s.interrupting).toBe(true);
+    expect(s.stopping).toBe(true);
+    expect(s.speechActive).toBe(true);
+    expect(s.caption).toBeNull();
+    expect(s.statusDetail).toBe("正在听你改口…");
+
+    const ptt = run(workingTurn);
+    expect(
+      vcPillReducer(ptt, { type: "barge_in", interruptedTurnId: "t1" }),
+    ).toBe(ptt);
+
+    s = vcPillReducer(s, { type: "transcript", turnId: "t2", text: "换个歌" });
+    expect(s.phase).toBe("sending");
+    expect(s.turnId).toBe("t2");
+    expect(s.interrupting).toBe(false);
+    expect(s.stopping).toBe(false);
+    expect(s.handsFree).toBe(true);
+  });
+
+  it("免提中错误盖住处理中卡片；PTT 保持旧卡片不受影响", () => {
+    const hf = run([handsFreeOn, ...workingTurn]);
+    const err = vcPillReducer(hf, {
+      type: "vc_phase",
+      payload: {
+        phase: "error",
+        code: "vad_unavailable",
+        message: "语音识别不可用",
+      },
+    });
+    expect(err.phase).toBe("error");
+    expect(err.error?.message).toBe("语音识别不可用");
+    expect(err.handsFree).toBe(true);
+
+    const ptt = run(workingTurn);
+    const kept = vcPillReducer(ptt, {
+      type: "vc_phase",
+      payload: { phase: "error", code: "no_speech", message: "没有识别到语音" },
+    });
+    expect(kept).toBe(ptt);
+  });
+
+  it("收起与终态保留免提态与提示，直到会话结束", () => {
+    let s = run([
+      { type: "session", active: true, handsFree: true, notice: "单句已达 30 秒上限" },
+      ...workingTurn,
+      { type: "bot_turn_status", sessionId: "s1", status: "completed" },
+    ]);
+    expect(s.phase).toBe("done");
+    s = vcPillReducer(s, { type: "dismiss" });
+    expect(s.phase).toBe("idle");
+    expect(s.handsFree).toBe(true);
+    expect(s.notice).toBe("单句已达 30 秒上限");
+  });
+});

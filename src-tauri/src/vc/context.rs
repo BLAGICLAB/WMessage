@@ -645,6 +645,20 @@ pub(crate) fn cancel_active_prefetch() {
     }
 }
 
+/// 取消指定句的预取（仅当句级槽仍指向它；被新句覆盖后为无操作）
+pub(crate) fn cancel_utterance_prefetch(utterance_id: &str) {
+    let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());
+    if store
+        .utterance
+        .as_ref()
+        .is_some_and(|(id, _)| id == utterance_id)
+    {
+        if let Some((_, entry)) = store.utterance.take() {
+            entry.cancel();
+        }
+    }
+}
+
 /// 清掉指定回合的预取槽（回合结束 / 拒绝 / 取消 / 守卫 Drop）
 pub(crate) fn clear_turn_prefetch(turn_id: &str) {
     let mut store = prefetch_store().lock().unwrap_or_else(|p| p.into_inner());

@@ -333,7 +333,11 @@ impl ScoreSource for FailedScorer {
 }
 
 enum WorkerCmd {
-    Finalize { reply: mpsc::Sender<ListenOutcome> },
+    Finalize {
+        reply: mpsc::Sender<ListenOutcome>,
+    },
+    /// 免提取消当前句：丢弃分段缓冲与临时字，采集流保持打开
+    DiscardCurrent,
     Cancel,
 }
 
@@ -352,6 +356,11 @@ impl ListeningHandle {
         } else {
             None
         }
+    }
+
+    /// 丢弃当前句但保持聆听线程运行（免提取消）
+    pub(crate) fn discard_current(&mut self) {
+        let _ = self.cmd_tx.send(WorkerCmd::DiscardCurrent);
     }
 
     /// 取消并等待聆听线程退出（丢弃缓冲，不产转录）
@@ -571,6 +580,14 @@ fn run_worker(
                 let outcome = finish_outcome(&mut state, &*scorer, &events);
                 let _ = reply.send(outcome);
                 return;
+            }
+            Ok(WorkerCmd::DiscardCurrent) => {
+                state.segmenter.reset();
+                state.scheduler.reset();
+                if let Some(uid) = state.current_utterance.take() {
+                    events(ListenEvent::UtteranceEnded { utterance_id: uid });
+                }
+                scorer.reset();
             }
             Ok(WorkerCmd::Cancel) | Err(TryRecvError::Disconnected) => {
                 job.kill = None;

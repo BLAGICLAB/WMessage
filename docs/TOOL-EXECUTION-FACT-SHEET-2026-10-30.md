@@ -256,6 +256,13 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   **语音编排变化、工具/闸序不变**——录音期新增流式 VAD 分段与单线程串行 ASR 队列
   （临时字只发浮窗 `vc-partial`，不落库、不写审计文本、不进快车道/工具参数/确认；终稿继续
   走既有 `vc-transcript-ready` 与语音回合入口）；无新增工具、无工具表与 dispatch 闸序变化。
+- **语音免提会话与开口打断**（2026-12-26，`voice/session.rs` / `voice/mod.rs` / `bot/mcp/elicit.rs`）：
+  **语音编排变化、工具/闸序不变**——新增免提会话命令 `vc_handsfree_start` / `vc_handsfree_stop` /
+  `vc_session_state`，门控与按住说话同源；持续聆听自动断句，静置 30s / 单句 30s / 门控失效由看门狗
+  关麦；免提中开口打断旧轮走既有 `bot_stop_for_voice` 并在旧轮未清空时单槽待发（latest-wins，
+  等待上限 10s 超时错误卡 `turn_pending`）；旧轮停止时确认按拒绝收尾、提问发
+  `bot-ask-resolved expired`（语音仍不能确认）；无新增工具、不改 dispatch 闸序、预算、确认与遮蔽
+  名单口径。
 - **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
   整句命中「切窗口 / 滚动」时，不调模型，先经 `fast_path_preflight` 预检（整句解析、UI 总
   开关、per-tool 规则 deny/ask 回落）再调用 `dispatch::execute_tool_fast_path` 走完整

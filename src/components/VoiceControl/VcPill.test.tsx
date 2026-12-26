@@ -1170,4 +1170,181 @@ describe("VcPill", () => {
     expect(within(done).getByText(note)).toBeInTheDocument();
   });
 
+  it("待命胶囊旁有免提入口，点按触发 onHandsfreeStart", async () => {
+    const onHandsfreeStart = vi.fn();
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onHandsfreeStart={onHandsfreeStart}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "开启免提" }));
+    expect(onHandsfreeStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("免提会话：常驻条显示与结束免提，停止只停当前回合保持免提", async () => {
+    const onStop = vi.fn().mockResolvedValue(1);
+    const onHandsfreeStop = vi.fn();
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onStop={onStop}
+        onHandsfreeStop={onHandsfreeStop}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+
+    act(() => emit("vc-session", { active: true, handsFree: true }));
+    const bar = await screen.findByRole("status", {
+      name: "语音操控：免提中",
+    });
+    expect(within(bar).getByText("免提中")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "停止" })).toBeDisabled();
+
+    enterWorking("s1", "帮我查天气");
+    const working = await screen.findByRole("region", {
+      name: "语音操控：处理中",
+    });
+    expect(
+      within(working).getByText("免提中 · 可直接开口打断"),
+    ).toBeInTheDocument();
+    // 免提中停止统一走常驻条，卡片不再重复停止按钮
+    expect(
+      within(working).queryByRole("button", { name: "停止生成" }),
+    ).toBeNull();
+    await user.click(within(bar).getByRole("button", { name: "停止" }));
+    expect(onStop).toHaveBeenCalledWith("s1");
+    // 停止当前回合不退出免提
+    expect(
+      screen.getByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "语音操控：待命中" }),
+    ).toBeNull();
+
+    await user.click(within(bar).getByRole("button", { name: "结束免提" }));
+    expect(onHandsfreeStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("免提开口打断显示正在听你改口，临时字与提示在常驻条下展示", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    act(() => emit("vc-session", { active: true, handsFree: true }));
+    enterWorking("s1", "打开音乐");
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+
+    act(() =>
+      emit("vc-session", {
+        active: true,
+        handsFree: true,
+        notice: "单句已达 30 秒上限，已截断发送",
+      }),
+    );
+    expect(await screen.findByRole("note")).toHaveTextContent(
+      "单句已达 30 秒上限，已截断发送",
+    );
+
+    act(() =>
+      emit("vc-barge-in", { interruptedTurnId: "t1", utteranceId: "u2" }),
+    );
+    expect(await screen.findByText("正在听你改口…")).toBeInTheDocument();
+    // 免提条停止按钮在打断收束前禁用，避免重复停止
+    expect(screen.getByRole("button", { name: "停止" })).toBeDisabled();
+
+    act(() => emit("vc-partial", { utteranceId: "u2", seq: 1, text: "换一首" }));
+    expect(await screen.findByLabelText("识别中的临时文字")).toHaveTextContent(
+      "换一首",
+    );
+
+    act(() => emit("vc-session", { active: false, handsFree: false }));
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    expect(
+      screen.queryByRole("status", { name: "语音操控：免提中" }),
+    ).toBeNull();
+    expect(screen.queryByLabelText("识别中的临时文字")).toBeNull();
+  });
+
+  it("免提下提问卡与确认卡仍展示常驻条且可正常应答", async () => {
+    const onAskRespond = vi.fn().mockResolvedValue(undefined);
+    const onConfirmRespond = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VcPill
+        onOpenSettings={() => {}}
+        onAskRespond={onAskRespond}
+        onConfirmRespond={onConfirmRespond}
+      />,
+    );
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    act(() => emit("vc-session", { active: true, handsFree: true }));
+    enterWorking("s1", "帮我选方案");
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+
+    act(() =>
+      emit("bot-ask", {
+        sessionId: "s1",
+        questionId: "q1",
+        question: "用哪个方案？",
+        options: ["甲方案", "乙方案"],
+        assumption: "甲方案",
+      }),
+    );
+    const askCard = await screen.findByRole("region", {
+      name: "语音操控：需要你决定",
+    });
+    expect(
+      screen.getByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+    expect(
+      within(askCard).queryByRole("button", { name: "停止生成" }),
+    ).toBeNull();
+    await user.click(within(askCard).getByRole("button", { name: "乙方案" }));
+    expect(onAskRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ questionId: "q1" }),
+      "answer",
+      "乙方案",
+    );
+    act(() =>
+      emit("bot-ask-resolved", {
+        sessionId: "s1",
+        questionId: "q1",
+        action: "answer",
+        answer: "乙方案",
+      }),
+    );
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+
+    act(() =>
+      emit("vc-confirm", {
+        id: "c1",
+        tool: "ui_click",
+        detail: "点击「替换」",
+        kind: "danger",
+        reason: "untrusted_app",
+        severity: "normal",
+        sessionId: "s1",
+        turnId: "t1",
+      }),
+    );
+    const confirmCard = await screen.findByRole("region", {
+      name: "语音操控：待确认",
+    });
+    expect(
+      screen.getByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+    expect(
+      within(confirmCard).queryByRole("button", { name: "停止生成" }),
+    ).toBeNull();
+    await user.click(
+      within(confirmCard).getByRole("button", { name: "拒绝" }),
+    );
+    expect(onConfirmRespond).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c1" }),
+      false,
+      null,
+    );
+  });
 });

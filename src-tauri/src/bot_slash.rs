@@ -659,7 +659,10 @@ pub fn vc_pending_confirms<R: tauri::Runtime>(app: AppHandle<R>) -> Vec<PendingC
 
 /// 某会话是否有执行实例已被置位停止：/stop 后的等待类操作（确认弹窗等）
 /// 不持有 StopGuard，只能按会话号反查注册表。
-fn is_session_stopped<R: tauri::Runtime>(app: &tauri::AppHandle<R>, session_id: &str) -> bool {
+pub(crate) fn is_session_stopped<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    session_id: &str,
+) -> bool {
     stop_registry(app)
         .lock()
         .map(|m| {

@@ -192,24 +192,42 @@ pub async fn handle_elicitation(
         }),
     );
 
-    let waited =
-        tokio::time::timeout(std::time::Duration::from_secs(ELICIT_TIMEOUT_SECS), rx).await;
+    let mut rx = rx;
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(ELICIT_TIMEOUT_SECS);
+    let mut stopped = false;
+    let received = loop {
+        if tokio::time::Instant::now() >= deadline {
+            break None;
+        }
+        match tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx).await {
+            Ok(Ok(t)) => break Some(t),
+            Ok(Err(_)) => break None,
+            Err(_) => {
+                if crate::bot_slash::is_session_stopped(app, &session_id) {
+                    stopped = true;
+                    break None;
+                }
+            }
+        }
+    };
     waiters()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&qid);
-    let text = match waited {
-        Ok(Ok(t)) => t,
-        _ => {
-            // 超时 / 应答通道关闭 → Decline（60s 默认拒）
-            crate::bot::stream_log::emit_recorded(
-                app,
-                Some(&session_id),
-                "bot-ask-resolved",
-                serde_json::json!({ "questionId": qid, "action": "expired", "answer": null }),
-            );
-            return Err(decline("60s 未获应答，按拒绝处理"));
-        }
+    let Some(text) = received else {
+        // 超时 / 会话停止 / 应答通道关闭 → Decline（60s 默认拒）
+        crate::bot::stream_log::emit_recorded(
+            app,
+            Some(&session_id),
+            "bot-ask-resolved",
+            serde_json::json!({ "questionId": qid, "action": "expired", "answer": null }),
+        );
+        return Err(decline(if stopped {
+            "会话已停止，按拒绝处理"
+        } else {
+            "60s 未获应答，按拒绝处理"
+        }));
     };
     if text.trim().is_empty() {
         crate::bot::stream_log::emit_recorded(

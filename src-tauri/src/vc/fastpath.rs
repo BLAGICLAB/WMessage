@@ -576,7 +576,7 @@ pub(crate) async fn try_voice_fast_path(
     crate::vc::runner::retitle_voice_session(app, session_id, content)
         .await
         .map_err(CommandError::Internal)?;
-    crate::voice::bind_tracked_turn(turn_id, session_id);
+    crate::voice::bind_tracked_turn(app, turn_id, session_id);
     let _fence = crate::voice::VoiceTurnFence::bind(turn_id, session_id);
     let mut voice_guard = crate::voice::VoiceTurnGuard::new(app.clone(), turn_id, session_id);
     write_row(

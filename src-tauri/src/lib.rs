@@ -311,6 +311,8 @@ fn cleanup_on_exit_with<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     kill_py: impl FnOnce() -> usize,
 ) {
+    // 先停免提会话并关麦：退出清理第一步就收起麦克风
+    crate::voice::stop_handsfree_for_exit(app);
     // 第一步置位全部在途执行实例（含后台定时）的停止标志，
     // 后续 API/Skill 清理的时间本身就是模型循环响应标志的窗口
     let exec_stopped = bot_slash::stop_all_executions(app);

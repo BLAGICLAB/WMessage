@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronRight,
@@ -39,6 +39,10 @@ export type VcPillProps = {
     approved: boolean,
     always: boolean | null,
   ) => Promise<void>;
+  /** 待命胶囊「免提」入口：显式开启免提会话 */
+  onHandsfreeStart?: () => void;
+  /** 免提条「结束免提」：停止当前轮并退出、关闭麦克风 */
+  onHandsfreeStop?: () => void;
 };
 
 const SHELL = "nm-card flex items-center rounded-full text-[var(--t2)]";
@@ -125,6 +129,134 @@ function RecordingBar({
           {partial}
         </p>
       )}
+    </div>
+  );
+}
+
+/** 免提常驻条：标识、波形、提示、停止当前回合与结束免提 */
+function HandsfreeBar({
+  level,
+  notice,
+  partial,
+  canStop,
+  stopping,
+  onStop,
+  onEnd,
+}: {
+  level: number;
+  notice: string | null;
+  partial: string;
+  canStop: boolean;
+  stopping: boolean;
+  onStop: () => void;
+  onEnd: () => void;
+}) {
+  const v = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+  return (
+    <div className="vc-pill-handsfree-bar flex w-[360px] max-w-full flex-col items-end gap-1.5">
+      <div
+        role="status"
+        aria-label="语音操控：免提中"
+        title="免提中——直接说话即可；开口可打断当前回合"
+        className={`${SHELL} h-9 w-full gap-2 whitespace-nowrap rounded-full px-3 text-xs`}
+      >
+        <span
+          aria-hidden
+          className="vc-pill-rec-dot h-2 w-2 rounded-full bg-[var(--brand)]"
+        />
+        <span className="font-medium text-[var(--t1)]">免提中</span>
+        <span aria-hidden className="vc-pill-wave flex h-4 items-end gap-[2px]">
+          {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
+            <span
+              key={factor}
+              className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+              style={{
+                height: `${Math.max(15, Math.round(v * factor * 100))}%`,
+              }}
+            />
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[var(--t5)]">
+          直接说即可
+        </span>
+        <button
+          type="button"
+          className="btn-sm-action nm-outset shrink-0"
+          title={
+            canStop
+              ? stopping
+                ? "正在停止…"
+                : "只停止当前回合，保持免提"
+              : "当前没有可停止的回合"
+          }
+          onClick={onStop}
+          disabled={!canStop || stopping}
+        >
+          停止
+        </button>
+        <button
+          type="button"
+          className="btn-sm-action nm-outset shrink-0"
+          title="结束免提并关闭麦克风"
+          onClick={onEnd}
+        >
+          结束免提
+        </button>
+      </div>
+      {notice && (
+        <p
+          role="note"
+          className="nm-card w-full rounded-xl px-2.5 py-1 text-[11px] leading-4 text-[var(--t5)]"
+        >
+          {notice}
+        </p>
+      )}
+      {partial && (
+        <p
+          aria-live="polite"
+          aria-label="识别中的临时文字"
+          className="nm-card vc-pill-partial w-full max-w-full overflow-y-auto whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-xs leading-5 text-[var(--t2)]"
+          style={{ maxHeight: "4.5em" }}
+        >
+          {partial}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 免提态统一外框：常驻条 + 当前卡片（420×420 上限内必要时内部滚动） */
+function HandsfreeFrame({
+  level,
+  notice,
+  partial,
+  canStop,
+  stopping,
+  onStop,
+  onEnd,
+  children,
+}: {
+  level: number;
+  notice: string | null;
+  partial: string;
+  canStop: boolean;
+  stopping: boolean;
+  onStop: () => void;
+  onEnd: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="vc-pill-handsfree flex max-h-[400px] w-max max-w-[380px] flex-col items-end gap-1.5 overflow-y-auto">
+      <HandsfreeBar
+        level={level}
+        notice={notice}
+        partial={partial}
+        canStop={canStop}
+        stopping={stopping}
+        onStop={onStop}
+        onEnd={onEnd}
+      />
+      {children}
     </div>
   );
 }
@@ -222,6 +354,7 @@ function AskPanel({
   transcript,
   sessionId,
   stopping,
+  handsFree = false,
   onRespond,
   onStop,
   onOpenMain,
@@ -230,6 +363,7 @@ function AskPanel({
   transcript: string;
   sessionId: string | null;
   stopping: boolean;
+  handsFree?: boolean;
   onRespond?: VcPillProps["onAskRespond"];
   onStop: () => void;
   onOpenMain: () => void;
@@ -286,16 +420,18 @@ function AskPanel({
             )
           )}
         </div>
-        <button
-          type="button"
-          aria-label="停止生成"
-          title="停止生成"
-          className="btn-sm-action nm-outset shrink-0"
-          onClick={onStop}
-          disabled={!sessionId || stopping}
-        >
-          停止
-        </button>
+        {!handsFree && (
+          <button
+            type="button"
+            aria-label="停止生成"
+            title="停止生成"
+            className="btn-sm-action nm-outset shrink-0"
+            onClick={onStop}
+            disabled={!sessionId || stopping}
+          >
+            停止
+          </button>
+        )}
       </div>
       <div className="vc-pill-scroll max-h-[100px] space-y-1.5 overflow-y-auto pr-0.5">
         <p className="whitespace-pre-line break-words text-sm font-medium leading-5 text-[var(--t1)]">
@@ -425,6 +561,7 @@ function ConfirmPanel({
   transcript,
   sessionId,
   stopping,
+  handsFree = false,
   onRespond,
   onStop,
 }: {
@@ -432,6 +569,7 @@ function ConfirmPanel({
   transcript: string;
   sessionId: string | null;
   stopping: boolean;
+  handsFree?: boolean;
   onRespond?: VcPillProps["onConfirmRespond"];
   onStop: () => void;
 }) {
@@ -499,16 +637,18 @@ function ConfirmPanel({
             )
           )}
         </div>
-        <button
-          type="button"
-          aria-label="停止生成"
-          title="停止生成"
-          className={btn}
-          onClick={onStop}
-          disabled={!sessionId || stopping}
-        >
-          停止
-        </button>
+        {!handsFree && (
+          <button
+            type="button"
+            aria-label="停止生成"
+            title="停止生成"
+            className={btn}
+            onClick={onStop}
+            disabled={!sessionId || stopping}
+          >
+            停止
+          </button>
+        )}
       </div>
       <div className="vc-pill-scroll max-h-[150px] space-y-1.5 overflow-y-auto pr-0.5">
         {reasonText && (
@@ -625,6 +765,8 @@ export function VcPill({
   onStop,
   onAskRespond,
   onConfirmRespond,
+  onHandsfreeStart,
+  onHandsfreeStop,
 }: VcPillProps) {
   const { state, dispatch, hotkey, level } = useVcPillState();
 
@@ -663,9 +805,28 @@ export function VcPill({
         dispatch({ type: "stop_failed" });
       });
   };
+  const handsFreeCanStop =
+    !!state.sessionId &&
+    (state.phase === "working" ||
+      state.phase === "sending" ||
+      (state.phase === "error" && state.error?.reason === "busy")) &&
+    !state.stopping;
+  const handsFreeWrap = (children?: ReactNode) => (
+    <HandsfreeFrame
+      level={level}
+      notice={state.notice}
+      partial={state.partial}
+      canStop={handsFreeCanStop}
+      stopping={state.stopping}
+      onStop={stop}
+      onEnd={() => onHandsfreeStop?.()}
+    >
+      {children}
+    </HandsfreeFrame>
+  );
 
   if (state.phase === "error" && state.error?.openSettings) {
-    return (
+    const errorButton = (
       <button
         type="button"
         aria-label={`语音操控出错：${state.error.message}`}
@@ -677,12 +838,13 @@ export function VcPill({
         <span className="truncate">{state.error.message}</span>
       </button>
     );
+    return state.handsFree ? handsFreeWrap(errorButton) : errorButton;
   }
 
   if (state.phase === "error") {
     const message = state.error?.message ?? "语音操控出错";
     const canStop = state.error?.reason === "busy" && !!state.sessionId;
-    return (
+    const card = (
       <div
         role="alert"
         className="nm-card vc-pill-anim w-[300px] space-y-2 rounded-2xl p-3 text-xs text-[var(--t2)]"
@@ -702,7 +864,7 @@ export function VcPill({
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {canStop && (
+          {canStop && !state.handsFree && (
             <button
               type="button"
               className="btn-sm-action nm-outset"
@@ -728,6 +890,7 @@ export function VcPill({
         </div>
       </div>
     );
+    return state.handsFree ? handsFreeWrap(card) : card;
   }
 
   if (state.phase === "recording") {
@@ -755,7 +918,7 @@ export function VcPill({
   }
 
   if (state.phase === "sending") {
-    return (
+    const card = (
       <div
         role="region"
         aria-label="语音操控：发送中"
@@ -774,39 +937,46 @@ export function VcPill({
         </p>
       </div>
     );
+    return state.handsFree ? handsFreeWrap(card) : card;
   }
 
   if (state.phase === "working") {
     if (state.ask && !state.ask.resolved) {
-      return (
+      const askCard = (
         <AskPanel
           key={state.ask.questionId}
           ask={state.ask}
           transcript={state.transcript}
           sessionId={state.sessionId}
           stopping={state.stopping}
+          handsFree={state.handsFree}
           onRespond={onAskRespond}
           onStop={stop}
           onOpenMain={openMain}
         />
       );
+      return state.handsFree ? handsFreeWrap(askCard) : askCard;
     }
     if (state.confirm) {
-      return (
+      const confirmCard = (
         <ConfirmPanel
           key={state.confirm.id}
           confirm={state.confirm}
           transcript={state.transcript}
           sessionId={state.sessionId}
           stopping={state.stopping}
+          handsFree={state.handsFree}
           onRespond={onConfirmRespond ? respondConfirm : undefined}
           onStop={stop}
         />
       );
+      return state.handsFree ? handsFreeWrap(confirmCard) : confirmCard;
     }
-    const statusLine = state.caption ?? state.statusDetail ?? "正在思考…";
+    const statusLine = state.interrupting
+      ? "正在听你改口…"
+      : (state.caption ?? state.statusDetail ?? "正在思考…");
     const shown = statusLine.endsWith("…") ? statusLine : `${statusLine}…`;
-    return (
+    const card = (
       <div
         role="region"
         aria-label="语音操控：处理中"
@@ -822,18 +992,23 @@ export function VcPill({
               {state.transcript}
             </p>
           </div>
-          <button
-            type="button"
-            aria-label="停止生成"
-            title={state.stopping ? "正在停止…" : "停止生成"}
-            className="btn-sm-action nm-outset shrink-0"
-            onClick={stop}
-            disabled={!state.sessionId || state.stopping}
-            aria-busy={state.stopping || undefined}
-          >
-            停止
-          </button>
+          {!state.handsFree && (
+            <button
+              type="button"
+              aria-label="停止生成"
+              title={state.stopping ? "正在停止…" : "停止生成"}
+              className="btn-sm-action nm-outset shrink-0"
+              onClick={stop}
+              disabled={!state.sessionId || state.stopping}
+              aria-busy={state.stopping || undefined}
+            >
+              停止
+            </button>
+          )}
         </div>
+        {state.handsFree && (
+          <p className="text-[11px] text-[var(--t5)]">免提中 · 可直接开口打断</p>
+        )}
         <div className="flex items-center gap-1.5 border-t border-[var(--edge)] pt-2 text-[11px] text-[var(--t4)]">
           <span
             aria-hidden
@@ -861,6 +1036,7 @@ export function VcPill({
         </div>
       </div>
     );
+    return state.handsFree ? handsFreeWrap(card) : card;
   }
 
   if (state.phase === "done") {
@@ -876,7 +1052,7 @@ export function VcPill({
         : state.outcome === "failed"
           ? "本轮失败"
           : "没有回复内容";
-    return (
+    const card = (
       <div
         role="region"
         aria-label={`语音操控：${state.outcome === "interrupted" ? "已停止" : state.outcome === "failed" ? "失败" : "完成"}`}
@@ -924,29 +1100,44 @@ export function VcPill({
         )}
       </div>
     );
+    return state.handsFree ? handsFreeWrap(card) : card;
   }
 
   // idle（cancelled 短暂态在 reducer 里也落回 idle）
+  if (state.handsFree) {
+    return handsFreeWrap();
+  }
   const keyLabel = hotkey?.display ?? "热键";
   const unregistered = hotkey !== null && !hotkey.registered;
   const title = unregistered
     ? `语音操控待命中——热键 ${keyLabel} 未注册${hotkey?.error ? `（${hotkey.error}）` : "（可能被占用）"}，点按打开设置`
     : `语音操控待命中——按住 ${keyLabel} 说话；点按打开设置`;
   return (
-    <button
-      type="button"
-      aria-label="语音操控：待命中"
-      title={title}
-      className={`${SHELL} relative h-10 w-10 justify-center transition-colors duration-[var(--dur-chip)] ease-[var(--ease-out)] hover:bg-[var(--hover-bg)]`}
-      onClick={onOpenSettings}
-    >
-      <Mic size={16} aria-hidden />
-      {unregistered && (
-        <span
-          aria-hidden
-          className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400"
-        />
-      )}
-    </button>
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        aria-label="语音操控：待命中"
+        title={title}
+        className={`${SHELL} relative h-10 w-10 justify-center transition-colors duration-[var(--dur-chip)] ease-[var(--ease-out)] hover:bg-[var(--hover-bg)]`}
+        onClick={onOpenSettings}
+      >
+        <Mic size={16} aria-hidden />
+        {unregistered && (
+          <span
+            aria-hidden
+            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400"
+          />
+        )}
+      </button>
+      <button
+        type="button"
+        aria-label="开启免提"
+        title="开启免提：连续对话，开口即可打断"
+        className="btn-sm-action nm-outset h-8 px-2 text-xs"
+        onClick={() => onHandsfreeStart?.()}
+      >
+        免提
+      </button>
+    </div>
   );
 }

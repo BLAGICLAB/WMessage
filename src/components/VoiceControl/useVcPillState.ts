@@ -72,6 +72,44 @@ export function useVcPillState() {
     };
   }, []);
 
+  // 挂载恢复免提会话状态（后台不跨重启保留，重启后快照必为 handsFree=false）
+  useEffect(() => {
+    let cancelled = false;
+    invoke<unknown>("vc_session_state")
+      .then((raw) => {
+        if (cancelled || !raw || typeof raw !== "object") return;
+        const snap = raw as {
+          phase?: unknown;
+          code?: unknown;
+          message?: unknown;
+          handsFree?: unknown;
+        };
+        const handsFree = snap.handsFree === true;
+        if (handsFree) {
+          dispatch({ type: "session", active: true, handsFree: true });
+        }
+        const phase = snap.phase;
+        if (phase === "error") {
+          if (typeof snap.code === "string" && typeof snap.message === "string") {
+            dispatch({
+              type: "snapshot_phase",
+              payload: {
+                phase: "error",
+                code: snap.code,
+                message: snap.message,
+              },
+            });
+          }
+        } else if (phase === "recording" || phase === "finalizing") {
+          dispatch({ type: "snapshot_phase", payload: { phase } });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // 待命提示里的热键文案与注册状态：空闲时刷新一次（改键后回到待命即可见）
   useEffect(() => {
     if (!idle) return;
@@ -108,6 +146,33 @@ export function useVcPillState() {
   useTauriListen<unknown>("vc-stop-requested", () => {
     dispatch({ type: "stop_requested" });
   });
+  useTauriListen<{
+    active?: unknown;
+    handsFree?: unknown;
+    notice?: unknown;
+  }>("vc-session", (p) => {
+    if (!p || typeof p !== "object") return;
+    dispatch({
+      type: "session",
+      active: p.active === true,
+      handsFree: p.handsFree === true,
+      notice: typeof p.notice === "string" ? p.notice : null,
+    });
+  });
+  useTauriListen<{ interruptedTurnId?: unknown; utteranceId?: unknown }>(
+    "vc-barge-in",
+    (p) => {
+      if (!p || typeof p !== "object") return;
+      dispatch({
+        type: "barge_in",
+        interruptedTurnId:
+          typeof p.interruptedTurnId === "string"
+            ? p.interruptedTurnId
+            : null,
+        utteranceId: typeof p.utteranceId === "string" ? p.utteranceId : null,
+      });
+    },
+  );
   useTauriListen<VcConfirmWire>("vc-confirm", (p) => {
     const action = confirmRequiredAction(p);
     if (action) dispatch(action);

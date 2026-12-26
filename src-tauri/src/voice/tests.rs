@@ -112,8 +112,10 @@ fn watchdog_finalize_guard_and_disable_cancel_are_wired() {
         press.contains("capture_state()") && press.contains("st.finalizing"),
         "收口期间按下必须被挡住，避免旧转录覆盖新会话"
     );
+    let session_src = include_str!("session.rs");
     assert!(
-        press.contains("blocklist_unavailable"),
+        session_src.contains("vc.blocklist_unavailable")
+            && session_src.contains("Err(CaptureGate::BlocklistUnavailable"),
         "遮蔽名单读取失败必须 fail-closed，不得静默放行录音"
     );
     let release = src
@@ -134,16 +136,21 @@ fn watchdog_finalize_guard_and_disable_cancel_are_wired() {
         "松开收口必须按上限截断 PCM"
     );
     let state = src
-        .split("pub fn vc_state")
+        .split("fn current_vc_phase")
         .nth(1)
-        .and_then(|s| s.split("#[cfg(test)]").next())
-        .expect("vc_state 必须存在");
+        .and_then(|s| s.split("/// `vc_session_state`").next())
+        .expect("current_vc_phase 必须存在");
     assert!(
         state.contains("current_phase") && state.contains("capture_state"),
         "vc_state 必须如实报告 finalizing 阶段"
     );
+    let vc_state = src
+        .split("pub fn vc_state")
+        .nth(1)
+        .and_then(|s| s.split("pub fn vc_session_state").next())
+        .expect("vc_state 必须存在");
     assert!(
-        !state.contains("emit_state"),
+        !vc_state.contains("emit_state"),
         "vc_state 只读不发事件，避免挂载快照冲掉刚到的状态事件"
     );
     let config = include_str!("../vc/config.rs");
@@ -151,6 +158,11 @@ fn watchdog_finalize_guard_and_disable_cancel_are_wired() {
         config.contains("cancel_active(app)"),
         "关闭语音操控开关必须取消进行中的录音"
     );
+    let gate_map = src
+        .split("fn apply_capture_gate")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("apply_capture_gate 必须存在");
     for needle in [
         "CommandError::VcDisabled",
         "CommandError::VcUiAutomationOff",
@@ -158,18 +170,13 @@ fn watchdog_finalize_guard_and_disable_cancel_are_wired() {
         "CommandError::VcMicDenied",
     ] {
         assert!(
-            press.contains(needle),
+            gate_map.contains(needle),
             "前置失败必须映射到语音错误码：{needle}"
         );
     }
-    let preconditions = press
-        .split("if !crate::vc::config::vc_enabled_with")
-        .nth(1)
-        .and_then(|s| s.split("let job = match audio::start_capture").next())
-        .expect("按下前置检查区段必须存在");
     assert!(
-        !preconditions.contains("CommandError::Internal"),
-        "按下前置失败不得再统一降级为 Internal"
+        !gate_map.contains("CommandError::Internal"),
+        "前置失败不得再统一降级为 Internal"
     );
 }
 
@@ -348,6 +355,9 @@ fn vc_commands_are_registered() {
         "crate::voice::vc_release",
         "crate::voice::vc_cancel",
         "crate::voice::vc_state",
+        "crate::voice::vc_session_state",
+        "crate::voice::vc_handsfree_start",
+        "crate::voice::vc_handsfree_stop",
         "crate::voice::vc_turn_bind",
         "crate::voice::vc_turn_end",
         "crate::voice::vc_stop",
@@ -369,17 +379,32 @@ fn press_checks_run_in_order() {
         .nth(1)
         .and_then(|s| s.split("fn release_sync").next())
         .expect("press_sync 必须存在");
-    let vc_pos = body.find("vc_enabled_with").expect("必须检查功能开关");
-    let ui_pos = body.find("ui_enabled").expect("必须检查 UI 自动化前置");
-    let model_pos = body.find("models_ready").expect("必须检查模型就绪");
-    let mic_pos = body
+    let gate = include_str!("session.rs");
+    let gate_body = gate
+        .split("pub(crate) fn capture_gate")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn idle_due").next())
+        .expect("capture_gate 必须存在");
+    let vc_pos = gate_body.find("vc_enabled_with").expect("必须检查功能开关");
+    let ui_pos = gate_body
+        .find("ui_enabled")
+        .expect("必须检查 UI 自动化前置");
+    let model_pos = gate_body.find("models_ready").expect("必须检查模型就绪");
+    let mic_pos = gate_body
         .find("permission::current")
         .expect("必须检查麦克风权限");
-    let active_pos = body.find("capture_state()").expect("必须检查并发会话");
+    let blocklist_pos = gate_body
+        .find("blocked_focused_app")
+        .expect("必须检查遮蔽名单");
     assert!(
-        vc_pos < ui_pos && ui_pos < model_pos && model_pos < mic_pos && mic_pos < active_pos,
-        "前置检查顺序：开关 → ui → 模型 → 麦克风权限 → 并发"
+        vc_pos < ui_pos && ui_pos < model_pos && model_pos < mic_pos && mic_pos < blocklist_pos,
+        "前置检查顺序：开关 → ui → 模型 → 麦克风权限 → 遮蔽名单"
     );
+    let gate_call = body
+        .find("apply_capture_gate(app, \"press\")")
+        .expect("按下必须走共享前置门");
+    let active_pos = body.find("capture_state()").expect("必须检查并发会话");
+    assert!(gate_call < active_pos, "前置门必须在并发/建流之前执行");
 }
 
 /// 收口守卫只清自己那一代的闸与取消标记
@@ -428,7 +453,7 @@ fn voice_turn_guard_converges_terminal_status() {
         .and_then(|s| s.split("/// 主窗口通知语音回合已结束").next())
         .expect("VoiceTurnGuard 必须存在");
     for needle in [
-        "turn_tracker().end(&self.turn_id)",
+        "end_tracked_turn(&self.turn_id)",
         "clear_pending_stop",
         "bot-turn-status",
         "emit_recorded",
@@ -545,4 +570,144 @@ fn prefetch_lifecycle_hooks_present() {
         cancel_sync.contains("cancel_active_prefetch()"),
         "取消录音必须作废当前句预取"
     );
+}
+
+/// 免提会话接线守卫：共享前置门、热键/取消/按钮语义、退出清理与语音不能确认
+#[test]
+fn handsfree_session_lifecycle_is_wired() {
+    let src = include_str!("mod.rs");
+    assert!(src.contains("mod session;"));
+    assert!(
+        src.contains("vc_handsfree_start")
+            && src.contains("vc_handsfree_stop")
+            && src.contains("vc_session_state")
+    );
+    let start = src
+        .split("fn handsfree_start_sync")
+        .nth(1)
+        .and_then(|s| s.split("fn handsfree_stop_sync").next())
+        .expect("handsfree_start_sync 必须存在");
+    assert!(
+        start.contains("apply_capture_gate(app, \"handsfree\")"),
+        "免提启动必须复用与 PTT 同源的前置门"
+    );
+    assert!(
+        start.contains("listen::ListenMode::Handsfree") && start.contains("sess.activate"),
+        "免提启动必须进入持续聆听模式并激活会话"
+    );
+    assert!(
+        start.contains("session::emit_session_event(app, true, true, None)"),
+        "免提启动必须广播会话开始"
+    );
+    assert!(
+        start.contains("vc.handsfree_start"),
+        "免提启动必须审计 vc.handsfree_start"
+    );
+    let stop = src
+        .split("fn handsfree_stop_sync")
+        .nth(1)
+        .and_then(|s| s.split("/// 收口线程主体").next())
+        .expect("handsfree_stop_sync 必须存在");
+    assert!(
+        stop.contains("stop_with_phase(app, session::StopReason::User"),
+        "点结束免提必须走停止会话路径"
+    );
+    let press = src
+        .split("fn press_sync")
+        .nth(1)
+        .and_then(|s| s.split("fn release_sync").next())
+        .expect("press_sync 必须存在");
+    assert!(
+        press.contains("session::is_active()") && press.contains("StopReason::Hotkey"),
+        "免提中按热键必须停当前轮并退出关麦"
+    );
+    let cancel = src
+        .split("fn cancel_sync")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("cancel_sync 必须存在");
+    assert!(
+        cancel.contains("session::discard_current(app)"),
+        "免提中取消只能丢弃当前句，保持免提"
+    );
+    let cancel_active = src
+        .split("pub(crate) fn cancel_active")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn stop_handsfree_for_exit").next())
+        .expect("cancel_active 必须存在");
+    assert!(
+        cancel_active.contains("StopReason::Disabled"),
+        "关闭语音开关必须停止免提会话并关麦"
+    );
+    assert!(
+        include_str!("../lib.rs").contains("stop_handsfree_for_exit(app)"),
+        "退出应用清理必须停止免提并关麦"
+    );
+    let session = include_str!("session.rs");
+    for needle in [
+        "HANDSFREE_IDLE_TIMEOUT",
+        "StopReason::IdleTimeout",
+        "vc.barge_in",
+        "vc.barge_in_dropped",
+        "stop_when_bound",
+        "vc.handsfree_stop",
+    ] {
+        assert!(session.contains(needle), "免提会话实现缺少 {needle}");
+    }
+    assert!(
+        include_str!("../bot/mcp/elicit.rs").contains("is_session_stopped"),
+        "MCP elicitation 等待必须响应会话停止，避免打断后卡满 60s"
+    );
+    for forbidden in ["take_confirm", "vc-confirm", "confirm_approve"] {
+        assert!(
+            !src.contains(forbidden) && !session.contains(forbidden),
+            "语音编排不得触达确认应答（语音永不确认）：{forbidden}"
+        );
+    }
+}
+
+/// 语音停止路径移除本会话在途确认：等待侧按拒绝收尾（sender drop），别的会话不受影响
+#[test]
+fn voice_stop_rejects_pending_confirm_for_session() {
+    use tauri::Manager;
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    app.manage(crate::app_state::AppState::default());
+    let handle = app.handle().clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    {
+        let map = crate::app_state::confirms(&handle);
+        let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+        m.insert(
+            "vc-barge-confirm".into(),
+            crate::app_state::PendingConfirmRequest {
+                tx,
+                session_id: Some("vc-barge-sess".into()),
+                tool: "ui_click".into(),
+                detail: "点击「发送」".into(),
+                kind: "danger".into(),
+                reason: crate::vc::policy::CONFIRM_REASON_GENERIC_DANGER.into(),
+                severity: "high".into(),
+                trust_app: None,
+                voice: true,
+                created_at_ms: crate::db::now_ms(),
+            },
+        );
+    }
+    track_turn_for_test("turn-barge-confirm", Some("vc-barge-sess"));
+    let stopped =
+        crate::bot::bot_stop_for_voice(&handle, Some("vc-barge-sess".into())).expect("停止应成功");
+    assert!(stopped >= 1, "语音停止必须计入生效数");
+    assert!(
+        crate::app_state::confirms(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "停止后本会话在途确认必须被移除"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "确认通道随条目 drop：等待侧按拒绝收尾，不得放行危险动作"
+    );
+    vc_turn_end(handle.clone(), "turn-barge-confirm".into()).expect("收尾成功");
 }

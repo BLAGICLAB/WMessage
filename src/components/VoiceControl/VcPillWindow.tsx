@@ -44,6 +44,12 @@ export function VcPillWindow() {
         onCancel={() => {
           void invoke("vc_cancel").catch(() => {});
         }}
+        onHandsfreeStart={() => {
+          void invoke("vc_handsfree_start").catch(() => {});
+        }}
+        onHandsfreeStop={() => {
+          void invoke("vc_handsfree_stop").catch(() => {});
+        }}
         onStop={async (sessionId) => {
           const stopped = await invoke<number>("vc_stop", { sessionId });
           return typeof stopped === "number" ? stopped : 0;

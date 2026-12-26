@@ -98,6 +98,14 @@ export type VcPillState = {
   partialUtteranceId: string | null;
   /** 已接收的临时字序号（同句必须递增） */
   partialSeq: number;
+  /** 免提会话聆听中（后端 vc-session 事件维护；不跨重启保留） */
+  handsFree: boolean;
+  /** 免提中检测到新语音（临时字 / 开口打断） */
+  speechActive: boolean;
+  /** 开口打断已发出，等待旧轮停止与新终稿 */
+  interrupting: boolean;
+  /** 免提会话提示（如单句 30 秒截断），仅作展示 */
+  notice: string | null;
 };
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
@@ -123,10 +131,25 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   partial: "",
   partialUtteranceId: null,
   partialSeq: 0,
+  handsFree: false,
+  speechActive: false,
+  interrupting: false,
+  notice: null,
 };
 
 export type VcPillAction =
   | { type: "vc_phase"; payload: VcPhasePayload }
+  | {
+      type: "session";
+      active: boolean;
+      handsFree?: boolean;
+      notice?: string | null;
+    }
+  | {
+      type: "barge_in";
+      interruptedTurnId?: string | null;
+      utteranceId?: string | null;
+    }
   | { type: "partial"; utteranceId: string; seq: number; text: string }
   | { type: "transcript"; turnId: string; text: string }
   | { type: "turn_accepted"; turnId: string; sessionId: string; text: string }
@@ -271,8 +294,12 @@ export function toolActionLabel(name: string): string {
   return TOOL_ACTIONS[name] ?? "执行操作";
 }
 
-function fresh(): VcPillState {
-  return { ...INITIAL_VC_PILL_STATE };
+function fresh(prev?: VcPillState): VcPillState {
+  return {
+    ...INITIAL_VC_PILL_STATE,
+    handsFree: prev?.handsFree ?? false,
+    notice: prev?.notice ?? null,
+  };
 }
 
 function matchesSession(state: VcPillState, sessionId: string): boolean {
@@ -375,24 +402,27 @@ export function vcPillReducer(
       const p = action.payload;
       if (p.phase === "idle") {
         if (state.phase === "recording" || state.phase === "finalizing") {
-          return fresh();
+          return fresh(state);
         }
         // 识别完成紧随的 idle 不能把刚到的识别文字 / 回复卡片清掉
         return state;
       }
       if (p.phase === "cancelled") {
         if (state.phase === "sending" || state.phase === "working") return state;
-        return fresh();
+        return fresh(state);
       }
       if (p.phase === "recording") {
-        return { ...fresh(), phase: "recording" };
+        return { ...fresh(state), phase: "recording" };
       }
       if (p.phase === "finalizing") {
-        return { ...fresh(), phase: "finalizing" };
+        return { ...fresh(state), phase: "finalizing" };
       }
-      if (state.phase === "sending" || state.phase === "working") return state;
+      if (state.phase === "sending" || state.phase === "working") {
+        // 普通 PTT 保持现状不打断处理中卡片；免提错误需要盖住旧卡给错误反馈
+        if (!state.handsFree) return state;
+      }
       return {
-        ...fresh(),
+        ...fresh(state),
         phase: "error",
         error: {
           code: p.code,
@@ -401,16 +431,50 @@ export function vcPillReducer(
         },
       };
     }
+    case "session": {
+      if (!action.active || action.handsFree === false) {
+        return fresh();
+      }
+      const notice =
+        action.notice === undefined ? state.notice : action.notice;
+      if (state.phase === "sending" || state.phase === "working") {
+        return { ...state, handsFree: true, notice };
+      }
+      return { ...fresh(state), handsFree: true, notice };
+    }
+    case "barge_in": {
+      if (!state.handsFree) return state;
+      if (state.phase !== "working" && state.phase !== "sending") return state;
+      if (
+        action.interruptedTurnId &&
+        state.turnId &&
+        action.interruptedTurnId !== state.turnId
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        speechActive: true,
+        interrupting: true,
+        stopping: true,
+        caption: null,
+        statusDetail: "正在听你改口…",
+      };
+    }
     case "snapshot_phase": {
       // 挂载快照只做初始对齐：本地已有状态（录音/识别/发送/工作/终态）时
       // 一律忽略，过期快照不得冲掉事件流里刚到的状态
       if (state.phase !== "idle") return state;
       const p = action.payload;
-      if (p.phase === "recording") return { ...fresh(), phase: "recording" };
-      if (p.phase === "finalizing") return { ...fresh(), phase: "finalizing" };
+      if (p.phase === "recording") {
+        return { ...fresh(state), phase: "recording" };
+      }
+      if (p.phase === "finalizing") {
+        return { ...fresh(state), phase: "finalizing" };
+      }
       if (p.phase === "error") {
         return {
-          ...fresh(),
+          ...fresh(state),
           phase: "error",
           error: {
             code: p.code,
@@ -422,21 +486,24 @@ export function vcPillReducer(
       return state;
     }
     case "partial": {
-      // 临时字只在录音中接收：首条绑定句 id，同句 seq 严格递增，错句/乱序丢弃
-      if (state.phase !== "recording") return state;
+      // PTT 只在录音中接收；免提中任何阶段都能看到新句临时字并允许换句重绑
+      const handsFree = state.handsFree;
+      if (!handsFree && state.phase !== "recording") return state;
       const uid = action.utteranceId.trim();
       if (!uid || !Number.isFinite(action.seq) || action.seq <= 0) return state;
       const text = action.text.trim();
       if (!text) return state;
-      if (state.partialUtteranceId !== null && state.partialUtteranceId !== uid) {
+      if (state.partialUtteranceId === uid) {
+        if (action.seq <= state.partialSeq) return state;
+      } else if (state.partialUtteranceId !== null && !handsFree) {
         return state;
       }
-      if (action.seq <= state.partialSeq) return state;
       return {
         ...state,
         partial: text,
         partialUtteranceId: uid,
         partialSeq: action.seq,
+        speechActive: handsFree ? true : state.speechActive,
       };
     }
     case "transcript": {
@@ -446,10 +513,17 @@ export function vcPillReducer(
         state.turnId === action.turnId &&
         (state.phase === "working" || state.phase === "sending")
       ) {
-        return { ...state, transcript: action.text || state.transcript };
+        return {
+          ...state,
+          transcript: action.text || state.transcript,
+          partial: "",
+          partialUtteranceId: null,
+          partialSeq: 0,
+          speechActive: false,
+        };
       }
       return {
-        ...fresh(),
+        ...fresh(state),
         phase: "sending",
         turnId: action.turnId,
         transcript: action.text,
@@ -481,6 +555,7 @@ export function vcPillReducer(
         transcript: state.transcript || action.text,
         handshakePending: false,
         stopping: false,
+        interrupting: false,
         error: null,
         reply: fromTimeout ? "" : state.reply,
         final: fromTimeout ? false : state.final,
@@ -504,6 +579,7 @@ export function vcPillReducer(
         sessionId: action.sessionId ?? state.sessionId,
         handshakePending: false,
         stopping: false,
+        interrupting: false,
         reply: "",
         caption: null,
         activeToolId: null,
@@ -538,6 +614,7 @@ export function vcPillReducer(
         phase: "done",
         handshakePending: false,
         stopping: false,
+        interrupting: false,
         awaitingFinal: false,
         outcome: "failed",
         detail: action.message || null,
@@ -761,6 +838,7 @@ export function vcPillReducer(
           activeToolId: null,
           statusDetail: null,
           stopping: false,
+          interrupting: false,
           ask: null,
           confirm: null,
           awaitingFinal: !state.final,
@@ -806,7 +884,7 @@ export function vcPillReducer(
       ) {
         return state;
       }
-      return fresh();
+      return fresh(state);
     }
     default:
       return state;

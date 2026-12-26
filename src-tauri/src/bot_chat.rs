@@ -286,7 +286,7 @@ pub(crate) async fn bot_chat_entry(
         let vc_guard = crate::vc::runner::begin_vc_turn(app, sid, turn_id, &content)
             .await
             .map_err(CommandError::Internal)?;
-        crate::voice::bind_tracked_turn(turn_id, sid);
+        crate::voice::bind_tracked_turn(app, turn_id, sid);
         _voice_fence = Some(crate::voice::VoiceTurnFence::bind(turn_id, sid));
         voice_turn_guard = Some(guard);
         Some(vc_guard)

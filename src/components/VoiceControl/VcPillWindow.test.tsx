@@ -321,6 +321,36 @@ describe("VcPillWindow", () => {
     expect(screen.queryByText("正在停止…")).toBeNull();
   });
 
+  it("待命免提入口调 vc_handsfree_start，结束免提调 vc_handsfree_stop", async () => {
+    render(<VcPillWindow />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "开启免提" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_handsfree_start");
+
+    emit("vc-session", { active: true, handsFree: true });
+    const bar = await screen.findByRole("status", {
+      name: "语音操控：免提中",
+    });
+    await user.click(within(bar).getByRole("button", { name: "结束免提" }));
+    expect(mocks.invokeMock).toHaveBeenCalledWith("vc_handsfree_stop");
+  });
+
+  it("挂载从 vc_session_state 恢复免提中状态", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_state") return { phase: "idle" };
+      if (cmd === "vc_session_state") {
+        return { phase: "idle", handsFree: true };
+      }
+      if (cmd === "vc_stop") return 1;
+      return null;
+    });
+    render(<VcPillWindow />);
+    expect(
+      await screen.findByRole("status", { name: "语音操控：免提中" }),
+    ).toBeInTheDocument();
+  });
+
   it("流式增量与工具字幕不直接触发 vc_pill_resize（回复区固定高度内部滚动）", async () => {
     render(<VcPillWindow />);
     await screen.findByRole("button", { name: "语音操控：待命中" });

@@ -299,8 +299,18 @@ mod tests {
             .and_then(|s| s.split("let job = match audio::start_capture").next())
             .expect("press_sync 前置区段必须存在");
         assert!(
-            press.contains("blocked_focused_app"),
-            "热键按下时必须先查遮蔽名单（命中不开麦克风）"
+            press.contains("apply_capture_gate(app, \"press\")"),
+            "热键按下时必须走共享前置门（含遮蔽名单检查）"
+        );
+        let session = include_str!("../voice/session.rs");
+        let gate = session
+            .split("pub(crate) fn capture_gate")
+            .nth(1)
+            .and_then(|s| s.split("\n}\n").next())
+            .expect("capture_gate 必须存在");
+        assert!(
+            gate.contains("blocked_focused_app"),
+            "热键按下/免提启动必须先查遮蔽名单（命中不开麦克风）"
         );
         let context = include_str!("context.rs");
         let assemble = context
