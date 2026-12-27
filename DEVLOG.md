@@ -6,6 +6,31 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-27（周日）v0.8.2 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `d476fc1d`）：
+- `wmessage_0.8.2_x64-setup.exe` 92,892,776 B，SHA256
+  `c0868118626aac90dd0bcca07a7ffd7da75dd00067d691fe7e03b9926eff5671`（GitHub
+  资产对拍逐字一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.8.2 → 固定资产 URL）；Release v0.8.2
+  已建并标 Latest（v0.8.1 用户应用内检查更新可达）
+
+**覆盖范围**：v0.8.1 之后 10 个提交（6 feat / 2 fix / 2 chore 含 bump）——
+语音操控路线 A+ 第一阶段批 1~4（实时聆听内核与流式临时字、起点上下文预取与安全消费、
+免提会话与开口打断、D-9 鼠标抢占暂停卡 / 本地停止词 / 延迟诊断）；语音采集固定 512
+样本帧投递并统一语音页文案；降弹窗第一批（自检外显清理、`open_app`、命中语义与语音
+确认）；鼠标确认放宽与「鼠标操作免确认」开关、96×96 蓝色大光标、视觉探针兼容仅思考
+块响应；L2 实机发现四项修复（停止词按打断语境拦截、滚动移针等待、整屏落点自身窗口
+判定、确认卡语音答复听写反馈）；同步 SPEC / 验收卡 / 矩阵 / 队列 / 设计 / 开发计划 /
+架构 / 台账。
+
+**校验**：`stage-windows-bundle.sh` 一次过（staging 191 文件 + Windows 目标类型检查
+通过，`cargo check --bins --target x86_64-pc-windows-gnu`）；带签名密钥构建一次过
+（前端 + Rust + NSIS + `.sig`）；7z 清单 233 条，`wmessage.exe` / bge / pp-ocr-v6 /
+dotnet 侧车 / onnx 双 dll 均在，无 `_up_`、无 `.DS_Store`；全量门禁通过
+（`bash scripts/test-all.sh`：nextest 3296 passed / 16 skipped、vitest 156 文件 1653
+passed、tests-audit 71 passed）；GitHub 资产回下载对拍逐字一致。
+
 ## 2026-12-25（周五）v0.8.1 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `ddb5d113`）：
