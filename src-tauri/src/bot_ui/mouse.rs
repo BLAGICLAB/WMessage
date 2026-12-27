@@ -35,6 +35,9 @@ const CLICK_PRESS_MS: u64 = 30;
 const CLICK_REPEAT_DELAY_MS: u64 = 85;
 /// 点击后留一点涟漪可见时间（毫秒）
 const CLICK_SETTLE_MS: u64 = 120;
+/// 整屏坐标命中自身窗口的统一拒绝文案
+const OWN_WINDOW_SCREEN_DENIED: &str =
+    "落点在本应用窗口上：整屏坐标模式不能操作 wmessage 自己的窗口，只用于操作外部应用。";
 /// 滚轮默认行数与单次上限（与 ui_scroll 同口径）
 const DEFAULT_SCROLL_LINES: i64 = 5;
 const MAX_SCROLL_LINES: i64 = 30;
@@ -549,6 +552,19 @@ struct ScreenHits {
     end: Option<ScreenHit>,
 }
 
+/// 整屏命中读取失败分类：落点在本应用窗口时按自身窗口拒绝，其余保持读取失败错误
+fn screen_hit_failure(error: &str, own_window: bool) -> ToolResult {
+    if own_window {
+        ToolResult::denied(OWN_WINDOW_SCREEN_DENIED)
+    } else {
+        ToolResult::error(format!("读取整屏落点命中失败：{error}"), Vec::new())
+    }
+}
+
+fn screen_hit_failure_at(point: (f64, f64), error: &str) -> ToolResult {
+    screen_hit_failure(error, crate::ui::point_in_own_window(point.0, point.1))
+}
+
 async fn screen_hits_for(
     req: &MouseRequest,
     start: (f64, f64),
@@ -556,9 +572,10 @@ async fn screen_hits_for(
 ) -> Result<ScreenHits, ToolResult> {
     let is_drag = req.gesture == UiMouseGesture::Drag;
     tauri::async_runtime::spawn_blocking(move || {
-        let start_hit = screen_hit_test(start.0, start.1)?;
+        let start_hit =
+            screen_hit_test(start.0, start.1).map_err(|e| screen_hit_failure_at(start, &e))?;
         let end_hit = if is_drag {
-            screen_hit_test(end.0, end.1)?
+            screen_hit_test(end.0, end.1).map_err(|e| screen_hit_failure_at(end, &e))?
         } else {
             start_hit.clone()
         };
@@ -568,8 +585,12 @@ async fn screen_hits_for(
         })
     })
     .await
-    .unwrap_or_else(|e| Err(format!("整屏坐标命中线程失败：{e}")))
-    .map_err(|e| ToolResult::error(format!("读取整屏落点命中失败：{e}"), Vec::new()))
+    .unwrap_or_else(|e| {
+        Err(ToolResult::error(
+            format!("整屏坐标命中线程失败：{e}"),
+            Vec::new(),
+        ))
+    })
 }
 
 /// 整屏命中校验：自身窗口拒绝，命中应用查遮蔽名单（读不到命中时按前台应用 fail-closed）
@@ -600,9 +621,7 @@ fn screen_gate_hit<R: tauri::Runtime>(
         };
     };
     if hit.pid == std::process::id() as i32 {
-        return Err(ToolResult::denied(
-            "落点在本应用窗口上：整屏坐标模式不能操作 wmessage 自己的窗口，只用于操作外部应用。",
-        ));
+        return Err(ToolResult::denied(OWN_WINDOW_SCREEN_DENIED));
     }
     if let Err(msg) = crate::vc::blocklist::gate_app_with(app, &hit.app) {
         crate::audit::write_event(
@@ -648,7 +667,8 @@ fn verify_screen_point<R: tauri::Runtime>(
     point: (f64, f64),
     expected: &ScreenHitKey,
 ) -> Result<(), String> {
-    let hit = screen_hit_test(point.0, point.1)?;
+    let hit =
+        screen_hit_test(point.0, point.1).map_err(|e| screen_hit_failure_at(point, &e).text)?;
     if let Some(h) = hit.as_ref() {
         if h.pid == std::process::id() as i32 {
             return Err("落点在本应用窗口上，已放弃整屏坐标操作".to_string());

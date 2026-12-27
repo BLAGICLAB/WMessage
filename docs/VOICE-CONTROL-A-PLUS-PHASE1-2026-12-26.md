@@ -1,6 +1,6 @@
 # 语音操控路线 A+ 第一阶段实施方案（2026-12-26）
 
-> 状态：**执行中**（批 1~4 已实施，L1 通过、实机未验）。
+> 状态：**执行中**（批 1~4 已实施，L1 通过；2026-12-26/27 L2 实机已运行：49 项 46 通过、P3-5 未通过 → 台账 VC-21，报告 `docs/realmachine-voice-2026-12-26.md`）。
 >
 > 已确认口径：
 > - **路线 B 暂不做**：不接公司算力中心的 DeepSeek flash 1214，不做 B0 探针/B1/B2；后续触发条件仍是「实机证据表明截图/模型往返是主要体验瓶颈」。
@@ -235,9 +235,9 @@ PTT:
 **4.4.2 本地停止词**
 
 - 位置：在语音终稿产生后、创建/发送新回合前判定（`voice` 终稿收口或 `session.rs`；复用 `vc/fastpath.rs` 的归一化逻辑——将 `normalize_transcript` 提为 `pub(crate)` 或新增 `pub(crate) fn is_local_stop_phrase(&str) -> bool`，避免重复实现）。
-- 条件：`TurnTracker` 当前有已绑定在途语音回合，且当归一化后整句精确匹配白名单：`停`、`停下`、`停止`、`取消`、`算了`、`别动了`（大小写/前后标点按现有 `normalize_transcript` 规则归一；不做子串或前缀匹配）。
-- 行为：直接调 `bot_stop_for_voice` 停止当前轮；发 `vc-stop-requested`；审计 `vc.stop_word`；**不**创建新 `turnId`、不发 `vc-transcript-ready`、不落用户/助手行、不调模型、不走快车道。停止词句本身的 partial/录音正常丢弃。
-- 非命中：无在途回合或句子里含停止词但非整句（如「取消订阅」「停下这个视频」）→ 正常走后续发送流程（不拦截）。
+- 条件：停止词语境 = `TurnTracker` 当前有已绑定在途语音回合，或本条 utterance 在开口打断时已记入 `voice/session.rs::barge_stops` 的被停旧回合（旧轮被 `vc.barge_in` 先停/解绑后终稿迟到仍按旧回合拦截）；归一化后整句精确匹配白名单：`停`、`停下`、`停止`、`取消`、`算了`、`别动了`（大小写/前后标点按现有 `normalize_transcript` 规则归一；不做子串或前缀匹配）。
+- 行为：旧回合仍绑定时直接调 `bot_stop_for_voice` 停止当前轮并发 `vc-stop-requested`；已由开口打断停止时只按 `barge_stops` 归因旧回合；审计 `vc.stop_word`（无在途绑定只带 turn）；停 D-9 轮询；**不**创建新 `turnId`、不发 `vc-transcript-ready`、不落用户/助手行、不调模型、不走快车道。停止词句本身的 partial/录音正常丢弃。
+- 非命中：无在途回合且无开口打断语境，或句子里含停止词但非整句（如「取消订阅」「停下这个视频」）→ 正常走后续发送流程（不拦截）。
 
 **4.4.3 延迟埋点与最小诊断**
 
@@ -350,7 +350,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 
 **批 4：D-9、停止词、诊断**
 
-18. 停止词：仅在途回合 + 整句精确匹配白名单（`停/停下/停止/取消/算了/别动了`）时直接停止（无模型请求、无新消息、审计 `vc.stop_word`）；含停止词的非整句（如「取消订阅」「停下这个视频」）与无在途回合时均不拦截；中英文/标点归一化测试。
+18. 停止词：在途回合或本条 utterance 已触发开口打断后的停止语境 + 整句精确匹配白名单（`停/停下/停止/取消/算了/别动了`）时直接停止（无模型请求、无新消息、不建 turnId、审计 `vc.stop_word` 归因旧回合 turn/session）；含停止词的非整句（如「取消订阅」「停下这个视频」）与无在途回合且无打断语境时均不拦截；中英文/标点归一化与“打断先停旧轮、终稿迟到仍拦截”测试。
 19. 鼠标抢占：模型思考且无工具/无确认/无提问时，用户移动 >24px/250ms 触发停轮并显示 `vc-paused` 卡；机器人自身 `ui_click`/`ui_scroll`/`ui_mouse`/`activate_window` 连续 50 次动作 0 次自触发；工具执行中、确认卡/提问卡显示期间移动鼠标不误暂停；点击继续/收起与 30s 无操作自动回待命；轮询线程无残留。
 20. 延迟与诊断：每个完成/被打断/失败的语音回合均产出一条 `vc.latency`，字段齐全且不含转录/屏幕内容；`vc_diagnostics_get` 返回权限/模型/热键/免提状态与最近 ≤10 条延迟且设置页可读；脚本可按日志统计 §6.2 所有指标。
 
@@ -393,7 +393,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 - **批 4 / D-9**：包含在第一阶段；D-9 为必做验收项（不再允许以排期为由静默取消，如要顺延需用户明确同意）。
 - **免提热键**：免提中按热键 = 停止当前回合并退出免提、立即关麦；浮窗「停止」= 只停当前轮并保持免提；「结束免提」= 停止并退出；取消 = 丢弃当前句保持免提；静置 30s 无语音且无在途回合自动退出。
 - **确认/提问**：语音整句说确认/取消逐次应答（2026-12-26 落地，always=false 不写信任名单，不明确按拒绝）；确认/提问显示时无关开口打断 = 旧轮停止、确认按拒绝、提问取消；鼠标仍可点击；60s 超时默认拒绝不变。
-- **停止词**：仅活跃语音回合 + 整句精确匹配 `停 / 停下 / 停止 / 取消 / 算了 / 别动了`；无回合或非整句不拦截。
+- **停止词**：活跃语音回合或本条 utterance 已触发开口打断的停止语境 + 整句精确匹配 `停 / 停下 / 停止 / 取消 / 算了 / 别动了`；无回合且无打断语境或非整句不拦截。
 - **预取**：起点确认后单飞触发；只缓存 `Ready`；消费前重读遮蔽名单+重枚举 focused 窗口+身份一致+age ≤5s；TTL 未消费 30s 清理；截图只内存。
 - **参数默认值**：预录 400ms、起点 2 帧（64ms）、打断 3 帧（96ms）、尾静音 700ms、尾音 300ms、免提单句 30s、PTT 60s、partial 起始 1200ms/间隔 550ms/窗口 ≤12s、D-9 轮询 250ms/位移阈值 24px、免提静置 30s。
 - **诊断**：`vc.latency` 审计 + `vc_diagnostics_get` 最小诊断行；完整 R6 权限修复卡留第二阶段。
@@ -405,7 +405,9 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 
 | 批次 | 状态 | 证据/说明 |
 |---|---|---|
-| 批 1 实时聆听内核 + 流式临时字 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-152、ACC-P-46；`voice/listen.rs`、`voice/asr_lane.rs`、`vcPillReducer.ts`；`voice::` 120 passed/2 ignored、前端 4 文件 70 passed |
-| 批 2 上下文预取 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-153、ACC-P-47；`vc/context.rs` 预取状态机、`vc/runner.rs` 消费与 `vc.prefetch` 审计、`voice/mod.rs` 起点/迁槽/清理钩子；`vc::` 85 passed、`voice::` 121 passed/2 ignored |
-| 批 3 免提 + 打断 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-154、ACC-P-48；`voice/session.rs` 免提会话/看门狗/单槽待发/barge-in，`voice/mod.rs` 3 命令与热键语义，前端 reducer/`useVcVoiceSend` 待发槽/浮窗常驻条；`voice::` 132 passed/2 ignored、`vc::` 85 passed、前端 9 文件 134 passed |
-| 批 4 D-9 鼠标抢占 / 停止词 / 延迟诊断 | 已实施（L1 通过，实机未验） | `SPEC.md` 6-155、ACC-P-49；`vc/override.rs`、`vc/latency.rs`、`vc_diagnostics_get`、浮窗暂停卡；`vc::` 101 passed、`voice::` 135 passed/2 ignored、前端 8 文件 133 passed |
+| 批 1 实时聆听内核 + 流式临时字 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，缺口见 ACC-P-46） | `SPEC.md` 6-152、ACC-P-46；`voice/listen.rs`、`voice/asr_lane.rs`、`vcPillReducer.ts`；`voice::` 120 passed/2 ignored、前端 4 文件 70 passed；实机：临时字 `partial_first_ms=1617/1368`、`partial_count=5/7`、多轮终稿正常（报告 `docs/realmachine-voice-2026-12-26.md` P1-1/P1-2） |
+| 批 2 上下文预取 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，缺口见 ACC-P-47） | `SPEC.md` 6-153、ACC-P-47；`vc/context.rs` 预取状态机、`vc/runner.rs` 消费与 `vc.prefetch` 审计、`voice/mod.rs` 起点/迁槽/清理钩子；`vc::` 85 passed、`voice::` 121 passed/2 ignored；实机：`vc.prefetch` hit/miss/stale/error 样本与自身窗口跳过（P1-1/P1-2/P1-8/P3-2） |
+| 批 3 免提 + 打断 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，缺口见 ACC-P-48） | `SPEC.md` 6-154、ACC-P-48；`voice/session.rs` 免提会话/看门狗/单槽待发/barge-in，`voice/mod.rs` 3 命令与热键语义，前端 reducer/`useVcVoiceSend` 待发槽/浮窗常驻条；`voice::` 132 passed/2 ignored、`vc::` 85 passed、前端 9 文件 134 passed；实机：三连句、开口打断两次、确认卡开口拒绝、30 秒静置、30 秒截断+notice、结束/热键退出（P3-1~P3-12） |
+| 批 4 D-9 鼠标抢占 / 停止词 / 延迟诊断 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，**P3-5 停止词泄漏未通过 → 台账 VC-21；2026-12-27 已按打断语境设计修复，L1 通过待实机复测**） | `SPEC.md` 6-155、ACC-P-49；`vc/override.rs`、`vc/latency.rs`、`vc_diagnostics_get`、浮窗暂停卡；`vc::` 101 passed、`voice::` 135 passed/2 ignored、前端 8 文件 133 passed；实机：D-9 暂停/继续/收起/30 秒自动收起、延迟 12 字段与重启清空、诊断行（P4-1~P4-6）；P3-5 未过见报告 §九与台账 VC-21 |
+
+> 2026-12-27 实机发现修复（工作区未提交，L1 通过、待实机复测）：VC-21 停止词打断语境与 `barge_stops` 归因、VC-22 `ui::macos::scroll_at` 移动指针后等待 30ms 再发滚轮、VC-23 整屏命中读取失败按自身窗口分类（`ui::mouse::point_in_own_window`）、VC-24 确认卡 PTT 语音答复期显示正在听/识别中、电平与临时字（`confirmVoicePhase`）。

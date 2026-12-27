@@ -562,6 +562,9 @@ function ConfirmPanel({
   sessionId,
   stopping,
   handsFree = false,
+  voiceAnswerPhase,
+  level,
+  partial,
   onRespond,
   onStop,
 }: {
@@ -570,6 +573,9 @@ function ConfirmPanel({
   sessionId: string | null;
   stopping: boolean;
   handsFree?: boolean;
+  voiceAnswerPhase: "recording" | "finalizing" | null;
+  level: number;
+  partial: string;
   onRespond?: VcPillProps["onConfirmRespond"];
   onStop: () => void;
 }) {
@@ -587,6 +593,7 @@ function ConfirmPanel({
     ? "bg-red-100 text-red-700"
     : "bg-amber-100 text-amber-700";
   const reasonText = confirmReasonLabel(confirm);
+  const levelV = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
   const submitting = (approved: boolean, always: boolean | null) =>
     pending?.approved === approved && pending.always === always;
   const respond = async (approved: boolean, always: boolean | null) => {
@@ -672,6 +679,56 @@ function ConfirmPanel({
       >
         60 秒无响应将自动拒绝 · 也可语音说「确认」或「取消」直接答复
       </p>
+      {voiceAnswerPhase === "recording" ? (
+        <div
+          role="status"
+          aria-label="正在听你答复"
+          data-testid="vc-pill-confirm-listening"
+          className="flex items-center gap-1.5 rounded-xl border border-[var(--edge)] px-2 py-1.5 text-[11px] leading-4 text-[var(--t5)]"
+        >
+          <span
+            aria-hidden
+            className="vc-pill-rec-dot h-2 w-2 shrink-0 rounded-full bg-red-500"
+          />
+          <span className="min-w-0 flex-1 truncate text-[var(--t2)]">
+            正在听你答复…直接说「确认」或「取消」
+          </span>
+          <span
+            aria-hidden
+            className="vc-pill-wave flex h-3 shrink-0 items-end gap-[2px]"
+          >
+            {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
+              <span
+                key={factor}
+                className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+                style={{
+                  height: `${Math.max(15, Math.round(levelV * factor * 100))}%`,
+                }}
+              />
+            ))}
+          </span>
+        </div>
+      ) : voiceAnswerPhase === "finalizing" ? (
+        <p
+          role="status"
+          aria-label="正在识别答复"
+          data-testid="vc-pill-confirm-transcribing"
+          className="flex items-center gap-1.5 text-[11px] leading-4 text-[var(--t5)]"
+        >
+          <Loader2 size={12} aria-hidden className="wmsg-activity" />
+          正在识别答复…
+        </p>
+      ) : null}
+      {voiceAnswerPhase === "recording" && partial && (
+        <p
+          aria-live="polite"
+          aria-label="识别中的临时文字"
+          data-testid="vc-pill-confirm-partial"
+          className="nm-inset max-h-[4.5em] overflow-y-auto whitespace-pre-wrap break-words rounded px-2 py-1 text-[11px] leading-4 text-[var(--t2)]"
+        >
+          {partial}
+        </p>
+      )}
       {error && (
         <p
           role="alert"
@@ -1011,6 +1068,9 @@ export function VcPill({
           sessionId={state.sessionId}
           stopping={state.stopping}
           handsFree={state.handsFree}
+          voiceAnswerPhase={state.confirmVoicePhase}
+          level={level}
+          partial={state.partial}
           onRespond={onConfirmRespond ? respondConfirm : undefined}
           onStop={stop}
         />

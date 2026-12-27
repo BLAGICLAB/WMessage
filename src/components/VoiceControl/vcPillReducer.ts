@@ -88,6 +88,8 @@ export type VcPillState = {
   ask: VcPillAsk | null;
   /** 当前待确认动作（只由浮窗确认卡呈现并应答） */
   confirm: VcPillConfirm | null;
+  /** 确认卡悬挂时 PTT 语音答复的录音阶段（不改变 working 主阶段） */
+  confirmVoicePhase: "recording" | "finalizing" | null;
   /** 已请求停止、等待后端收敛：独立于 statusDetail，不被工具/状态字幕清掉 */
   stopping: boolean;
   /** 视觉降级说明（模型不能看图或探针失败时由 vc-vision-fallback 写入，保留到完成卡片） */
@@ -130,6 +132,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   handshakePending: false,
   ask: null,
   confirm: null,
+  confirmVoicePhase: null,
   stopping: false,
   visionNote: null,
   partial: "",
@@ -311,6 +314,24 @@ function fresh(prev?: VcPillState): VcPillState {
   };
 }
 
+function clearConfirmVoice(state: VcPillState): VcPillState {
+  if (
+    state.confirmVoicePhase === null &&
+    state.partial === "" &&
+    state.partialUtteranceId === null &&
+    state.partialSeq === 0
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    confirmVoicePhase: null,
+    partial: "",
+    partialUtteranceId: null,
+    partialSeq: 0,
+  };
+}
+
 function matchesSession(state: VcPillState, sessionId: string): boolean {
   return state.sessionId !== null && state.sessionId === sessionId;
 }
@@ -410,6 +431,9 @@ export function vcPillReducer(
     case "vc_phase": {
       const p = action.payload;
       if (p.phase === "idle") {
+        if (state.phase === "working" && state.confirm) {
+          return clearConfirmVoice(state);
+        }
         if (state.phase === "recording" || state.phase === "finalizing") {
           return fresh(state);
         }
@@ -417,18 +441,35 @@ export function vcPillReducer(
         return state;
       }
       if (p.phase === "cancelled") {
+        if (state.phase === "working" && state.confirm) {
+          return clearConfirmVoice(state);
+        }
         if (state.phase === "sending" || state.phase === "working") return state;
         return fresh(state);
       }
       if (p.phase === "recording") {
         // 待确认卡挂着时热键按下是语音答复（确认 / 取消）：不冲掉
-        // working + 确认卡，等答复落库后由 vc-confirm-resolved 收口
-        if (state.phase === "working" && state.confirm) return state;
+        // working + 确认卡，只标记录音答复阶段供确认卡显示录音反馈
+        if (state.phase === "working" && state.confirm) {
+          return {
+            ...state,
+            confirmVoicePhase: "recording",
+            partial: "",
+            partialUtteranceId: null,
+            partialSeq: 0,
+          };
+        }
         return { ...fresh(state), phase: "recording" };
       }
       if (p.phase === "finalizing") {
-        if (state.phase === "working" && state.confirm) return state;
+        if (state.phase === "working" && state.confirm) {
+          return { ...state, confirmVoicePhase: "finalizing" };
+        }
         return { ...fresh(state), phase: "finalizing" };
+      }
+      if (state.phase === "working" && state.confirm && !state.handsFree) {
+        // PTT 语音答复阶段出错：确认卡交给后端超时 / 结果收口，只清录音提示
+        return clearConfirmVoice(state);
       }
       if (state.phase === "sending" || state.phase === "working") {
         // 普通 PTT 保持现状不打断处理中卡片；免提错误需要盖住旧卡给错误反馈
@@ -526,7 +567,13 @@ export function vcPillReducer(
     case "partial": {
       // PTT 只在录音中接收；免提中任何阶段都能看到新句临时字并允许换句重绑
       const handsFree = state.handsFree;
-      if (!handsFree && state.phase !== "recording") return state;
+      const answeringConfirm =
+        state.phase === "working" &&
+        state.confirm !== null &&
+        state.confirmVoicePhase === "recording";
+      if (!handsFree && state.phase !== "recording" && !answeringConfirm) {
+        return state;
+      }
       const uid = action.utteranceId.trim();
       if (!uid || !Number.isFinite(action.seq) || action.seq <= 0) return state;
       const text = action.text.trim();
@@ -711,12 +758,16 @@ export function vcPillReducer(
           severity: action.severity?.trim() || null,
           trustApp: action.trustApp?.trim() || null,
         },
+        confirmVoicePhase: null,
+        partial: "",
+        partialUtteranceId: null,
+        partialSeq: 0,
         statusDetail: null,
       };
     }
     case "confirm_resolved": {
       if (!state.confirm || state.confirm.id !== action.id) return state;
-      return { ...state, confirm: null };
+      return clearConfirmVoice({ ...state, confirm: null });
     }
     case "bot_delta": {
       if (state.phase !== "working" || state.final) return state;

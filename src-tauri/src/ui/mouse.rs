@@ -238,6 +238,121 @@ fn macos_primary_screen_frame() -> Result<UiRect, String> {
     })
 }
 
+/// 屏幕点是否落在本应用普通层级窗口内（整屏命中读取失败时区分自身窗口）
+pub fn point_in_own_window(x: f64, y: f64) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_point_in_own_window(x, y)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (x, y);
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn CFArrayGetCount(array: *const objc2_core_foundation::CFArray) -> isize;
+    fn CFArrayGetValueAtIndex(
+        array: *const objc2_core_foundation::CFArray,
+        idx: isize,
+    ) -> *const objc2_core_foundation::CFType;
+    fn CFDictionaryGetValue(
+        dict: *const objc2_core_foundation::CFType,
+        key: *const objc2_core_foundation::CFType,
+    ) -> *const objc2_core_foundation::CFType;
+    fn CFNumberGetValue(
+        number: *const objc2_core_foundation::CFType,
+        the_type: isize,
+        value_ptr: *mut i64,
+    ) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+const CF_NUMBER_SINT64: isize = 4;
+#[cfg(target_os = "macos")]
+const CF_NUMBER_FLOAT64: isize = 6;
+
+#[cfg(target_os = "macos")]
+fn macos_point_in_own_window(x: f64, y: f64) -> bool {
+    use objc2_core_foundation::{CFArray, CFType};
+    use objc2_core_graphics::{
+        kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+        CGWindowListCopyWindowInfo, CGWindowListOption,
+    };
+    unsafe {
+        let Some(list) =
+            CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)
+        else {
+            return false;
+        };
+        let list_ref: &CFArray = &list;
+        let n = CFArrayGetCount(list_ref);
+        let pid_key: &CFType = kCGWindowOwnerPID;
+        let layer_key: &CFType = kCGWindowLayer;
+        let bounds_key: &CFType = kCGWindowBounds;
+        let own_pid = std::process::id() as i64;
+        for i in 0..n {
+            let dict = CFArrayGetValueAtIndex(list_ref, i);
+            if dict.is_null() {
+                continue;
+            }
+            let mut win_pid: i64 = 0;
+            let pid_val = CFDictionaryGetValue(dict, pid_key);
+            if pid_val.is_null()
+                || !CFNumberGetValue(pid_val, CF_NUMBER_SINT64, &mut win_pid)
+                || win_pid != own_pid
+            {
+                continue;
+            }
+            let mut layer: i64 = 0;
+            let layer_val = CFDictionaryGetValue(dict, layer_key);
+            if layer_val.is_null()
+                || !CFNumberGetValue(layer_val, CF_NUMBER_SINT64, &mut layer)
+                || layer != 0
+            {
+                continue;
+            }
+            let bounds_val = CFDictionaryGetValue(dict, bounds_key);
+            if bounds_val.is_null() {
+                continue;
+            }
+            let Some((wx, wy, ww, wh)) = cg_window_bounds(bounds_val) else {
+                continue;
+            };
+            if ww > 0.0 && wh > 0.0 && x >= wx && y >= wy && x < wx + ww && y < wy + wh {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn cg_window_bounds(bounds: *const objc2_core_foundation::CFType) -> Option<(f64, f64, f64, f64)> {
+    use objc2_core_foundation::{CFString, CFType};
+    fn number(bounds: *const CFType, key: &str) -> Option<f64> {
+        let key_string = CFString::from_str(key);
+        let key_cf: &CFType = &key_string;
+        let val = unsafe { CFDictionaryGetValue(bounds, key_cf) };
+        if val.is_null() {
+            return None;
+        }
+        let mut out: f64 = 0.0;
+        let ok = unsafe {
+            CFNumberGetValue(val, CF_NUMBER_FLOAT64, (&mut out as *mut f64).cast::<i64>())
+        };
+        ok.then_some(out)
+    }
+    Some((
+        number(bounds, "X")?,
+        number(bounds, "Y")?,
+        number(bounds, "Width")?,
+        number(bounds, "Height")?,
+    ))
+}
+
 #[cfg(target_os = "macos")]
 fn macos_screen_hit_test(x: f64, y: f64) -> Result<Option<ScreenHit>, String> {
     use objc2_app_kit::NSRunningApplication;
@@ -468,6 +583,32 @@ mod tests {
         let half = ease_path((0.0, 0.0), (100.0, 0.0), 2);
         assert!((half[0].0 - 50.0).abs() < 1e-6, "中点应对称落在一半");
         assert_eq!(ease_path((1.0, 2.0), (3.0, 4.0), 0).len(), 1);
+    }
+
+    /// 回归（VC-22）：macOS 滚动先把指针移到目标点再发滚轮，两次合成事件之间
+    /// 必须等待系统路由生效，不能背靠背连发（旧光标位置会吃掉滚轮）。
+    #[test]
+    fn macos_scroll_at_waits_after_cursor_move_before_wheel() {
+        let mac = include_str!("macos.rs");
+        let body = mac
+            .split("pub fn scroll_at(")
+            .nth(1)
+            .and_then(|s| s.split("// ── 窗口截图").next())
+            .expect("scroll_at 必须存在");
+        let moved = body
+            .find("CGEventType::MouseMoved")
+            .expect("滚动前必须先移动指针");
+        let posted = body.find("CGEvent::post").expect("移动事件必须发出");
+        let waited = body
+            .find("std::thread::sleep(")
+            .expect("移动指针后必须等待系统路由生效");
+        let wheel = body
+            .find("new_scroll_wheel_event2")
+            .expect("随后必须发滚轮事件");
+        assert!(
+            moved < posted && posted < waited && waited < wheel,
+            "移动指针与滚轮事件之间必须等待，避免旧光标位置吃滚轮"
+        );
     }
 
     /// 接线守卫：两个平台后端都必须提供窗口矩形 / 鼠标原语与落点命中

@@ -972,7 +972,7 @@ fn finalize_capture<R: tauri::Runtime>(
         return;
     }
     // 本地停止词：仅在途已绑定回合整句命中白名单时直接停止，不建新回合
-    if session::try_local_stop_word(app, &transcript) {
+    if session::try_local_stop_word(app, Some(&utterance_id), &transcript) {
         crate::vc::latency::discard_utterance(&utterance_id);
         finish_phase(app, &mut guard, VcPhase::Idle);
         return;

@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 423 个文件、约 19.9 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 424 个文件、约 20.0 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -549,7 +549,7 @@ src-tauri/src/
 │                        settle 终帧截图（内存直传、按字节上限缩宽、每轮上限 4 张）；
 │                        信任匹配在 bot_ui/trust.rs（应用名 / 应用标识精确匹配 + 设置页候选
 │                        ui_trusted_app_candidates）；确认分级在 vc/policy.rs + bot_slash/confirm_meta.rs
-├── bot_ui/mouse.rs (1232) + bot_ui/mouse_tests.rs (820) ui_mouse 坐标级 agent 鼠标：move / click / drag / scroll；窗口内命中无标签容器时按控件树解析到具体可交互叶子（用于不可逆判定与成功文案）
+├── bot_ui/mouse.rs (1252) + bot_ui/mouse_tests.rs (859) ui_mouse 坐标级 agent 鼠标：move / click / drag / scroll；窗口内命中无标签容器时按控件树解析到具体可交互叶子（用于不可逆判定与成功文案）
 │                        参数校验与四道闸复用（窗口 / 前台 fail-closed / 确认 / 遮蔽名单）+ 确认策略分档：
 │                        普通会话按应用级白名单（整屏一律 screen_target 确认）；语音会话默认只留不可逆与
 │                        未信任应用确认（move 一律免确认，click / drag / scroll 可信应用免确认、未信任确认，
@@ -561,7 +561,7 @@ src-tauri/src/
 │                        矩形换算起终点 + 坐标鼠标事件执行与光标浮层状态驱动（click/right-click/middle-click/
 │                        scroll-up/scroll-down/drag-start/drag/drag-end）+ 整屏坐标模式（不传 windowId / 空 /
 │                        "screen"：整屏 0-1000 归一化、不要求前台，系统级命中按命中应用过遮蔽名单、
-│                        命中自身 pid 拒绝、锁内按命中签名复核后再注入）
+│                        命中自身 pid 拒绝、命中读取失败时按落点是否在本进程普通层级窗口内区分自身窗口拒绝与读取失败、锁内按命中签名复核后再注入）
 ├── bot_ui/batch.rs (1132) ui_batch 批次执行器：全量预检（缺参 / 超 12 步 / 未知动作 / 换行 /
 │                        非白名单键 / 非法 button / count / scroll 参数任一即整批拒绝、零执行零步骤事件）→ 按顺序逐步调用单工具
 │                        （每步仍逐道过总开关 / 窗口 / 确认 / 前台 / 敏感控件 / 语音预算闸；
@@ -579,7 +579,7 @@ src-tauri/src/
 │   │                 平台分发（list_windows / activate_window / inspect_tree / press_node /
 │   │                 focus_node / type_text / send_key / scroll_window）+ 前台窗口判定（window_is_foreground）+
 │   │                 自操作拦截（不列自己的窗口、不许操作自己的窗口）
-│   ├── ui/mouse.rs (574) agent 鼠标跨平台原语与坐标换算：UiRect / 手势解析 /
+│   ├── ui/mouse.rs (715) agent 鼠标跨平台原语与坐标换算：UiRect / 手势解析 /
 │   │                 按键白名单（UiMouseButton left/right/middle）+ 归一化 0-1000 坐标校验与
 │   │                 实时窗口矩形换算屏幕坐标 / ease_path 缓动路径 + 平台分发（window_frame /
 │   │                 hit_test / cursor_position / move_cursor_to / press_button_at /
@@ -587,10 +587,11 @@ src-tauri/src/
 │   │                 screen_hit_test，ScreenHit 带命中节点 / pid / 应用名）；两平台后端均提供
 │   │                 窗口矩形、落点命中与 CGEvent / SendInput 任意键鼠标事件与定点滚轮；
 │   │                 macOS 整屏命中走 AXUIElementCopyElementAtPosition（NoValue → None，
-│   │                 其它错误 fail-closed）
-│   ├── ui/macos.rs (1433) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   │                 其它错误 fail-closed；读取失败时以 CGWindowList 判落点是否本应用普通
+│   │                 层级窗口 point_in_own_window，供自身窗口拒绝分类）
+│   ├── ui/macos.rs (1438) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
-│   │                 Cmd 组合键 / 窗口中心滚轮）；Chromium 系应用读树前按需置
+│   │                 Cmd 组合键 / 窗口中心滚轮（先移动指针并等待系统路由落定再发滚轮））；Chromium 系应用读树前按需置
 │   │                 AXEnhancedUserInterface 并等 AXWebArea 出现；AXPress 不支持
 │   │                 （ActionUnsupported）的控件退回坐标兜底点击（要求窗口在前台、
 │   │                 落点在窗口范围内）；activate 不生效时回退 AXFrontmost + AXRaise
@@ -684,24 +685,26 @@ src-tauri/src/
 │   │                 丢弃回合停轮询）+ 20Hz 电平广播 vc-level；录音期接入流式聆听
 │   │                 worker，临时字只经 emit_partial 发 vc-pill 的 vc-partial（当前句
 │   │                 单槽守卫，不落库/审计，记延迟 partial 计数），终稿经全局 ASR 队列串行识别；
-│   │                 PTT 终稿先判本地停止词（仅已绑定回合整句命中即停、不建 turnId），
+│   │                 PTT 终稿先判本地停止词（已绑定在途或开口打断语境整句命中即停、不建 turnId），
 │   │                 再做 SpeechStart 起点计时/屏幕上下文预取、终稿迁入 turnId 槽、延迟计时
 │   │                 （begin_turn / mark_endpoint / mark_final / finish_turn）与取消/失败/收尾清槽；
 │   │                 免提会话入口（capture_gate 与 press_sync 同源前置、热键免提分支停轮
 │   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit
-│   ├── voice/session.rs (1473) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
-│   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_utterance）；
+│   ├── voice/session.rs (1098) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
+│   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_stops（utterance → 被打断旧回合））；
 │   │                 capture_gate 同源前置（开关/UI 总开关/模型/权限/遮蔽名单 fail-closed）；
 │   │                 30s 静置看门狗（250ms tick、每 4 tick 健康复检、忙则续期）与超长截断
 │   │                 提示（vc.utterance_truncated）；开口打断（3 帧 BargeIn 确认、已绑定
 │   │                 立即 bot_stop_for_voice、未绑定 stop_when_bound、vc.barge_in 审计与
 │   │                 vc-barge-in 发 vc-pill）；新终稿旧轮未清空时单槽待发 latest-wins
 │   │                 与 10s 超时 turn_pending 错误卡（vc.barge_in_dropped）；本地停止词
-│   │                 try_local_stop_word（仅已绑定在途回合整句命中白名单：停/停下/停止/取消/
-│   │                 算了/别动了 → bot_stop_for_voice + vc-stop-requested + vc.stop_word 审计，
-│   │                 不建新回合）；延迟埋点（终稿/丢弃句/停止）；停止/退出/取消清理
+│   │                 try_local_stop_word（停止词语境 = 已绑定在途回合或开口打断 barge_stops
+│   │                 归因旧回合；整句命中白名单 停/停下/停止/取消/算了/别动了 → 旧回合仍
+│   │                 绑定则 bot_stop_for_voice + vc-stop-requested，审计 vc.stop_word，不建新回合）；
+│   │                 延迟埋点（终稿/丢弃句/停止）；停止/退出/取消清理
 │   │                 （含停 D-9 轮询）与 vc-session 广播（vc.handsfree_start/stop 审计）
-│   ├── voice/tests.rs (1075) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 延迟接线等单测（独立测试子模块）
+│   ├── voice/session_tests.rs (514) 免提会话 / 开口打断 / 本地停止词与延迟埋点单测（独立测试子模块）
+│   ├── voice/tests.rs (1076) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 延迟接线等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (945) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起与 mouseAutoApprove 鼠标操作免确认开关）、事务式注册/切换/回滚、
@@ -1132,7 +1135,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 423 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 424 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1259,6 +1262,7 @@ flowchart TD
 - `voice/pill.rs`
 - `voice/pill_native.rs`
 - `voice/session.rs`
+- `voice/session_tests.rs`
 - `voice/tests.rs`
 - `voice/vad.rs`
 - `bot_web/destination.rs`

@@ -818,3 +818,42 @@ fn resolve_hit_semantic_keeps_conservative_fallback() {
         "非无标签容器不做语义替换"
     );
 }
+
+/// 回归（VC-23）：整屏命中读取失败时，落点在本应用窗口上按自身窗口拒绝提示，
+/// 其余错误保持读取失败错误；命中读取入口与注入前复核都要走这条分类。
+#[test]
+fn screen_hit_failure_classifies_own_window_denial() {
+    let own = screen_hit_failure("整屏坐标命中读取失败（AXError CannotComplete）", true);
+    assert_eq!(
+        own.status,
+        crate::bot::registry::ToolStatus::Denied,
+        "自身窗口落点应按拒绝处理，而不是工具执行错误"
+    );
+    assert_eq!(own.text, OWN_WINDOW_SCREEN_DENIED);
+    let other = screen_hit_failure("整屏坐标命中读取失败（AXError(-25208)）", false);
+    assert_eq!(other.status, crate::bot::registry::ToolStatus::Error);
+    assert!(
+        other.text.starts_with("读取整屏落点命中失败："),
+        "非自身窗口错误保持原读取失败提示：{}",
+        other.text
+    );
+    let src = include_str!("mouse.rs");
+    let hits = src
+        .split("async fn screen_hits_for")
+        .nth(1)
+        .and_then(|s| s.split("fn screen_gate_hit").next())
+        .expect("screen_hits_for 必须存在");
+    assert!(
+        hits.contains("screen_hit_failure_at("),
+        "整屏命中读取失败必须按自身窗口分类后再报错"
+    );
+    let verify = src
+        .split("fn verify_screen_point")
+        .nth(1)
+        .and_then(|s| s.split("fn click_state").next())
+        .expect("verify_screen_point 必须存在");
+    assert!(
+        verify.contains("screen_hit_failure_at("),
+        "注入前落点复核命中读取失败同样要区分自身窗口"
+    );
+}

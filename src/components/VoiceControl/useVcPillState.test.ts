@@ -995,7 +995,7 @@ describe("vcPillReducer 暂停卡（hook 同源 reducer）", () => {
 });
 
 describe("vcPillReducer 语音确认（PTT 录音阶段保留确认卡）", () => {
-  it("working+confirm 时忽略 recording / finalizing，idle 不清工作态，resolved 只清确认", () => {
+  it("working+confirm 时 recording/finalizing 置录音答复阶段且不清确认卡；idle/cancel 清提示，resolved 清确认", () => {
     const base = run([
       transcript("t1", "帮我点发送"),
       accepted("t1", "s1", "帮我点发送"),
@@ -1010,23 +1010,51 @@ describe("vcPillReducer 语音确认（PTT 录音阶段保留确认卡）", () =
     ]);
     expect(base.phase).toBe("working");
     expect(base.confirm?.id).toBe("c1");
+    expect(base.confirmVoicePhase).toBeNull();
 
     const recording = vcPillReducer(base, {
       type: "vc_phase",
       payload: { phase: "recording" },
     });
-    expect(recording).toBe(base);
-    const finalizing = vcPillReducer(recording, {
+    expect(recording.phase).toBe("working");
+    expect(recording.confirm?.id).toBe("c1");
+    expect(recording.confirmVoicePhase).toBe("recording");
+
+    const partial = vcPillReducer(recording, {
+      type: "partial",
+      utteranceId: "u-answer",
+      seq: 1,
+      text: "确认",
+    });
+    expect(partial.phase).toBe("working");
+    expect(partial.confirm?.id).toBe("c1");
+    expect(partial.partial).toBe("确认");
+    expect(partial.confirmVoicePhase).toBe("recording");
+
+    const finalizing = vcPillReducer(partial, {
       type: "vc_phase",
       payload: { phase: "finalizing" },
     });
-    expect(finalizing).toBe(base);
+    expect(finalizing.phase).toBe("working");
+    expect(finalizing.confirm?.id).toBe("c1");
+    expect(finalizing.confirmVoicePhase).toBe("finalizing");
+
     const idle = vcPillReducer(finalizing, {
       type: "vc_phase",
       payload: { phase: "idle" },
     });
     expect(idle.phase).toBe("working");
     expect(idle.confirm?.id).toBe("c1");
+    expect(idle.confirmVoicePhase).toBeNull();
+    expect(idle.partial).toBe("");
+
+    const cancelled = vcPillReducer(recording, {
+      type: "vc_phase",
+      payload: { phase: "cancelled" },
+    });
+    expect(cancelled.phase).toBe("working");
+    expect(cancelled.confirm?.id).toBe("c1");
+    expect(cancelled.confirmVoicePhase).toBeNull();
 
     const resolved = vcPillReducer(idle, {
       type: "confirm_resolved",
@@ -1034,6 +1062,7 @@ describe("vcPillReducer 语音确认（PTT 录音阶段保留确认卡）", () =
     });
     expect(resolved.phase).toBe("working");
     expect(resolved.confirm).toBeNull();
+    expect(resolved.confirmVoicePhase).toBeNull();
 
     // 没有确认卡时 recording 照旧进入录音态（普通按下不受影响）
     const plain = run([

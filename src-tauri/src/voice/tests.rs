@@ -650,7 +650,8 @@ fn handsfree_session_lifecycle_is_wired() {
         "StopReason::IdleTimeout",
         "vc.barge_in",
         "vc.barge_in_dropped",
-        "stop_when_bound",
+        "StopTarget::Unbound",
+        "barge_stops",
         "vc.handsfree_stop",
     ] {
         assert!(session.contains(needle), "免提会话实现缺少 {needle}");

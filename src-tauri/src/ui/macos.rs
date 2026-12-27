@@ -992,8 +992,12 @@ pub fn drag_button_to(button: UiMouseButton, x: f64, y: f64) -> Result<(), Strin
     post_mouse_event(dragged, x, y, cg, "鼠标拖拽")
 }
 
+/// 滚轮前移动指针后的路由等待（毫秒）：合成 MouseMoved 到系统生效是异步的，
+/// 背靠背发滚轮会被旧光标位置的窗口吃掉
+const SCROLL_MOVE_SETTLE_MS: u64 = 30;
+
 /// 在屏幕坐标处滚轮滚动：先把指针移到该点（滚轮事件路由给指针下的窗口），
-/// 再发滚轮事件；行数走「行」单位，正值 = 向上滚、负值 = 向下滚
+/// 等移动落定后再发滚轮事件；行数走「行」单位，正值 = 向上滚、负值 = 向下滚
 pub fn scroll_at(
     x: f64,
     y: f64,
@@ -1018,6 +1022,7 @@ pub fn scroll_at(
     )
     .ok_or("无法创建鼠标移动事件")?;
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&mv));
+    std::thread::sleep(std::time::Duration::from_millis(SCROLL_MOVE_SETTLE_MS));
     let wheel1: i32 = match direction {
         super::UiScrollDirection::Up => lines.clamp(1, 30) as i32,
         super::UiScrollDirection::Down => -(lines.clamp(1, 30) as i32),

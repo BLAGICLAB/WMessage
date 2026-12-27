@@ -33,10 +33,10 @@ mod windows;
 
 pub use mouse::{
     cursor_position, drag_button_to, ease_path, hit_test, move_cursor_to,
-    normalized_point_to_screen, parse_mouse_button, parse_mouse_gesture, press_button_at,
-    primary_screen_frame, release_button_at, screen_hit_test, scroll_at, validate_normalized_point,
-    window_frame, ScreenHit, UiMouseButton, UiMouseGesture, UiRect, MOUSE_DRAG_STEPS,
-    MOUSE_MOVE_STEPS, MOUSE_STEP_DELAY_MS,
+    normalized_point_to_screen, parse_mouse_button, parse_mouse_gesture, point_in_own_window,
+    press_button_at, primary_screen_frame, release_button_at, screen_hit_test, scroll_at,
+    validate_normalized_point, window_frame, ScreenHit, UiMouseButton, UiMouseGesture, UiRect,
+    MOUSE_DRAG_STEPS, MOUSE_MOVE_STEPS, MOUSE_STEP_DELAY_MS,
 };
 
 /// 本进程是否已获辅助功能权限（首启检查卡用；非 macOS 恒 true——无对应授权体系）
