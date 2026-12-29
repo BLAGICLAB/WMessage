@@ -6,6 +6,25 @@
 > 「为什么换方向」，一事一段。工单号、拍板记录不再进入源码注释（见 SPEC.md
 「开发基线」）。以下 2026-10-08 之前的内容为历史批次详录，不再作为格式范例。
 
+## 2026-12-29（周二）v0.8.3 出包记录：Windows 安装版
+
+**产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `adeb9cc3`）：
+- `wmessage_0.8.3_x64-setup.exe` 92,888,269 B，SHA256
+  `ae1f46909364d48302775aaae0315dba2b9a7d9a00ef50ddaa6d114819a8a7bf`（GitHub
+  资产回下载对拍一致）；同名 `.sig` 420 B（minisign）
+- `latest.json`（updater 清单，version 0.8.3 → 固定资产 URL）；Release v0.8.3
+  已建并标 Latest
+
+**覆盖范围**：v0.8.2 之后 3 个提交——语音浮窗改为屏幕右侧垂直居中并重做待命胶囊
+样式、录音结束后转录完整显示不截断、确认卡授权按钮保持单行；技能未声明
+allowed-tools 时运行期不再改写工具面；SPEC / 验收卡同步与版本号 bump。
+
+**校验**：`stage-windows-bundle.sh` 通过（staging 191 文件 + Windows 目标类型检查）；
+带签名密钥构建一次过（前端 + Rust + NSIS + `.sig`）；7z 清单 233 条，`wmessage.exe` /
+pp-ocr-v6 / bge / dotnet 侧车 / onnx 双 dll 均在，无 `_up_`、无 `.DS_Store`；提交门禁
+fast gate 通过（含 clippy / tsc / knip / oxlint / vitest）；`voice::pill`、技能与
+allowed-tools 单测通过；GitHub 资产回下载 SHA256 一致。
+
 ## 2026-12-27（周日）v0.8.2 出包记录：Windows 安装版
 
 **产物**（构建机 macOS，交叉 x86_64-pc-windows-gnu，基线 commit `d476fc1d`）：
