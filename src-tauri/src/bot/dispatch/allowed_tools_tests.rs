@@ -60,10 +60,14 @@ fn tool_inside_declared_set_passes() {
 fn empty_allowed_tools_means_unrestricted() {
     let app = test_handle();
     insert_run(&app, "sess-at", &[]);
-    assert!(
-        allowed_tools_violation(&app, "write_file", Some("sess-at")).is_none(),
-        "未声明集合 = 不限制"
-    );
+    let tools = crate::bot::registry::tools_index();
+    assert!(!tools.is_empty(), "注册表工具清单不应为空");
+    for name in tools.keys() {
+        assert!(
+            allowed_tools_violation(&app, name, Some("sess-at")).is_none(),
+            "未声明集合 = 不限制，宿主原有工具 {name} 应逐项保持一致"
+        );
+    }
     crate::bot_skills::test_remove_skill_run(&app, "limited-skill");
 }
 
