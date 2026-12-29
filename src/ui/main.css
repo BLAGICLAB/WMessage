@@ -1409,12 +1409,6 @@ html.vc-pill-window body {
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.vc-pill-clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .vc-pill-anim {
   animation: vc-pill-in 180ms var(--ease-out, ease-out);
 }

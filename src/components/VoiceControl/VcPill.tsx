@@ -3,6 +3,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Headphones,
   Loader2,
   MessageCircleQuestionMark,
   Mic,
@@ -49,6 +50,9 @@ const SHELL = "nm-card flex items-center rounded-full text-[var(--t2)]";
 /** 录音波形柱数量与采样间隔（后端约 20Hz 广播电平） */
 const WAVE_BARS = 9;
 const WAVE_INTERVAL_MS = 80;
+/** 浮窗展开卡里「你说」的完整转录：自动换行不截断，超长时卡片内滚动 */
+const TRANSCRIPT_SCROLL =
+  "vc-pill-scroll max-h-[96px] overflow-y-auto whitespace-pre-wrap break-words leading-5 text-[var(--t4)]";
 
 function RecordingBar({
   level,
@@ -608,7 +612,7 @@ function ConfirmPanel({
       setPending(null);
     }
   };
-  const btn = "btn-sm-action nm-outset";
+  const btn = "btn-sm-action nm-outset min-w-0 px-2.5 text-xs";
   return (
     <div
       role="region"
@@ -738,7 +742,10 @@ function ConfirmPanel({
           {error}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--edge)] pt-2">
+      <div
+        className="flex flex-nowrap items-center justify-end gap-1.5 border-t border-[var(--edge)] pt-2"
+        data-testid="vc-pill-confirm-actions"
+      >
         {isFile ? (
           <>
             <button
@@ -792,10 +799,15 @@ function ConfirmPanel({
                 aria-busy={submitting(true, true) || undefined}
                 onClick={() => void respond(true, true)}
                 data-testid="vc-pill-confirm-trust-app"
+                title={`始终信任「${confirm.trustApp}」`}
               >
-                {submitting(true, true)
-                  ? "提交中…"
-                  : `始终信任「${confirm.trustApp}」`}
+                {submitting(true, true) ? (
+                  "提交中…"
+                ) : (
+                  <span className="max-w-[128px] truncate">
+                    始终信任「{confirm.trustApp}」
+                  </span>
+                )}
               </button>
             )}
             <button
@@ -957,7 +969,7 @@ export function VcPill({
             <p className="break-words leading-5">{message}</p>
             {state.transcript && (
               <p
-                className="truncate text-[11px] text-[var(--t5)]"
+                className="break-words whitespace-pre-wrap text-[11px] leading-4 text-[var(--t5)]"
                 title={state.transcript}
               >
                 你说：{state.transcript}
@@ -1028,7 +1040,7 @@ export function VcPill({
       >
         <p className="text-[11px] font-medium text-[var(--t5)]">你说</p>
         <p
-          className="vc-pill-clamp break-words leading-5 text-[var(--t2)]"
+          className={`${TRANSCRIPT_SCROLL} text-[var(--t2)]`}
           title={state.transcript}
         >
           {state.transcript}
@@ -1091,7 +1103,7 @@ export function VcPill({
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-medium text-[var(--t5)]">你说</p>
             <p
-              className="truncate text-[var(--t4)]"
+              className={TRANSCRIPT_SCROLL}
               title={state.transcript}
             >
               {state.transcript}
@@ -1165,7 +1177,7 @@ export function VcPill({
       >
         <div>
           <p className="text-[11px] font-medium text-[var(--t5)]">你说</p>
-          <p className="truncate text-[var(--t4)]" title={state.transcript}>
+          <p className={TRANSCRIPT_SCROLL} title={state.transcript}>
             {state.transcript}
           </p>
         </div>
@@ -1218,19 +1230,19 @@ export function VcPill({
     ? `语音操控待命中——热键 ${keyLabel} 未注册${hotkey?.error ? `（${hotkey.error}）` : "（可能被占用）"}，点按打开设置`
     : `语音操控待命中——按住 ${keyLabel} 说话；点按打开设置`;
   return (
-    <div className="flex items-center gap-1">
+    <div className="vc-pill-idle nm-card flex items-center gap-0.5 rounded-full p-1">
       <button
         type="button"
         aria-label="语音操控：待命中"
         title={title}
-        className={`${SHELL} relative h-10 w-10 justify-center transition-colors duration-[var(--dur-chip)] ease-[var(--ease-out)] hover:bg-[var(--hover-bg)]`}
+        className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--brand)] text-white transition-transform duration-[var(--dur-chip)] ease-[var(--ease-out)] hover:scale-105 active:scale-95"
         onClick={onOpenSettings}
       >
-        <Mic size={16} aria-hidden />
+        <Mic size={17} aria-hidden />
         {unregistered && (
           <span
             aria-hidden
-            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400"
+            className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-amber-400 ring-1 ring-white/70"
           />
         )}
       </button>
@@ -1238,9 +1250,10 @@ export function VcPill({
         type="button"
         aria-label="开启免提"
         title="开启免提：连续对话，开口即可打断"
-        className="btn-sm-action nm-outset h-8 px-2 text-xs"
+        className="flex h-9 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-[var(--t2)] transition-colors duration-[var(--dur-chip)] ease-[var(--ease-out)] hover:bg-[var(--hover-bg)]"
         onClick={() => onHandsfreeStart?.()}
       >
+        <Headphones size={13} aria-hidden />
         免提
       </button>
     </div>

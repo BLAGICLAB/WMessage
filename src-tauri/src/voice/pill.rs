@@ -1,9 +1,9 @@
-//! 语音操控状态胶囊的桌面浮窗：独立于主窗口的透明置顶小窗（右下角）。
+//! 语音操控状态胶囊的桌面浮窗：独立于主窗口的透明置顶小窗（屏幕右侧居中）。
 //!
 //! 生命周期跟 `vc-enabled.flag` 绑定：开启时创建，关闭时销毁；主窗口隐藏到
 //! 托盘或其他应用盖住主窗口时，胶囊仍贴在桌面最上层。外观由前端
 //! `VcPill` 渲染（`index.html?window=vc-pill` 入口），尺寸变化由前端量出后
-//! 经 `vc_pill_resize` 回传，这里负责改窗口大小并按锚定屏右下角重新定位。
+//! 经 `vc_pill_resize` 回传，这里负责改窗口大小并按锚定屏右侧居中重新定位。
 //! 锚定屏在按下热键开始录音时按鼠标所在显示器确定，录音/回复期间不再随
 //! 鼠标移动跳屏。点按胶囊由前端调 `vc_pill_open_settings`：唤回主窗口并
 //! 深链到设置页。
@@ -31,7 +31,7 @@ const MIN_W: f64 = 36.0;
 const MAX_W: f64 = 420.0;
 const MIN_H: f64 = 28.0;
 const MAX_H: f64 = 420.0;
-/// 距屏幕工作区右下边缘的留白（逻辑像素）
+/// 距屏幕工作区右边缘的留白（逻辑像素）
 const EDGE_MARGIN: f64 = 20.0;
 
 /// 最近一次设置的窗口尺寸（逻辑像素整数化）：前端 ResizeObserver 可能连续
@@ -87,9 +87,10 @@ fn clamp_size(width: f64, height: f64) -> (f64, f64) {
     )
 }
 
-/// 按工作区物理坐标与缩放算右下角锚定的逻辑坐标（向上/左生长）。
-/// 物理坐标 ÷ scale_factor = 逻辑坐标；负原点的副屏照常落在其工作区左侧。
-fn anchor_bottom_right(
+/// 按工作区物理坐标与缩放算右侧垂直居中锚定的逻辑坐标（向左展开，高度变化
+/// 时保持屏幕中线不动）。物理坐标 ÷ scale_factor = 逻辑坐标；负原点的副屏
+/// 照常落在其工作区左侧。
+fn anchor_right_center(
     work_area: PhysicalRect<i32, u32>,
     scale_factor: f64,
     width: f64,
@@ -105,10 +106,9 @@ fn anchor_bottom_right(
     let top = work_area.position.y as f64 / scale;
     let right = left + work_area.size.width as f64 / scale;
     let bottom = top + work_area.size.height as f64 / scale;
-    (
-        (right - width - margin).max(left),
-        (bottom - height - margin).max(top),
-    )
+    let x = (right - width - margin).max(left);
+    let y = (top + (bottom - top - height) / 2.0).max(top);
+    (x, y.min((bottom - height).max(top)))
 }
 
 /// 换屏时是否需要强制重定位：同尺寸换屏也必须给出新坐标
@@ -121,7 +121,7 @@ fn move_target_on_anchor_change(
     if previous.is_some_and(|p| p.same_screen(next)) {
         return None;
     }
-    Some(anchor_bottom_right(
+    Some(anchor_right_center(
         next.work_area,
         next.scale_factor,
         width,
@@ -130,10 +130,10 @@ fn move_target_on_anchor_change(
     ))
 }
 
-/// 给定锚定屏的工作区与缩放算右下角位置；无显示器信息时回落左上角留白
+/// 给定锚定屏的工作区与缩放算右侧居中位置；无显示器信息时回落左上角留白
 fn position_for_anchor(anchor: Option<MonitorAnchor>, width: f64, height: f64) -> (f64, f64) {
     anchor.map_or((EDGE_MARGIN, EDGE_MARGIN), |a| {
-        anchor_bottom_right(a.work_area, a.scale_factor, width, height, EDGE_MARGIN)
+        anchor_right_center(a.work_area, a.scale_factor, width, height, EDGE_MARGIN)
     })
 }
 
@@ -286,8 +286,8 @@ pub(crate) fn anchor_to_cursor<R: tauri::Runtime>(app: &AppHandle<R>) {
     LAST_SIZE.store(0, Ordering::Relaxed);
 }
 
-/// 锚定工作区右下角定位（逻辑像素，按屏幕缩放换算）
-fn bottom_right_position<R: tauri::Runtime>(
+/// 锚定工作区右侧居中定位（逻辑像素，按屏幕缩放换算）
+fn right_center_position<R: tauri::Runtime>(
     app: &AppHandle<R>,
     width: f64,
     height: f64,
@@ -295,7 +295,7 @@ fn bottom_right_position<R: tauri::Runtime>(
     position_for_anchor(current_anchor(app), width, height)
 }
 
-/// 浮窗内容尺寸变化时由前端上报（逻辑像素）：调整窗口大小并保持右下角锚定。
+/// 浮窗内容尺寸变化时由前端上报（逻辑像素）：调整窗口大小并保持右侧居中锚定。
 /// 无胶囊窗口（如已被关闭）时静默返回。
 #[tauri::command]
 pub async fn vc_pill_resize<R: tauri::Runtime>(
@@ -314,7 +314,7 @@ pub async fn vc_pill_resize<R: tauri::Runtime>(
     let Some(window) = app.get_webview_window(PILL_LABEL) else {
         return Ok(());
     };
-    let (x, y) = bottom_right_position(&app, w, h);
+    let (x, y) = right_center_position(&app, w, h);
     window
         .set_size(LogicalSize::new(w, h))
         .map_err(|e| CommandError::IoError(format!("调整语音胶囊尺寸失败：{e}")))?;
@@ -467,28 +467,34 @@ mod tests {
         assert_eq!((MIN_W, MIN_H), (36.0, 28.0));
     }
 
-    /// 右下角锚定计算：物理 ÷ scale = 逻辑；负原点副屏不漂回主屏；小工作区贴左上角
+    /// 右侧居中锚定计算：物理 ÷ scale = 逻辑；负原点副屏不漂回主屏；小工作区贴左上角
     #[test]
-    fn anchor_bottom_right_handles_scale_and_negative_origin() {
+    fn anchor_right_center_handles_scale_and_negative_origin() {
         let primary = area(0, 0, 3840, 2160);
         assert_eq!(
-            anchor_bottom_right(primary, 2.0, 360.0, 260.0, EDGE_MARGIN),
-            (1540.0, 800.0)
+            anchor_right_center(primary, 2.0, 360.0, 260.0, EDGE_MARGIN),
+            (1540.0, 410.0),
+            "1080 高工作区垂直居中：y = (1080 - 260) / 2"
         );
         assert_eq!(
-            anchor_bottom_right(primary, 0.0, 360.0, 260.0, EDGE_MARGIN),
-            (3460.0, 1880.0),
+            anchor_right_center(primary, 0.0, 360.0, 260.0, EDGE_MARGIN),
+            (3460.0, 950.0),
             "非法缩放因子回落 1.0"
         );
         let left = area(-1920, 0, 1920, 1080);
         assert_eq!(
-            anchor_bottom_right(left, 1.0, 360.0, 260.0, EDGE_MARGIN),
-            (-380.0, 800.0)
+            anchor_right_center(left, 1.0, 360.0, 260.0, EDGE_MARGIN),
+            (-380.0, 410.0)
         );
         let tiny = area(100, 50, 200, 100);
         assert_eq!(
-            anchor_bottom_right(tiny, 1.0, 360.0, 260.0, EDGE_MARGIN),
+            anchor_right_center(tiny, 1.0, 360.0, 260.0, EDGE_MARGIN),
             (100.0, 50.0)
+        );
+        // 待命小胶囊：右侧中线位置与右下角明显不同
+        assert_eq!(
+            anchor_right_center(primary, 2.0, 52.0, 52.0, EDGE_MARGIN),
+            (1848.0, 514.0)
         );
     }
 
@@ -503,18 +509,18 @@ mod tests {
         );
         assert_eq!(
             move_target_on_anchor_change(Some(&a), &b, 360.0, 260.0),
-            Some((3460.0, 800.0)),
-            "换到同分辨率副屏：尺寸不变也要移到新屏右下角"
+            Some((3460.0, 410.0)),
+            "换到同分辨率副屏：尺寸不变也要移到新屏右侧居中"
         );
         assert_eq!(
             move_target_on_anchor_change(None, &a, 360.0, 260.0),
-            Some((1540.0, 800.0)),
-            "首次锚定定位到当前屏右下角"
+            Some((1540.0, 410.0)),
+            "首次锚定定位到当前屏右侧居中"
         );
         let scaled = anchor(0, 0, 3840, 2160, 2.0);
         assert_eq!(
             move_target_on_anchor_change(Some(&a), &scaled, 360.0, 260.0),
-            Some((1540.0, 800.0)),
+            Some((1540.0, 410.0)),
             "缩放不同视为换屏"
         );
     }

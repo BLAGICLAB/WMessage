@@ -12,7 +12,7 @@
 - **层级**：L1+L2（L1 自动化 + L2 实机）
 - **前置**：应用已启动；设置页「语音操控」分区可见；若有输入设备已授予麦克风权限；需要验证录音的步骤另需麦克风
 - **步骤**：
-  1. 设置页 → 语音操控，点开开关：确认桌面右下角出现语音胶囊浮窗；再点关闭：确认应用不崩溃、浮窗消失、`bot.log` 出现 `vc.enable_toggle | enabled=false`。
+  1. 设置页 → 语音操控，点开开关：确认屏幕右侧中间出现语音胶囊浮窗；再点关闭：确认应用不崩溃、浮窗消失、`bot.log` 出现 `vc.enable_toggle | enabled=false`。
   2. 重新开启开关，按住默认热键（macOS 默认 Ctrl+V、Windows 默认 Ctrl+Q）开始录音，观察录音条计时与波形；松开进入识别；确认回合已绑定会话后按同热键可触发停止（未绑定回合忽略按下；守卫创建前到达的停止请求在 10 秒暂存窗口内被消费，`PENDING_STOP_TTL_MS`）。
   3. 录音中关闭开关：确认浮窗消失、重新开启后无残留录音条与波形（采集被取消）。
   4. 设置页 → 语音操控 → 「隐私与留痕」遮蔽名单填入当前前台应用名并保存；切到该应用后按热键：确认浮窗给出遮蔽提示、不启动录音（`bot.log` 有 `vc.blocked_app_skip`），且保存名单有 `vc.blocklist_change`；再让机器人尝试 `list_windows` / `screenshot` / `ui_click` 等工具：确认窗口列表隐藏该应用窗口（提示「另有 N 个窗口在遮蔽名单里，已隐藏」），窗口操作/截图被拒且 `bot.log` 有 `vc.blocked_app_skip`；切到另一个不在名单里的应用（使遮蔽应用只在后台仍有可见窗口），再让机器人调 `screenshot` 整屏截图：确认仍被拒并留 `vc.blocked_app_skip`（via=screenshot）；手工把 `voice-blocklist.json` 写坏后按热键或调工具均被拒（fail-closed，按热键留 `vc.blocklist_unavailable`），保存一份合法名单可修复文件；清空名单后按热键可正常进入录音。
