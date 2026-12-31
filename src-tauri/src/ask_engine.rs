@@ -82,6 +82,48 @@ pub(crate) fn respond_core(
     Ok(Some(text))
 }
 
+/// 应答内核的同步入口（点选命令与语音作答共用）：resolve 通知 → 唤醒 waiter
+/// → 审计 `ask_answered` → 广播通知变更。返回 `Ok(false)` 表示通知已不存在
+/// （幂等落空，不唤醒也不审计）；`Err` 为写库失败。
+pub(crate) fn reply_task_question<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    question_id: &str,
+    action: &str,
+    answer: Option<&str>,
+) -> Result<bool, String> {
+    // 通知表写入与全仓写口同纪律：持 DB 写锁——主窗导入/大事务持锁超
+    // busy_timeout 时，锁外直写会静默丢掉「用户点了选项」这条应答
+    let text = {
+        let _g = crate::db::lock_db_write();
+        let conn = crate::db::open_db(app).map_err(|e| e.to_string())?;
+        respond_core(&conn, question_id, action, answer)?
+    };
+    // 通知不存在 = 已被超时回收/重复应答——幂等落空，不重复唤醒
+    let Some(text) = text else {
+        return Ok(false);
+    };
+    // 唤醒 waiter（执行存活才有；已结束 → 静默跳过，不自动拉起旧执行）
+    if let Some(tx) = crate::db::lock::lock_or_recover(
+        crate::app_state::question_waiters(app),
+        "question_waiters",
+    )
+    .remove(question_id)
+    {
+        let _ = tx.send(AskReply {
+            action: action.to_string(),
+            text,
+        });
+    }
+    crate::audit::write_event(
+        app,
+        crate::audit::AuditLevel::Info,
+        "ask_answered",
+        &[("action", action.to_string())],
+    );
+    crate::notifications::emit_changed(app);
+    Ok(true)
+}
+
 /// 应答一条任务执行提问（通知页问题卡 invoke）：
 /// action = answer（富回答）/ assume（按假设继续）/ dismiss（忽略——等同按假设）。
 #[tauri::command]
@@ -109,39 +151,12 @@ pub async fn ask_respond(
     let action_clone = action.clone();
     let answer_clone = answer.clone();
     let app2 = app.clone();
-    let text = tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
-        // 通知表写入与全仓写口同纪律：持 DB 写锁——主窗导入/大事务持锁超
-        // busy_timeout 时，锁外直写会静默丢掉「用户点了选项」这条应答
-        let _g = crate::db::lock_db_write();
-        let conn = crate::db::open_db(&app2).map_err(|e| e.to_string())?;
-        respond_core(&conn, &qid, &action_clone, answer_clone.as_deref())
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        reply_task_question(&app2, &qid, &action_clone, answer_clone.as_deref())
     })
     .await
     .map_err(|e| CommandError::from(format!("问答应答线程 join 失败：{e}")))?
     .map_err(CommandError::DbError)?;
-    // 通知不存在 = 已被超时回收/重复应答——幂等成功，不重复唤醒
-    let Some(text) = text else {
-        return Ok(());
-    };
-    // 唤醒 waiter（执行存活才有；已结束 → 静默跳过，不自动拉起旧执行）
-    if let Some(tx) = crate::db::lock::lock_or_recover(
-        crate::app_state::question_waiters(&app),
-        "question_waiters",
-    )
-    .remove(&question_id)
-    {
-        let _ = tx.send(AskReply {
-            action: action.clone(),
-            text,
-        });
-    }
-    crate::audit::write_event(
-        &app,
-        crate::audit::AuditLevel::Info,
-        "ask_answered",
-        &[("action", action)],
-    );
-    crate::notifications::emit_changed(&app);
     Ok(())
 }
 
@@ -549,6 +564,13 @@ pub(crate) async fn engine_ask_user(
             &[("error", crate::audit::escape_for_log(&e, 120))],
         );
     }
+    // 在途语音回合的提问允许语音作答；守卫随函数结束（或早退）注销
+    let _ask_guard = crate::voice::ask::register(
+        sid,
+        &qid,
+        crate::voice::ask::VoiceAskSource::User,
+        &parsed.options,
+    );
     // 会话内问题卡（emit_recorded 统一盖章进回放缓冲：重开会话可还原）
     crate::bot::stream_log::emit_recorded(
         app,
@@ -861,6 +883,69 @@ mod tests {
         let r = resolved_event_payload("q1", RESOLVE_EXPIRED, None);
         assert_eq!(r["action"], "expired");
         assert!(r["answer"].is_null());
+    }
+
+    #[test]
+    fn reply_task_question_wakes_waiter_and_missing_notification_is_idempotent() {
+        let app = test_handle();
+        {
+            let _g = crate::db::lock_db_write();
+            drop(crate::db::open_db(&app).expect("warm-up 开库"));
+        }
+        let qid = format!("q-{}", uuid::Uuid::new_v4().simple());
+        {
+            let _g = crate::db::lock_db_write();
+            let conn = crate::db::open_db(&app).expect("开库");
+            crate::notifications::notif_insert(
+                &conn,
+                &question_notif_id(&qid),
+                crate::notifications::KIND_TASK_QUESTION,
+                "任务卡提问",
+                "投放哪个平台？",
+                &serde_json::json!({
+                    "questionId": qid,
+                    "taskId": "t1",
+                    "nodeTitle": "写初稿",
+                    "question": "投放哪个平台？",
+                    "options": ["公众号", "知乎"],
+                    "assumption": "公众号",
+                }),
+            )
+            .expect("落通知");
+        }
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<AskReply>();
+        crate::app_state::question_waiters(&app)
+            .lock()
+            .unwrap()
+            .insert(qid.clone(), tx);
+        assert!(reply_task_question(&app, &qid, ACTION_ANSWER, Some("知乎")).expect("应成功"));
+        let reply = rx.try_recv().expect("waiter 应被唤醒");
+        assert_eq!(reply.action, ACTION_ANSWER);
+        assert_eq!(reply.text, "知乎");
+        assert!(
+            crate::app_state::question_waiters(&app)
+                .lock()
+                .unwrap()
+                .get(&qid)
+                .is_none(),
+            "waiter 单次消费"
+        );
+        {
+            let _g = crate::db::lock_db_write();
+            let conn = crate::db::open_db(&app).expect("开库");
+            let notif = crate::notifications::notif_get(&conn, &question_notif_id(&qid))
+                .expect("读通知")
+                .expect("通知应存在");
+            assert_eq!(notif.status, crate::notifications::STATUS_DONE);
+        }
+        let log =
+            std::fs::read_to_string(crate::db::data_dir(&app).join("bot.log")).unwrap_or_default();
+        assert!(
+            log.contains("ask_answered"),
+            "提交必须沿用 ask_answered 审计：{log}"
+        );
+        // 通知已不存在（超时回收/重复应答）：幂等落空，不报错
+        assert!(!reply_task_question(&app, "q-not-exist", ACTION_ASSUME, None).expect("幂等"));
     }
 
     #[test]

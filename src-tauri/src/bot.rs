@@ -61,7 +61,7 @@ pub(crate) use crate::bot_ui::{
 };
 // 语音回合同热键停止走门面，族外不直接摸 bot_slash。
 pub(crate) use crate::bot_slash::{
-    bot_stop, bot_stop_for_voice, clear_pending_stop, start_voice_turn_timer,
+    bot_stop, bot_stop_for_voice, clear_pending_stop, is_session_stopped, start_voice_turn_timer,
 };
 // bot_fs 模块私有，但集成测试要模拟「工具写盘并带回凭证」——凭证的**存在**
 // 是幻觉守卫「这个路径是工具产物吗」那道判据的依据，测试得能造一个。

@@ -512,3 +512,306 @@ fn barge_in_non_stop_phrase_dispatches_as_new_turn() {
     }
     let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
 }
+
+/// 待答提问下免提开口先不打断；终稿命中选项 → 提交且旧轮继续、不建新回合
+#[test]
+fn handsfree_barge_in_defers_to_pending_ask_and_answer_keeps_turn() {
+    use tauri::Manager;
+    let _tracker = super::super::tracker_test_lock();
+    let (_app, handle) = mock_app();
+    handle.manage(crate::app_state::AppState::default());
+    let sid = "hf-ask-answer";
+    let old_turn = "hf-ask-answer-turn";
+    let (generation, cancel_epoch) = {
+        let mut st = lock_state();
+        let (generation, rx) = st.activate(Instant::now());
+        drop(rx);
+        (generation, st.cancel_epoch)
+    };
+    super::super::track_turn_for_test(old_turn, Some(sid));
+    let fence = super::super::VoiceTurnFence::bind(old_turn, sid);
+    let qid = format!("elicit:{}", uuid::Uuid::new_v4().simple());
+    let prefix: String = qid
+        .rsplit_once(':')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&qid)
+        .chars()
+        .take(8)
+        .collect();
+    let guard = crate::voice::ask::register(
+        sid,
+        &qid,
+        crate::voice::ask::VoiceAskSource::Elicit,
+        &["允许".to_string(), "不允许".to_string()],
+    );
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<String>();
+    crate::bot::mcp::elicit::insert_waiter_for_test(&qid, tx);
+
+    on_barge_in(handle.clone(), "u-ask-answer");
+    assert!(
+        !crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "待答提问挂着时免提开口不得触发停止"
+    );
+    assert!(
+        !read_bot_log(&handle).contains("utterance=u-ask-answer"),
+        "待答提问开口不得写 vc.barge_in 归因"
+    );
+
+    complete_final(
+        &handle,
+        generation,
+        cancel_epoch,
+        "u-ask-answer".into(),
+        Ok("B".into()),
+    );
+    assert_eq!(
+        rx.try_recv().expect("elicit 等待方应收到选项原文"),
+        "不允许"
+    );
+    let log = read_bot_log(&handle);
+    let ask_line = log
+        .lines()
+        .find(|line| line.contains("vc.ask_voice") && line.contains(&prefix))
+        .unwrap_or_else(|| panic!("缺少 vc.ask_voice 审计：{log}"));
+    for needle in ["source=elicit", "action=answer", "matched=label", "index=1"] {
+        assert!(ask_line.contains(needle), "审计缺少 {needle}：{ask_line}");
+    }
+    assert_eq!(
+        super::super::turn_snapshot().map(|t| t.turn_id),
+        Some(old_turn.to_string()),
+        "语音作答不得创建新回合"
+    );
+    assert!(
+        !crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "Answered 路径不得停止旧轮"
+    );
+    drop(guard);
+    drop(fence);
+    super::super::discard_tracked_turn(&handle, old_turn);
+    let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
+}
+
+/// 待答提问下免提终稿不明确：强制打断旧轮（提问过期）+ 本句作新指令排队派发
+#[test]
+fn handsfree_ask_unclear_forces_barge_and_dispatches_new_instruction() {
+    use tauri::Manager;
+    let _tracker = super::super::tracker_test_lock();
+    let (_app, handle) = mock_app();
+    handle.manage(crate::app_state::AppState::default());
+    let sid = "hf-ask-unclear";
+    let old_turn = "hf-ask-unclear-turn";
+    let (generation, cancel_epoch) = {
+        let mut st = lock_state();
+        let (generation, rx) = st.activate(Instant::now());
+        drop(rx);
+        (generation, st.cancel_epoch)
+    };
+    super::super::track_turn_for_test(old_turn, Some(sid));
+    let fence = super::super::VoiceTurnFence::bind(old_turn, sid);
+    let qid = format!("elicit:{}", uuid::Uuid::new_v4().simple());
+    let guard = crate::voice::ask::register(
+        sid,
+        &qid,
+        crate::voice::ask::VoiceAskSource::Elicit,
+        &["允许".to_string(), "不允许".to_string()],
+    );
+
+    on_barge_in(handle.clone(), "u-ask-unclear");
+    assert!(
+        !crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "开口阶段先不打断"
+    );
+    complete_final(
+        &handle,
+        generation,
+        cancel_epoch,
+        "u-ask-unclear".into(),
+        Ok("现在几点了".into()),
+    );
+    let log = read_bot_log(&handle);
+    assert!(
+        log.lines()
+            .any(|line| line.contains("vc.barge_in") && line.contains("u-ask-unclear")),
+        "听不清必须强制打断旧轮：{log}"
+    );
+    assert!(
+        log.lines()
+            .any(|line| line.contains("vc.ask_voice") && line.contains("action=unclear")),
+        "不明确必须审计 vc.ask_voice unclear：{log}"
+    );
+    assert!(
+        crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "强制打断必须走语音停止"
+    );
+    {
+        let st = lock_state();
+        assert_eq!(
+            st.pending.as_ref().map(|p| p.text.as_str()),
+            Some("现在几点了"),
+            "本句必须作为新指令排队派发"
+        );
+        assert!(
+            !st.barge_stops.contains_key("u-ask-unclear"),
+            "新指令派发前不保留本句打断归因"
+        );
+    }
+    super::super::discard_tracked_turn(&handle, old_turn);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut new_turn: Option<String> = None;
+    while Instant::now() < deadline {
+        if let Some(snap) = super::super::turn_snapshot() {
+            if snap.turn_id != old_turn && snap.session_id.is_none() {
+                new_turn = Some(snap.turn_id);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(new_turn.is_some(), "旧轮清空后待发句必须自动建新回合派发");
+    if let Some(tid) = new_turn {
+        super::super::discard_tracked_turn(&handle, &tid);
+    }
+    drop(guard);
+    drop(fence);
+    let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
+}
+
+/// 待答提问下说停止词仍走本地停止词：停轮 + 不提交选项（不是 assume/ignore）
+#[test]
+fn handsfree_stop_word_beats_pending_ask() {
+    use tauri::Manager;
+    let _tracker = super::super::tracker_test_lock();
+    let (_app, handle) = mock_app();
+    handle.manage(crate::app_state::AppState::default());
+    let sid = "hf-ask-stop";
+    let old_turn = "hf-ask-stop-turn";
+    let (generation, cancel_epoch) = {
+        let mut st = lock_state();
+        let (generation, rx) = st.activate(Instant::now());
+        drop(rx);
+        (generation, st.cancel_epoch)
+    };
+    super::super::track_turn_for_test(old_turn, Some(sid));
+    let fence = super::super::VoiceTurnFence::bind(old_turn, sid);
+    let qid = format!("elicit:{}", uuid::Uuid::new_v4().simple());
+    let prefix: String = qid
+        .rsplit_once(':')
+        .map(|(_, tail)| tail)
+        .unwrap_or(&qid)
+        .chars()
+        .take(8)
+        .collect();
+    let guard = crate::voice::ask::register(
+        sid,
+        &qid,
+        crate::voice::ask::VoiceAskSource::Elicit,
+        &["允许".to_string(), "不允许".to_string()],
+    );
+    complete_final(
+        &handle,
+        generation,
+        cancel_epoch,
+        "u-ask-stop".into(),
+        Ok("取消".into()),
+    );
+    let log = read_bot_log(&handle);
+    assert!(
+        log.contains(&format!("vc.stop_word | session={sid} | turn={old_turn}")),
+        "停止词必须命中本地停止词：{log}"
+    );
+    assert!(
+        crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "停止词必须走语音停止"
+    );
+    assert!(
+        !log.lines()
+            .any(|line| line.contains("vc.ask_voice") && line.contains(&prefix)),
+        "停止词先于提问解析，不得提交作答：{log}"
+    );
+    assert_eq!(
+        super::super::turn_snapshot().map(|t| t.turn_id),
+        Some(old_turn.to_string()),
+        "停止词不得新建回合"
+    );
+    drop(guard);
+    drop(fence);
+    super::super::discard_tracked_turn(&handle, old_turn);
+    let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
+}
+
+/// 提问在识别期间失效（被点选/超时注销）：作答意图命中但登记消失 → Stale 丢句
+#[test]
+fn handsfree_answer_after_question_gone_is_dropped_as_stale() {
+    use tauri::Manager;
+    let _tracker = super::super::tracker_test_lock();
+    let (_app, handle) = mock_app();
+    handle.manage(crate::app_state::AppState::default());
+    let sid = "hf-ask-stale";
+    let old_turn = "hf-ask-stale-turn";
+    let (generation, cancel_epoch) = {
+        let mut st = lock_state();
+        let (generation, rx) = st.activate(Instant::now());
+        drop(rx);
+        (generation, st.cancel_epoch)
+    };
+    super::super::track_turn_for_test(old_turn, Some(sid));
+    let fence = super::super::VoiceTurnFence::bind(old_turn, sid);
+    let qid = format!("elicit:{}", uuid::Uuid::new_v4().simple());
+    let guard = crate::voice::ask::register(
+        sid,
+        &qid,
+        crate::voice::ask::VoiceAskSource::Elicit,
+        &["允许".to_string(), "不允许".to_string()],
+    );
+    on_barge_in(handle.clone(), "u-ask-stale");
+    drop(guard);
+    complete_final(
+        &handle,
+        generation,
+        cancel_epoch,
+        "u-ask-stale".into(),
+        Ok("A".into()),
+    );
+    let log = read_bot_log(&handle);
+    let ask_line = log
+        .lines()
+        .rev()
+        .find(|line| {
+            line.contains("vc.ask_voice")
+                && line.contains("action=ignored")
+                && line.contains("reason=stale")
+        })
+        .unwrap_or_else(|| panic!("缺少 stale 审计：{log}"));
+    assert!(ask_line.contains("qid=-"), "登记消失占位字段：{ask_line}");
+    assert_eq!(
+        super::super::turn_snapshot().map(|t| t.turn_id),
+        Some(old_turn.to_string()),
+        "Stale 不得把作答句派发为新指令"
+    );
+    assert!(lock_state().pending.is_none(), "Stale 不得排队派发");
+    assert!(
+        !crate::app_state::pending_stops(&handle)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(sid),
+        "Stale 不得触发停止"
+    );
+    drop(fence);
+    super::super::discard_tracked_turn(&handle, old_turn);
+    let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
+}

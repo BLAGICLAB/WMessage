@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AskCard } from "./AskCard";
 import type { AskState } from "./askStore";
@@ -35,8 +35,8 @@ describe("提问卡：待答呈现", () => {
     expect(screen.getByText("投放哪个平台？")).toBeTruthy();
     expect(screen.getByText("问这个：各平台排版规范不同")).toBeTruthy();
     expect(screen.getByText("未回答时按：公众号 继续")).toBeTruthy();
-    expect(screen.getByRole("radio", { name: "公众号" })).toBeTruthy();
-    expect(screen.getByRole("radio", { name: "知乎" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "选项 A：公众号" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "选项 B：知乎" })).toBeTruthy();
     expect(screen.getByLabelText("自定义回答")).toBeTruthy();
     expect(screen.queryByText(/^第 \d+ 问$/)).toBeNull();
   });
@@ -44,13 +44,13 @@ describe("提问卡：待答呈现", () => {
   it("选中态走设计系统语义：选中凹陷（nm-inset），未选抬升（nm-outset）", async () => {
     const user = userEvent.setup();
     render(<AskCard ask={pending} />);
-    const zhihu = screen.getByRole("radio", { name: "知乎" });
+    const zhihu = screen.getByRole("radio", { name: "选项 B：知乎" });
     expect(zhihu.getAttribute("aria-checked")).toBe("false");
     expect(zhihu.className).toContain("nm-outset");
     await user.click(zhihu);
     expect(zhihu.getAttribute("aria-checked")).toBe("true");
     expect(zhihu.className).toContain("nm-inset");
-    expect(screen.getByRole("radio", { name: "公众号" }).className).toContain(
+    expect(screen.getByRole("radio", { name: "选项 A：公众号" }).className).toContain(
       "nm-outset",
     );
   });
@@ -60,7 +60,7 @@ describe("提问卡：待答呈现", () => {
     render(<AskCard ask={pending} />);
     const primary = screen.getByRole("button", { name: "回答并继续" });
     expect((primary as HTMLButtonElement).disabled).toBe(true);
-    await user.click(screen.getByRole("radio", { name: "知乎" }));
+    await user.click(screen.getByRole("radio", { name: "选项 B：知乎" }));
     await user.click(primary);
     expect(mocks.invokeMock).toHaveBeenCalledWith("ask_respond", {
       questionId: "q1",
@@ -72,7 +72,7 @@ describe("提问卡：待答呈现", () => {
   it("自由输入优先于点选，且输入即取消点选（互斥看得见）", async () => {
     const user = userEvent.setup();
     render(<AskCard ask={pending} />);
-    const zhihu = screen.getByRole("radio", { name: "知乎" });
+    const zhihu = screen.getByRole("radio", { name: "选项 B：知乎" });
     await user.click(zhihu);
     await user.type(screen.getByLabelText("自定义回答"), "小红书");
     expect(zhihu.getAttribute("aria-checked")).toBe("false");
@@ -113,6 +113,22 @@ describe("提问卡：待答呈现", () => {
       action: "assume",
       answer: null,
     });
+  });
+
+  it("选项按顺序显示 A/B/C/D 字母徽标，读屏名带选项字母；无选项不显示字母", () => {
+    const labels = ["A", "B", "C", "D"];
+    const options = ["甲", "乙", "丙", "丁"];
+    render(<AskCard ask={{ ...pending, options }} />);
+    options.forEach((opt, i) => {
+      const radio = screen.getByRole("radio", {
+        name: `选项 ${labels[i]}：${opt}`,
+      });
+      expect(within(radio).getByText(labels[i])).toBeTruthy();
+    });
+    const { container } = render(
+      <AskCard ask={{ ...pending, questionId: "q2", options: [] }} />,
+    );
+    expect(within(container).queryByText("A")).toBeNull();
   });
 
   it("无选项的问题不渲染选项行，占位文案换成「输入你的回答」", () => {

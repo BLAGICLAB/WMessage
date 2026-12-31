@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { formatCommandError } from "../../lib/errorHandler";
+import { askOptionLabel } from "../AskAnswerFields";
 import {
   useVcPillState,
   type VcPillAsk,
@@ -359,6 +360,9 @@ function AskPanel({
   sessionId,
   stopping,
   handsFree = false,
+  voiceAnswerPhase,
+  level,
+  partial,
   onRespond,
   onStop,
   onOpenMain,
@@ -368,6 +372,9 @@ function AskPanel({
   sessionId: string | null;
   stopping: boolean;
   handsFree?: boolean;
+  voiceAnswerPhase: "recording" | "finalizing" | null;
+  level: number;
+  partial: string;
   onRespond?: VcPillProps["onAskRespond"];
   onStop: () => void;
   onOpenMain: () => void;
@@ -381,6 +388,7 @@ function AskPanel({
   const locked = busy || stopping;
   const isElicit = ask.source === "mcp_elicit";
   const SourceIcon = isElicit ? Plug : MessageCircleQuestionMark;
+  const levelV = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
   const respond = async (action: "answer" | "assume", answer?: string) => {
     if (locked || !onRespond) return;
     setError(null);
@@ -438,6 +446,60 @@ function AskPanel({
         )}
       </div>
       <div className="vc-pill-scroll max-h-[100px] space-y-1.5 overflow-y-auto pr-0.5">
+        {voiceAnswerPhase === "recording" ? (
+          <div
+            role="status"
+            aria-label="正在听你回答"
+            data-testid="vc-pill-ask-listening"
+            className="flex items-center gap-1.5 rounded-xl border border-[var(--edge)] px-2 py-1.5 text-[11px] leading-4 text-[var(--t5)]"
+          >
+            <span
+              aria-hidden
+              className="vc-pill-rec-dot h-2 w-2 shrink-0 rounded-full bg-red-500"
+            />
+            <span className="min-w-0 flex-1 truncate text-[var(--t2)]">
+              {ask.options.length > 0
+                ? "正在听你回答…说 A / B / C / D 或选项内容"
+                : isElicit
+                  ? "正在听你回答…说「忽略」拒绝"
+                  : "正在听你回答…说「按假设继续」或「忽略」"}
+            </span>
+            <span
+              aria-hidden
+              className="vc-pill-wave flex h-3 shrink-0 items-end gap-[2px]"
+            >
+              {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
+                <span
+                  key={factor}
+                  className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+                  style={{
+                    height: `${Math.max(15, Math.round(levelV * factor * 100))}%`,
+                  }}
+                />
+              ))}
+            </span>
+          </div>
+        ) : voiceAnswerPhase === "finalizing" ? (
+          <p
+            role="status"
+            aria-label="正在识别回答"
+            data-testid="vc-pill-ask-transcribing"
+            className="flex items-center gap-1.5 text-[11px] leading-4 text-[var(--t5)]"
+          >
+            <Loader2 size={12} aria-hidden className="wmsg-activity" />
+            正在识别回答…
+          </p>
+        ) : null}
+        {voiceAnswerPhase === "recording" && partial && (
+          <p
+            aria-live="polite"
+            aria-label="识别中的临时文字"
+            data-testid="vc-pill-ask-partial"
+            className="nm-inset max-h-[4.5em] overflow-y-auto whitespace-pre-wrap break-words rounded px-2 py-1 text-[11px] leading-4 text-[var(--t2)]"
+          >
+            {partial}
+          </p>
+        )}
         <p className="whitespace-pre-line break-words text-sm font-medium leading-5 text-[var(--t1)]">
           {ask.question}
         </p>
@@ -451,6 +513,18 @@ function AskPanel({
             未回答时按：{ask.assumption} 继续
           </p>
         )}
+        <p
+          className="break-words text-[10px] leading-4 text-[var(--t4)]"
+          data-testid="vc-pill-ask-hint"
+        >
+          {ask.options.length > 0
+            ? isElicit
+              ? "可直接说：A / B / C / D 或选项内容；说「忽略」拒绝，说「取消」停止"
+              : "可直接说：A / B / C / D 或选项内容；说「按假设继续」跳过，说「取消」停止"
+            : isElicit
+              ? "可说「忽略」拒绝；填写文字请点「在主窗口查看」"
+              : "可说「按假设继续」或「忽略」；自由回答请点「在主窗口查看」"}
+        </p>
       </div>
       {ask.options.length > 0 ? (
         <div
@@ -458,15 +532,17 @@ function AskPanel({
           aria-label="回答选项"
           className="vc-pill-scroll flex max-h-[132px] flex-col gap-1.5 overflow-y-auto pr-0.5"
         >
-          {ask.options.map((opt) => {
+          {ask.options.map((opt, index) => {
             const submitting =
               pending?.action === "answer" && pending.answer === opt;
+            const label = askOptionLabel(index);
             return (
               <button
                 key={opt}
                 type="button"
                 className={ASK_OPTION_BTN}
                 disabled={locked || !onRespond}
+                aria-label={label ? `选项 ${label}：${opt}` : opt}
                 aria-busy={submitting || undefined}
                 title={submitting ? "提交中…" : undefined}
                 onClick={() => void respond("answer", opt)}
@@ -477,6 +553,13 @@ function AskPanel({
                     aria-hidden
                     className="mt-0.5 wmsg-activity shrink-0"
                   />
+                ) : label ? (
+                  <span
+                    aria-hidden
+                    className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--edge-strong)] text-[10px] font-medium leading-none text-[var(--t4)]"
+                  >
+                    {label}
+                  </span>
                 ) : (
                   <ChevronRight
                     size={12}
@@ -1064,6 +1147,9 @@ export function VcPill({
           sessionId={state.sessionId}
           stopping={state.stopping}
           handsFree={state.handsFree}
+          voiceAnswerPhase={state.askVoicePhase}
+          level={level}
+          partial={state.partial}
           onRespond={onAskRespond}
           onStop={stop}
           onOpenMain={openMain}

@@ -158,7 +158,7 @@ describe("VcPillWindow", () => {
     const card = await screen.findByRole("region", {
       name: "语音操控：需要你决定",
     });
-    await user.click(within(card).getByRole("button", { name: "乙方案" }));
+    await user.click(within(card).getByRole("button", { name: "选项 B：乙方案" }));
     expect(mocks.invokeMock).toHaveBeenCalledWith("ask_respond", {
       questionId: "q1",
       action: "answer",
@@ -214,7 +214,7 @@ describe("VcPillWindow", () => {
     const card = await screen.findByRole("region", {
       name: "语音操控：MCP 输入请求",
     });
-    await user.click(within(card).getByRole("button", { name: "允许" }));
+    await user.click(within(card).getByRole("button", { name: "选项 A：允许" }));
     expect(mocks.invokeMock).toHaveBeenCalledWith("elicit_respond", {
       qid: "elicit:1",
       text: "允许",

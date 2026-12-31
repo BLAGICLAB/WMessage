@@ -199,6 +199,8 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 视觉验证（临时 Vite 预览页 + 无头 Chrome，模拟 Tauri IPC 事件，测后已删除临时入口、进程与 profile）：420×420 窗口上限下，典型 4 选项提问 root 高 371、最坏长度（200 字问题 / 4×40 字选项）371、最坏 + 两行错误 411（≤ 420）、MCP 输入请求 245、已答结论行 + 回复区 332；题目区与选项区各自限高滚动，四选项在典型长度下全部可见。
 - **未实机覆盖（如实声明）**：当前没有运行中的 Tauri dev 实例，未在真实浮窗窗口里点选项走 `ask_respond` / `elicit_respond` 端到端并观察主窗口 AskCard 同步收口与真实 Tauri 事件广播（`vc-pill` 窗口 invoke 权限与命令接线由单测锁定，主窗口 AskCard 事件消费为既有逻辑）；需重启 `npm run tauri dev` 后实测确认。Windows 未验证。
 
+- **后续（2026-12-31）：提问卡字母徽标与语音作答**：提问选项按顺序加 A/B/C/D 字母徽标（`AskAnswerFields.tsx::askOptionLabel`，主窗 `AskCard`、通知页问题卡、浮窗 `AskPanel` 三处统一，不改 `bot-ask` 载荷），浮窗 `AskPanel` 加有选项/无选项/MCP 三套语音提示；作答录音期在题干滚动区顶部显示录音状态条/电平/临时字与「正在识别回答…」（`vcPillReducer.ts::askVoicePhase`），内容落在既有滚动区与状态行内，固定行高不变（未重新跑无头高度实测，如实声明）。在途语音回合挂出的待答提问支持语音作答（`voice/ask.rs`；PTT 按下转录音、免提开口先不打断，解析假设/字母/序号/选项原文，不明确 PTT 保留提问、免提强制打断 + 提问过期 + 本句作新指令；停止词优先；仅 `ask_user` 与 MCP elicitation 在途语音回合登记），审计 `vc.ask_voice`；方案 `docs/VOICE-CONTROL-ASK-VOICE-OPTIONS-2026-12-31.md`、`SPEC.md` 6-156、ACC-P-50。
+
 ## 9. 设置页语音操控分区打磨（2026-12-24）
 
 > 状态：**已实施**；用户反馈设置页语音操控里模型状态「下载 / 就绪」字号不一致，且最后一个模型下载完成后没有变成「已就绪」；顺带打磨该分区。

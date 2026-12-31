@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 424 个文件、约 20.0 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 426 个文件、约 20.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -254,7 +254,7 @@ src-tauri/src/
 │   │                        坏 JSON 拒绝并回可解释文案 + 闸位接线守卫（源码文本）
 │   ├── bot/dispatch/pre_tool_hook_tests.rs (543)      pre_tool 钩子接线守卫（语句存在 + 三点相对位置）+
 │                        panic 隔离守卫 + 收尾窗放行清单漂移 + 门禁早退 Denied 口径（9 处）
-│   └── bot/dispatch/allowed_tools_tests.rs (109)      allowed-tools 交互路径闸：集合内外/未声明/跨会话
+│   └── bot/dispatch/allowed_tools_tests.rs (113)      allowed-tools 交互路径闸：集合内外/未声明/跨会话
 │                        判定单测（mock handle + 真注册表）+ 接线守卫（闸在规则表之前）
 ├── bot/hooks.rs           L4 pre_tool 钩子扩展点（design ONION-HOOKS-DESIGN-2026-10-16 §四）：
 │                        HookRegistry 进程级注册（OnceLock 单例，同层内按注册序；层序只由
@@ -675,7 +675,7 @@ src-tauri/src/
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1480) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1491) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state / vc_session_state / vc_handsfree_start /
 │   │                 vc_handsfree_stop 命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
@@ -689,8 +689,16 @@ src-tauri/src/
 │   │                 再做 SpeechStart 起点计时/屏幕上下文预取、终稿迁入 turnId 槽、延迟计时
 │   │                 （begin_turn / mark_endpoint / mark_final / finish_turn）与取消/失败/收尾清槽；
 │   │                 免提会话入口（capture_gate 与 press_sync 同源前置、热键免提分支停轮
-│   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit
-│   ├── voice/session.rs (1098) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
+│   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit；
+│   │                 待答语音提问（ask 模块）：在途回合挂待答提问且无待确认卡时按下转录音
+│   │                 并置作答意图，终稿在停止词之后接 resolve_voice_ask（作答/保留/丢弃）
+│   ├── voice/ask.rs (526) 语音作答提问卡内核：登记表（仅 active_voice_turn 有值时登记，
+│   │                 守卫 Drop 按 qid 幂等注销）/ 作答意图 arm（90s TTL）/ 解析
+│   │                 parse_voice_ask_reply（假设→字母→序号→原文→Unclear）/
+│   │                 resolve_voice_ask 四态与 vc.ask_voice 审计（只记结构字段）/
+│   │                 提交走 ask_engine::reply_task_question 或 elicit_respond
+│   ├── voice/ask_tests.rs (732) 语音作答解析全表 / 登记资格 / 四态 / 审计脱敏 / PTT 接线守卫单测（独立测试子模块）
+│   ├── voice/session.rs (1125) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
 │   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_stops（utterance → 被打断旧回合））；
 │   │                 capture_gate 同源前置（开关/UI 总开关/模型/权限/遮蔽名单 fail-closed）；
 │   │                 30s 静置看门狗（250ms tick、每 4 tick 健康复检、忙则续期）与超长截断
@@ -702,9 +710,12 @@ src-tauri/src/
 │   │                 归因旧回合；整句命中白名单 停/停下/停止/取消/算了/别动了 → 旧回合仍
 │   │                 绑定则 bot_stop_for_voice + vc-stop-requested，审计 vc.stop_word，不建新回合）；
 │   │                 延迟埋点（终稿/丢弃句/停止）；停止/退出/取消清理
-│   │                 （含停 D-9 轮询）与 vc-session 广播（vc.handsfree_start/stop 审计）
-│   ├── voice/session_tests.rs (514) 免提会话 / 开口打断 / 本地停止词与延迟埋点单测（独立测试子模块）
-│   ├── voice/tests.rs (1076) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 延迟接线等单测（独立测试子模块）
+│   │                 （含停 D-9 轮询）与 vc-session 广播（vc.handsfree_start/stop 审计）；
+│   │                 待答语音提问：on_barge_in 挂待答提问只置作答意图早退（不打断、不发
+│   │                 vc.barge_in），complete_final 在停止词后接 resolve_voice_ask
+│   │                 （作答/失效清 barge_stops 丢弃，Unclear 强制打断后照旧派发新指令）
+│   ├── voice/session_tests.rs (817) 免提会话 / 开口打断 / 本地停止词与延迟埋点 / 待答语音提问免提接线单测（独立测试子模块）
+│   ├── voice/tests.rs (1092) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 待答语音提问接线守卫 / 延迟接线等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (945) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起与 mouseAutoApprove 鼠标操作免确认开关）、事务式注册/切换/回滚、
@@ -714,7 +725,7 @@ src-tauri/src/
 │   ├── voice/hotkey_tests.rs (524) 热键注册 / 校验 / 持久化 / 回滚单测（独立测试子模块）
 │   ├── voice/permission.rs (249) 麦克风 TCC 授权：AVCaptureDevice 查询/请求 + 系统设置跳转
 │   │                 （vc_mic_permission / vc_request_mic_permission / vc_open_mic_settings）
-│   ├── voice/pill.rs (584) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
+│   ├── voice/pill.rs (590) 桌面胶囊浮窗：透明置顶小窗随开关创建/销毁（vc-pill label），
 │   │                 MAX 420×420；按锚定显示器工作区右下角定位（按下热键取鼠标所在屏，
 │   │                 换屏强制重定位）；vc_pill_resize 收拢 + vc_pill_open_settings /
 │   │                 vc_pill_open_main（带 sessionId 发 vc-open-record 打开语音页并定位该会话）；先隐藏完成原生改造再显示
@@ -755,6 +766,8 @@ src-tauri/src/
 │                        只影响 SkillCatalog 呈现顺序，不接管 IntentRule 路由
 ├── ask_engine.rs        任务执行问答引擎：ask_user 工具（通知队列 wfq:{qid} + oneshot
 │                        等待 + 假设兜底 + 预算扣减/回冲）+ ask_respond 应答命令；
+│                        reply_task_question 同步提交内核（命令与语音作答共用）；
+│                        engine_ask_user 发 bot-ask 前仅在途语音回合登记待答语音提问；
 │                        原.workflow_questions，随画布退役中立化保留（手动执行任务卡共用）
 │
 │─ Bot 工具实现（被 bot.rs 分发调用）
@@ -1135,7 +1148,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 424 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 426 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1249,6 +1262,8 @@ flowchart TD
 - `vc/model.rs`
 - `vc/override.rs`
 - `vc/runner.rs`
+- `voice/ask.rs`
+- `voice/ask_tests.rs`
 - `voice/asr.rs`
 - `voice/asr_lane.rs`
 - `voice/audio.rs`

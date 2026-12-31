@@ -447,6 +447,24 @@ fn complete_final<R: Runtime>(
                 crate::vc::context::cancel_utterance_prefetch(&utterance_id);
                 return;
             }
+            match crate::voice::ask::resolve_voice_ask(app, &text) {
+                crate::voice::ask::VoiceAskOutcome::None => {}
+                crate::voice::ask::VoiceAskOutcome::Answered
+                | crate::voice::ask::VoiceAskOutcome::Stale => {
+                    lock_state().barge_stops.remove(&utterance_id);
+                    crate::vc::latency::discard_utterance(&utterance_id);
+                    crate::vc::context::cancel_utterance_prefetch(&utterance_id);
+                    return;
+                }
+                crate::voice::ask::VoiceAskOutcome::Unclear => {
+                    // 听不清或不像选项：按原口径强制打断旧轮（提问随后过期），
+                    // 本句继续走停止词与派发
+                    barge_in_inner(app.clone(), &utterance_id, true);
+                    // 与本句开口打断在终稿先被停止词判定消费的时序对齐，
+                    // 新指令派发前不保留本句的打断归因
+                    lock_state().barge_stops.remove(&utterance_id);
+                }
+            }
             dispatch_transcript(app, generation, cancel_epoch, utterance_id, text);
         }
         Err(message) => {
@@ -825,8 +843,13 @@ pub(crate) fn resolve_voice_confirm<R: Runtime>(
 
 /// 免提中收到开口打断：只在确有在途语音回合时生效；已绑定立即停，未绑定标记绑定即停。
 /// 在途回合挂着语音待确认卡时不停回合——这句话可能是语音答复（确认 / 取消），
-/// 交终稿解析处理。
+/// 交终稿解析处理；挂着待答提问时同样先不打断（交终稿解析选项 / 假设），
+/// `force` 为真时跳过提问早退（听不清或新指令按原口径强制打断）。
 pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
+    barge_in_inner(app, utterance_id, false);
+}
+
+fn barge_in_inner<R: Runtime>(app: AppHandle<R>, utterance_id: &str, force: bool) {
     let target = {
         let mut st = lock_state();
         if !st.active {
@@ -838,6 +861,10 @@ pub(crate) fn on_barge_in<R: Runtime>(app: AppHandle<R>, utterance_id: &str) {
         st.last_voice_at = Instant::now();
         if let Some(sid) = super::tracked_turn_session() {
             if has_pending_voice_confirm(&app, &sid) {
+                return;
+            }
+            if !force && crate::voice::ask::has_pending_for_session(&sid) {
+                crate::voice::ask::arm_answer_intent(&sid);
                 return;
             }
         }

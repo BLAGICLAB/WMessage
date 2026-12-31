@@ -90,6 +90,8 @@ export type VcPillState = {
   confirm: VcPillConfirm | null;
   /** 确认卡悬挂时 PTT 语音答复的录音阶段（不改变 working 主阶段） */
   confirmVoicePhase: "recording" | "finalizing" | null;
+  /** 提问卡悬挂时 PTT 语音作答的录音阶段（不改变 working 主阶段） */
+  askVoicePhase: "recording" | "finalizing" | null;
   /** 已请求停止、等待后端收敛：独立于 statusDetail，不被工具/状态字幕清掉 */
   stopping: boolean;
   /** 视觉降级说明（模型不能看图或探针失败时由 vc-vision-fallback 写入，保留到完成卡片） */
@@ -133,6 +135,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   ask: null,
   confirm: null,
   confirmVoicePhase: null,
+  askVoicePhase: null,
   stopping: false,
   visionNote: null,
   partial: "",
@@ -332,6 +335,24 @@ function clearConfirmVoice(state: VcPillState): VcPillState {
   };
 }
 
+function clearAskVoice(state: VcPillState): VcPillState {
+  if (
+    state.askVoicePhase === null &&
+    state.partial === "" &&
+    state.partialUtteranceId === null &&
+    state.partialSeq === 0
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    askVoicePhase: null,
+    partial: "",
+    partialUtteranceId: null,
+    partialSeq: 0,
+  };
+}
+
 function matchesSession(state: VcPillState, sessionId: string): boolean {
   return state.sessionId !== null && state.sessionId === sessionId;
 }
@@ -434,6 +455,9 @@ export function vcPillReducer(
         if (state.phase === "working" && state.confirm) {
           return clearConfirmVoice(state);
         }
+        if (state.phase === "working" && state.ask) {
+          return clearAskVoice(state);
+        }
         if (state.phase === "recording" || state.phase === "finalizing") {
           return fresh(state);
         }
@@ -443,6 +467,9 @@ export function vcPillReducer(
       if (p.phase === "cancelled") {
         if (state.phase === "working" && state.confirm) {
           return clearConfirmVoice(state);
+        }
+        if (state.phase === "working" && state.ask) {
+          return clearAskVoice(state);
         }
         if (state.phase === "sending" || state.phase === "working") return state;
         return fresh(state);
@@ -459,17 +486,34 @@ export function vcPillReducer(
             partialSeq: 0,
           };
         }
+        // 待答提问卡挂着时热键按下是语音作答：保留提问卡，只标记录音阶段
+        if (state.phase === "working" && state.ask && !state.ask.resolved) {
+          return {
+            ...state,
+            askVoicePhase: "recording",
+            partial: "",
+            partialUtteranceId: null,
+            partialSeq: 0,
+          };
+        }
         return { ...fresh(state), phase: "recording" };
       }
       if (p.phase === "finalizing") {
         if (state.phase === "working" && state.confirm) {
           return { ...state, confirmVoicePhase: "finalizing" };
         }
+        if (state.phase === "working" && state.ask && !state.ask.resolved) {
+          return { ...state, askVoicePhase: "finalizing" };
+        }
         return { ...fresh(state), phase: "finalizing" };
       }
       if (state.phase === "working" && state.confirm && !state.handsFree) {
         // PTT 语音答复阶段出错：确认卡交给后端超时 / 结果收口，只清录音提示
         return clearConfirmVoice(state);
+      }
+      if (state.phase === "working" && state.ask && !state.handsFree) {
+        // PTT 语音作答阶段出错：提问卡交给后端事件收口，只清录音提示
+        return clearAskVoice(state);
       }
       if (state.phase === "sending" || state.phase === "working") {
         // 普通 PTT 保持现状不打断处理中卡片；免提错误需要盖住旧卡给错误反馈
@@ -571,7 +615,17 @@ export function vcPillReducer(
         state.phase === "working" &&
         state.confirm !== null &&
         state.confirmVoicePhase === "recording";
-      if (!handsFree && state.phase !== "recording" && !answeringConfirm) {
+      const answeringAsk =
+        state.phase === "working" &&
+        state.ask !== null &&
+        !state.ask.resolved &&
+        state.askVoicePhase === "recording";
+      if (
+        !handsFree &&
+        state.phase !== "recording" &&
+        !answeringConfirm &&
+        !answeringAsk
+      ) {
         return state;
       }
       const uid = action.utteranceId.trim();
@@ -673,6 +727,7 @@ export function vcPillReducer(
         awaitingFinal: false,
         ask: null,
         confirm: null,
+        askVoicePhase: null,
         visionNote: null,
         error: {
           code: action.reason,
@@ -708,6 +763,7 @@ export function vcPillReducer(
         statusDetail: null,
         ask: null,
         confirm: null,
+        askVoicePhase: null,
         error: null,
       };
     }
@@ -870,6 +926,7 @@ export function vcPillReducer(
           source: action.source ?? null,
           resolved: null,
         },
+        askVoicePhase: null,
       };
     }
     case "ask_resolved": {
@@ -887,6 +944,7 @@ export function vcPillReducer(
               action.action === "answer" ? (action.answer ?? null) : null,
           },
         },
+        askVoicePhase: null,
       };
     }
     case "vision_fallback": {
@@ -930,6 +988,7 @@ export function vcPillReducer(
           interrupting: false,
           ask: null,
           confirm: null,
+          askVoicePhase: null,
           awaitingFinal: !state.final,
         };
       }

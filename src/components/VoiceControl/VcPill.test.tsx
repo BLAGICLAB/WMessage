@@ -516,12 +516,12 @@ describe("VcPill", () => {
     expect(within(card).getByText(/用哪个方案？/)).toBeInTheDocument();
     expect(within(card).getByText("问这个：需要你定方向")).toBeInTheDocument();
     expect(within(card).getByText("未回答时按：甲方案 继续")).toBeInTheDocument();
-    expect(within(card).getByRole("button", { name: "甲方案" })).toBeInTheDocument();
-    expect(within(card).getByRole("button", { name: "乙方案" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "选项 A：甲方案" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "选项 B：乙方案" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "按假设继续" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "在主窗口查看" })).toBeInTheDocument();
 
-    await user.click(within(card).getByRole("button", { name: "乙方案" }));
+    await user.click(within(card).getByRole("button", { name: "选项 B：乙方案" }));
     expect(onAskRespond).toHaveBeenCalledTimes(1);
     expect(onAskRespond).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -543,7 +543,7 @@ describe("VcPill", () => {
       name: "语音操控：处理中",
     });
     expect(within(working).getByText("→ 乙方案")).toBeInTheDocument();
-    expect(within(working).queryByRole("button", { name: "乙方案" })).toBeNull();
+    expect(within(working).queryByRole("button", { name: "选项 B：乙方案" })).toBeNull();
     expect(within(working).getByLabelText("机器人回复")).toBeInTheDocument();
   });
 
@@ -603,9 +603,12 @@ describe("VcPill", () => {
       name: "语音操控：MCP 输入请求",
     });
     expect(within(card).queryByText(/未回答时按/)).toBeNull();
+    expect(within(card).getByTestId("vc-pill-ask-hint")).toHaveTextContent(
+      "说「忽略」拒绝",
+    );
     const ignore = within(card).getByRole("button", { name: "忽略" });
     expect(ignore).toBeInTheDocument();
-    await user.click(within(card).getByRole("button", { name: "允许" }));
+    await user.click(within(card).getByRole("button", { name: "选项 A：允许" }));
     expect(onAskRespond).toHaveBeenCalledWith(
       expect.objectContaining({ questionId: "elicit:1", source: "mcp_elicit" }),
       "answer",
@@ -673,7 +676,7 @@ describe("VcPill", () => {
     const card = await screen.findByRole("region", {
       name: "语音操控：需要你决定",
     });
-    const option = within(card).getByRole("button", { name: "甲方案" });
+    const option = within(card).getByRole("button", { name: "选项 A：甲方案" });
     await user.click(option);
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("应答失败：网络断开")).toBeInTheDocument();
@@ -698,6 +701,9 @@ describe("VcPill", () => {
       name: "语音操控：需要你决定",
     });
     expect(within(card).getByText(/这道题没有选项/)).toBeInTheDocument();
+    expect(within(card).getByTestId("vc-pill-ask-hint")).toHaveTextContent(
+      "可说「按假设继续」或「忽略」",
+    );
     expect(within(card).queryByRole("group", { name: "回答选项" })).toBeNull();
     expect(
       within(card).getByRole("button", { name: "按假设继续" }),
@@ -748,12 +754,12 @@ describe("VcPill", () => {
     expect(onStop).toHaveBeenCalledWith("s1");
     expect(within(card).getByText("正在停止…")).toBeInTheDocument();
     expect(
-      within(card).getByRole("button", { name: "甲方案" }),
+      within(card).getByRole("button", { name: "选项 A：甲方案" }),
     ).toBeDisabled();
     expect(
       within(card).getByRole("button", { name: "按假设继续" }),
     ).toBeDisabled();
-    await user.click(within(card).getByRole("button", { name: "甲方案" }));
+    await user.click(within(card).getByRole("button", { name: "选项 A：甲方案" }));
     expect(onAskRespond).not.toHaveBeenCalled();
   });
 
@@ -1304,7 +1310,7 @@ describe("VcPill", () => {
     expect(
       within(askCard).queryByRole("button", { name: "停止生成" }),
     ).toBeNull();
-    await user.click(within(askCard).getByRole("button", { name: "乙方案" }));
+    await user.click(within(askCard).getByRole("button", { name: "选项 B：乙方案" }));
     expect(onAskRespond).toHaveBeenCalledWith(
       expect.objectContaining({ questionId: "q1" }),
       "answer",

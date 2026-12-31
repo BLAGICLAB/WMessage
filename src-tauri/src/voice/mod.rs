@@ -26,6 +26,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::error::{CommandError, CommandResult};
 use session::CaptureGate;
+pub(crate) mod ask;
 mod asr;
 mod asr_lane;
 mod audio;
@@ -691,6 +692,10 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
         PressDecision::Stop(sid) if session::has_pending_voice_confirm(app, &sid) => {
             PressDecision::Record
         }
+        PressDecision::Stop(sid) if ask::has_pending_for_session(&sid) => {
+            ask::arm_answer_intent(&sid);
+            PressDecision::Record
+        }
         other => other,
     };
     match decision {
@@ -973,6 +978,12 @@ fn finalize_capture<R: tauri::Runtime>(
     }
     // 本地停止词：仅在途已绑定回合整句命中白名单时直接停止，不建新回合
     if session::try_local_stop_word(app, Some(&utterance_id), &transcript) {
+        crate::vc::latency::discard_utterance(&utterance_id);
+        finish_phase(app, &mut guard, VcPhase::Idle);
+        return;
+    }
+    // 在途待答提问：命中选项/假设则提交，不明确或已失效都消费本句（不建新回合）
+    if ask::resolve_voice_ask(app, &transcript) != ask::VoiceAskOutcome::None {
         crate::vc::latency::discard_utterance(&utterance_id);
         finish_phase(app, &mut guard, VcPhase::Idle);
         return;

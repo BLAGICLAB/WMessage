@@ -633,7 +633,9 @@ describe("vcPillReducer", () => {
       type: "vc_phase",
       payload: { phase: "recording" },
     });
-    expect(recording.ask).toBeNull();
+    expect(recording.phase).toBe("working");
+    expect(recording.ask?.questionId).toBe("q1");
+    expect(recording.askVoicePhase).toBe("recording");
   });
 
   it("vc-confirm 只在 working 生效：置待确认，停止/工具完成/终态清除，非法载荷忽略", () => {
@@ -1075,5 +1077,137 @@ describe("vcPillReducer 语音确认（PTT 录音阶段保留确认卡）", () =
         payload: { phase: "recording" },
       }).phase,
     ).toBe("recording");
+  });
+});
+
+describe("vcPillReducer 语音作答（PTT 录音阶段保留提问卡）", () => {
+  const openAsk = (): VcPillState =>
+    run([
+      transcript("t1", "帮我选一个方案"),
+      accepted("t1", "s1", "帮我选一个方案"),
+      {
+        type: "ask_asked",
+        sessionId: "s1",
+        questionId: "q1",
+        question: "选哪个方案？",
+        options: ["甲方案", "乙方案"],
+        assumption: "甲方案",
+      },
+    ]);
+
+  it("working+ask 时 recording/finalizing 置作答阶段且不清提问卡；idle/cancel/error 清提示保留卡", () => {
+    const base = openAsk();
+    expect(base.phase).toBe("working");
+    expect(base.ask?.questionId).toBe("q1");
+    expect(base.askVoicePhase).toBeNull();
+
+    const recording = vcPillReducer(base, {
+      type: "vc_phase",
+      payload: { phase: "recording" },
+    });
+    expect(recording.phase).toBe("working");
+    expect(recording.ask?.questionId).toBe("q1");
+    expect(recording.askVoicePhase).toBe("recording");
+
+    const partial = vcPillReducer(recording, {
+      type: "partial",
+      utteranceId: "u-answer",
+      seq: 1,
+      text: "选 B",
+    });
+    expect(partial.phase).toBe("working");
+    expect(partial.ask?.questionId).toBe("q1");
+    expect(partial.partial).toBe("选 B");
+    expect(partial.askVoicePhase).toBe("recording");
+
+    const finalizing = vcPillReducer(partial, {
+      type: "vc_phase",
+      payload: { phase: "finalizing" },
+    });
+    expect(finalizing.phase).toBe("working");
+    expect(finalizing.ask?.questionId).toBe("q1");
+    expect(finalizing.askVoicePhase).toBe("finalizing");
+
+    const idle = vcPillReducer(finalizing, {
+      type: "vc_phase",
+      payload: { phase: "idle" },
+    });
+    expect(idle.phase).toBe("working");
+    expect(idle.ask?.questionId).toBe("q1");
+    expect(idle.askVoicePhase).toBeNull();
+    expect(idle.partial).toBe("");
+
+    const cancelled = vcPillReducer(recording, {
+      type: "vc_phase",
+      payload: { phase: "cancelled" },
+    });
+    expect(cancelled.phase).toBe("working");
+    expect(cancelled.ask?.questionId).toBe("q1");
+    expect(cancelled.askVoicePhase).toBeNull();
+
+    const failed = vcPillReducer(recording, {
+      type: "vc_phase",
+      payload: {
+        phase: "error",
+        code: "asr_unavailable",
+        message: "识别暂不可用",
+      },
+    });
+    expect(failed.phase).toBe("working");
+    expect(failed.ask?.questionId).toBe("q1");
+    expect(failed.askVoicePhase).toBeNull();
+    expect(failed.error).toBeNull();
+  });
+
+  it("非作答录音阶段不接收 partial；新提问 / 终态 / 回合失败清空作答阶段", () => {
+    const base = openAsk();
+    const ignored = vcPillReducer(base, {
+      type: "partial",
+      utteranceId: "u-stray",
+      seq: 1,
+      text: "无关",
+    });
+    expect(ignored.partial).toBe("");
+
+    const recording = vcPillReducer(base, {
+      type: "vc_phase",
+      payload: { phase: "recording" },
+    });
+    const nextAsk = vcPillReducer(recording, {
+      type: "ask_asked",
+      sessionId: "s1",
+      questionId: "q2",
+      question: "下一题？",
+      options: ["继续"],
+    });
+    expect(nextAsk.ask?.questionId).toBe("q2");
+    expect(nextAsk.askVoicePhase).toBeNull();
+
+    const resolved = vcPillReducer(recording, {
+      type: "ask_resolved",
+      sessionId: "s1",
+      questionId: "q1",
+      action: "answer",
+      answer: "乙方案",
+    });
+    expect(resolved.ask?.resolved?.answer).toBe("乙方案");
+    expect(resolved.askVoicePhase).toBeNull();
+
+    const rejected = vcPillReducer(recording, {
+      type: "turn_rejected",
+      turnId: "t1",
+      reason: "busy",
+      message: "忙",
+    });
+    expect(rejected.ask).toBeNull();
+    expect(rejected.askVoicePhase).toBeNull();
+
+    const failed = vcPillReducer(recording, {
+      type: "turn_failed",
+      turnId: "t1",
+      message: "模型失败",
+    });
+    expect(failed.ask).toBeNull();
+    expect(failed.askVoicePhase).toBeNull();
   });
 });

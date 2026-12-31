@@ -274,6 +274,13 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   新增只读 `vc_diagnostics_get` 与设置页只读诊断行；另 `ui::macos::scroll_at` 移动指针后等待 30ms
   再发滚轮、整屏命中读取失败按落点是否本应用普通层级窗口分类、确认卡语音答复期前端显示正在听/
   识别中与临时字（不改变工具/闸序）；无新增工具、不改 dispatch 闸序、预算、确认与遮蔽名单口径。
+- **语音提问卡字母分类与语音作答**（2026-12-31，`voice/ask.rs` / `ask_engine.rs` / `bot/mcp/elicit.rs`）：
+  **语音编排变化、工具/闸序不变**——提问卡选项字母徽标由前端按数组下标派生（不改 `ask_user`
+  schema、`bot-ask` / `bot-ask-resolved` 载荷与 `ask_respond` / `elicit_respond` 签名）；仅当会话
+  存在在途语音回合时在 `ask_user` / MCP elicitation 发 `bot-ask` 前登记待答语音提问，PTT 按下 /
+  免提开口先转录音或早退不打断，终稿在确认卡与本地停止词之后解析作答（假设→字母→序号→选项原文
+  →不明确；不明确 PTT 保留提问、免提强制打断派发；停止词优先），审计 `vc.ask_voice` 只记结构字段；
+  无新增工具、不改 dispatch 闸序、预算、确认与遮蔽名单口径。
 - **语音操控本地命令快车道**（2026-12-25，`vc/fastpath.rs`）：语音回合进入模型循环前
   整句命中「切窗口 / 滚动」时，不调模型，先经 `fast_path_preflight` 预检（整句解析、UI 总
   开关、per-tool 规则 deny/ask 回落）再调用 `dispatch::execute_tool_fast_path` 走完整

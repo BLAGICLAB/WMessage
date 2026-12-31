@@ -284,6 +284,7 @@
 - `voice.model_override`
 - `voice.model_resolve_failed`
 - `voice.model_vendor_not_verified`
+- `vc.ask_voice`
 - `vc.auto_collapse_change`
 - `vc.barge_in`
 - `vc.barge_in_dropped`

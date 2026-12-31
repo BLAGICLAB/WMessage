@@ -26,6 +26,13 @@ export function useAskAnswer() {
 
 type AskAnswer = ReturnType<typeof useAskAnswer>;
 
+const OPTION_LABELS = "ABCD";
+
+/** 选项字母（按下标派生，最多 4 个；超出的不给字母） */
+export function askOptionLabel(index: number): string {
+  return OPTION_LABELS[index] ?? "";
+}
+
 // nm-inset = 选中（凹陷）、nm-outset = 未选（抬升，自带 hover）——设计系统的选中语义
 const row =
   "flex w-full items-start gap-2 rounded-[var(--r-sm)] px-3 py-1.5 text-left text-xs";
@@ -62,19 +69,29 @@ export function AskAnswerFields({
     <div className="mt-2 flex flex-col gap-1.5">
       {options.length > 0 && (
         <div role="radiogroup" aria-label="回答选项" className="flex flex-col gap-1.5">
-          {options.map((opt) => {
+          {options.map((opt, index) => {
             const on = answer.picked === opt;
+            const label = askOptionLabel(index);
             return (
               <button
                 key={opt}
                 type="button"
                 role="radio"
                 aria-checked={on}
+                aria-label={label ? `选项 ${label}：${opt}` : opt}
                 className={`${row} ${on ? rowOn : rowOff}`}
                 disabled={busy}
                 onClick={() => answer.pick(opt)}
               >
                 <RadioDot on={on} />
+                {label && (
+                  <span
+                    aria-hidden
+                    className="mt-px flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--edge-strong)] text-[10px] font-medium leading-none text-[var(--t4)]"
+                  >
+                    {label}
+                  </span>
+                )}
                 <span className="min-w-0 break-words">{opt}</span>
               </button>
             );

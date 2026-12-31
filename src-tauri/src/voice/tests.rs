@@ -667,6 +667,10 @@ fn handsfree_session_lifecycle_is_wired() {
         "PTT 按下遇到在途待确认卡必须转开录音（语音答复）而不是停回合"
     );
     assert!(
+        press.contains("ask::has_pending_for_session(&sid)"),
+        "PTT 按下遇到在途待答提问必须转开录音（语音作答）而不是停回合"
+    );
+    assert!(
         src.contains("session::resolve_voice_confirm(app, &transcript, true)"),
         "PTT 收口识别后必须解析语音确认答复（不明确按拒绝兜底）"
     );
@@ -695,6 +699,18 @@ fn handsfree_session_lifecycle_is_wired() {
     assert!(
         barge.contains("has_pending_voice_confirm(&app, &sid)"),
         "待确认卡挂着时免提开口不得打断当前回合（留给终稿语音答复）"
+    );
+    assert!(
+        barge.contains("crate::voice::ask::has_pending_for_session(&sid)"),
+        "待答提问挂着时免提开口先不打断（留给终稿语音作答）"
+    );
+    assert!(
+        barge.contains("crate::voice::ask::arm_answer_intent(&sid)"),
+        "待答提问下免提开口必须置作答意图标记"
+    );
+    assert!(
+        session.contains("crate::voice::ask::resolve_voice_ask(app, &text)"),
+        "免提终稿必须解析语音作答"
     );
 }
 

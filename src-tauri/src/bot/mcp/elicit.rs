@@ -77,6 +77,8 @@ fn waiters() -> &'static Mutex<HashMap<String, tokio::sync::oneshot::Sender<Stri
 }
 
 /// rmcp ClientHandler 的 elicitation 入口（manager spawn_service 按开关注入）
+// 协议形状解析、类型白名单、问题卡、等待环与终态解包共用同一上下文，拆碎只增传参
+#[allow(clippy::too_many_lines)]
 pub async fn handle_elicitation(
     server_id: &str,
     request: ElicitRequestParams,
@@ -177,6 +179,13 @@ pub async fn handle_elicitation(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(qid.clone(), tx);
+    // 在途语音回合的输入请求允许语音作答；守卫随等待结束（含早退）注销
+    let _ask_guard = crate::voice::ask::register(
+        &session_id,
+        &qid,
+        crate::voice::ask::VoiceAskSource::Elicit,
+        &options,
+    );
     // 事件发前先抢 waiter 占位（上面已插），这里挂起保护：作用域结束必然注销
     crate::bot::stream_log::emit_recorded(
         app,
@@ -395,6 +404,15 @@ fn decline(reason: &str) -> McpError {
     McpError::invalid_params(reason.to_string(), None)
 }
 
+/// 测试钩子：预置一条 elicitation 等待方（验证语音作答提交路径用）
+#[cfg(test)]
+pub(crate) fn insert_waiter_for_test(qid: &str, tx: tokio::sync::oneshot::Sender<String>) {
+    waiters()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(qid.to_string(), tx);
+}
+
 /// 用户应答回程（AskCard source=mcp_elicit 时调这个）：按 qid 唤醒等待方。
 /// 应答值只在内存中转一次，不进审计/日志。
 #[tauri::command]
@@ -576,6 +594,30 @@ mod tests {
         assert!(
             default_info.capabilities.elicitation.is_none(),
             "默认 handler 不得声明 elicitation（开关关必须零变化）"
+        );
+    }
+
+    /// 接线守卫：elicitation 发卡前登记语音作答，来源 Elicit；守卫随函数结束注销
+    #[test]
+    fn handle_elicitation_registers_voice_ask_before_emitting_card() {
+        let src = include_str!("elicit.rs");
+        let body = src
+            .split("pub async fn handle_elicitation")
+            .nth(1)
+            .and_then(|s| s.split("// 应答回声脱敏").next())
+            .expect("handle_elicitation 必须存在");
+        let reg = body
+            .find("crate::voice::ask::register(")
+            .expect("elicitation 必须在发卡前登记语音作答");
+        let emit = body.find("\"bot-ask\"").expect("必须发 bot-ask 卡");
+        assert!(reg < emit, "登记必须先于 bot-ask 事件");
+        assert!(
+            body.contains("crate::voice::ask::VoiceAskSource::Elicit"),
+            "登记来源必须是 Elicit"
+        );
+        assert!(
+            body.contains("let _ask_guard = crate::voice::ask::register("),
+            "登记守卫必须绑定到局部变量活到函数结束"
         );
     }
 

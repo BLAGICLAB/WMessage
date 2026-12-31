@@ -224,7 +224,7 @@ describe("NotificationsPage", () => {
       return null;
     });
     render(<NotificationsPage />);
-    const zhihu = await screen.findByRole("radio", { name: "知乎" });
+    const zhihu = await screen.findByRole("radio", { name: "选项 B：知乎" });
     expect(zhihu.className).toContain("nm-outset");
     await userEvent.click(zhihu);
     expect(zhihu.getAttribute("aria-checked")).toBe("true");

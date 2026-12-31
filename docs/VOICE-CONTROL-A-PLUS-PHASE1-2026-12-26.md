@@ -27,7 +27,7 @@
 | 识别 | `voice/asr.rs:464 transcribe` SenseVoice-Small 整段非流式；全局 `ENGINE` 的 `Session` 在 `Mutex` 中，`transcribe` 用 `try_lock`，占用时报「上一次语音识别尚未完成」 | 分块临时字 + 终稿优先的串行 ASR 调度，不能因 partial 把终稿报错 |
 | 回合链 | `voice/mod.rs` 识别后 `turn_tracker().track` → `vc-transcript-ready { turnId, text }` → 前端 `useVcVoiceSend.ts` inflight 检查 → `bot_chat(voiceTurnId)` → `ChatGuard::acquire`（并发返回 `busy`）→ `StopGuard::new` → 快车道 `try_voice_fast_path` → `vc/runner.rs:36 begin_vc_turn`（此时才 `context::assemble`） | 上下文装配在转录之后；打断时新旧轮需要串行，避免单槽 `TurnTracker` 被覆盖、`ChatGuard` 判 busy |
 | `TurnTracker` | `voice/mod.rs` 单槽 `current: Option<TrackedTurn>`；`track` 直接覆盖；`end(turn_id)` 只清匹配的 current；`decide_press`：已绑定→`Stop`，未绑定且在 10s 内→`IgnorePendingTurn`，超时→`Record` | 打断必须保持单槽不变量：旧轮未清空前不能 `track` 新轮 |
-| 停止/确认 | `bot_slash.rs:200 bot_stop_for_voice` → `bot_stop_impl` 置 `StopGuard` / 暂存 pending stop、移除本会话 pending confirms（等待方按拒绝收尾）；语音确认卡可在浮窗点击操作（`vc-confirm`），2026-12-26 起也可用整句语音说确认/取消应答（逐次批准、不写信任名单，不明确按拒绝） | 免提热键/按钮语义；开口打断；确认/提问期间开口按拒绝/取消；语音确认逐次批准 |
+| 停止/确认 | `bot_slash.rs:200 bot_stop_for_voice` → `bot_stop_impl` 置 `StopGuard` / 暂存 pending stop、移除本会话 pending confirms（等待方按拒绝收尾）；语音确认卡可在浮窗点击操作（`vc-confirm`），2026-12-26 起也可用整句语音说确认/取消应答（逐次批准、不写信任名单，不明确按拒绝） | 免提热键/按钮语义；开口打断；确认卡期间开口按拒绝、提问卡期间先语音作答（6-156）不明确才取消；语音确认逐次批准 |
 | 上下文 | `vc/context.rs:75 assemble`：先读遮蔽名单（失败阻断）→ `list_windows` → focused 检查（自身/无前台跳过）→ 遮蔽名单命中报错 → `inspect_tree`（150 行/6000 字符）→ 窗口 PNG + `scale_png_within_budget`（最宽 1280、≤`VC_SHOT_MAX_BYTES`）；内存槽 `stage/take/discard_pending_shot` | 起点预取、消费前复核、TTL/换窗/取消丢弃、不发盘 |
 | 快车道 | `vc/fastpath.rs:556 try_voice_fast_path` 仅整句命中「切换窗口 / 滚动」，经 dispatch 调 `activate_window` / `ui_scroll`，不调模型不读屏 | 保留；批 4 增加仅活跃回合的本地停止词（不走工具） |
 | 前端 | `useVcPillState.ts` 1208 行（纯 reducer 与 hook 同文件，无 `partial`/免提字段）；`VcPill.tsx` 932 行；`VcPillWindow.tsx` 76 行；`useVcVoiceSend.ts` 98 行；`VcPill` 待命圆钮点击进设置 | 需要拆 reducer、加临时字/免提/打断/暂停卡；注意 1500 行上限 |
@@ -84,7 +84,7 @@ PTT:
 免提:
   vc_handsfree_start（与 PTT 相同前置 + 遮蔽名单 fail-closed）
     → 同一 CaptureJob 持续运行、VAD 循环切句（700ms 静音 / 30s 单句上限）
-    ├─ 旧回合在途 + 新语音起点 → bot_stop_for_voice（确认按拒绝、提问取消）
+    ├─ 旧回合在途 + 新语音起点 → bot_stop_for_voice（确认按拒绝；提问卡属在途语音回合待答提问时先不打断，终稿按语音作答解析，不明确才强制打断取消）
     ├─ 旧轮未清空前 → 新句终稿进单槽「待发转录」（latest-wins），不 track 新轮
     └─ 旧轮终态（Condvar 唤醒）→ 生成新 turnId、迁预取槽、发 vc-transcript-ready
           → 前端单槽 latest-wins 队列兜底 → bot_chat
@@ -185,7 +185,7 @@ PTT:
 | 浮窗「结束免提」 | — | 停止当前轮并退出、关麦 |
 | 浮窗取消 / `vc_cancel` | 取消当前录音回 idle（现状） | 丢弃当前句/在途识别，保持免提 |
 | 静置 | 60s 录音上限 | 30s 无语音且无在途回合 → 自动退出并关麦 |
-| 确认/提问卡显示时 | 浮窗点击确认/拒绝 | 浮窗点击；开口说话 = 打断旧轮（确认按拒绝、提问取消） |
+| 确认/提问卡显示时 | 浮窗点击确认/拒绝；提问卡可按住热键语音作答（6-156） | 浮窗点击；确认卡开口 = 打断旧轮（按拒绝）；提问卡开口先按语音作答解析（字母/序号/原文/假设），不明确或说新指令才打断旧轮（提问取消） |
 
 - `press_sync` 入口需先检查免提会话：免提中按热键走「停当前轮+退出关麦」分支（返回 Idle），不进入开录音逻辑；无免提时保持现有 `TurnTracker::decide_press` 行为与测试。
 - 浮窗 UI：待命态保留原设置入口，新增可点的「免提」入口（不新增全局热键）；免提中常显「免提中」标识 + 临时字/波形 + 「停止」「结束免提」；窗口 420×420 上限内布局，必要时加内部滚动。
@@ -196,7 +196,7 @@ PTT:
 - 触发：免提会话中 `ListeningWorker` 持续运行；当 `TurnTracker` 有在途语音回合（已绑定会话）时，新语音累计到 `BARGE_IN_FRAMES`（约 96ms）即确认打断：
   - 对旧轮调用 `bot_stop_for_voice(app, Some(session_id))`（与热键停止同一路径，只触发一次/句）；
   - 向 `vc-pill` 发 `vc-barge-in { interruptedTurnId, utteranceId }`；
-  - 旧轮停止使 pending confirm 被移除（等待侧按拒绝收尾）；若旧轮正在 `ask_user` 提问，需验证/补齐停止时取消该提问（`bot-ask-resolved` 终态，不能把提问当已答）；语音永远不能确认。
+  - 旧轮停止使 pending confirm 被移除（等待侧按拒绝收尾）；若旧轮正在 `ask_user` 提问，需验证/补齐停止时取消该提问（`bot-ask-resolved` 终态，不能把提问当已答）；语音永远不能确认。2026-12-31 修订：在途语音回合挂出的待答提问（`ask_user` / MCP elicitation）在开口时先不打断，终稿命中选项/假设则作答且旧轮继续，不明确或说新指令才强制打断取消（见 `SPEC.md` 6-156）。
   - 继续录新句，新句语音起点同时触发批 2 预取。
 - 旧轮若处于「转录已发出但尚未 `vc_turn_bind`」窗口（`TurnTracker` 已 track 未绑定）：收到打断发言时标 `stop_when_bound`，一旦 `bind_tracked_turn` 绑定即停止；或等待 10s `TURN_BIND_TIMEOUT_SECS` 自动释放。不得让 `IgnorePendingTurn` 把用户新指令吞掉。
 - **后端单槽不变量**：仍保持 `TurnTracker` 每次只跟踪一个 turn。
@@ -344,7 +344,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 12. 免提进入/退出：开关关闭、UI 总开关关闭、模型未就绪、麦克风拒绝、遮蔽名单前台（含名单读取失败）均拒绝进入并给错误卡、不打开麦克风；成功进入后浮窗常显「免提中」；点结束/按热键/30s 静置（30–31s 内）退出并关麦；连续启停 20 次无残留线程/句柄/事件。
 13. 自动断句连续多轮：不说话不发起回合；说一句+静音 700ms 自动发起；连续 3 条不同指令无需按键，在 10 分钟语音会话窗口内正确落库与回复；超长句 30s 收口有提示且不丢已说内容；同一句不重复发送。
 14. 开口打断：模型 thinking/working 时新语音起点（约 96ms 确认）≤300ms 发出停止请求；旧轮不再发起新工具（在途工具跑完即停，≤1s 收口，慢工具除外）；旧轮终态后新指令自动进入 `bot_chat`，20 次试验中 ≥95% 无需手动重试，0 次被 `ChatGuard` 判 busy 或丢失新指令；连续打断 3 次后新旧轮消息、`voiceTurnId` 栅栏、浮窗正文归属正确，旧轮迟到 delta/终稿不污染新轮；等待旧轮超 10s 有明确错误卡且不卡死。
-15. 确认/提问：语音可整句说确认/取消逐次应答（2026-12-26 落地，always=false 不写信任名单，不明确按拒绝）；确认卡/提问卡显示时无关开口 → 旧轮停止、确认按拒绝、提问取消（`vc-confirm-resolved`/提问终态正常发出），卡片仍可鼠标完成；确认/提问期间鼠标移动不触发暂停；60s 超时默认拒绝不变。
+15. 确认/提问：语音可整句说确认/取消逐次应答（2026-12-26 落地，always=false 不写信任名单，不明确按拒绝）；确认卡显示时无关开口 → 旧轮停止、确认按拒绝（`vc-confirm-resolved` 正常发出），卡片仍可鼠标完成；2026-12-31 修订（见 `SPEC.md` 6-156 与 ACC-P-50）：在途语音回合挂出的待答提问，PTT 按住/免提开口先按语音作答解析（字母/序号/选项原文/假设短语），「取消/停」仍停轮并让提问过期；不明确时 PTT 保留提问不提交、免提强制打断旧轮 + 提问过期 + 本句作新指令；确认/提问期间鼠标移动不触发暂停；60s 超时默认拒绝不变。
 16. 热键与按钮语义：免提中热键 = 停轮+退出免提关麦（不产生新录音）；「停止」= 只停当前轮保持免提并清 pending confirm；「结束免提」= 停止并退出；取消 = 丢弃当前句保持免提；PTT 下现有同热键停止、待绑定 10s 窗口、60s 上限、关闭开关清理测试全部保持通过。
 17. 安全不回退：语音工具范围闸、每轮 12 次改动/4 张截图/1 次转交预算、不可逆与整屏确认（`screen_target` 无始终信任）、遮蔽名单、自身窗口拒绝、无新工具注册（工具总数不变）全绿；`bot_chat::user_turn_tests` 守卫顺序断言保持。
 
@@ -392,7 +392,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 - **路线 B**：暂不做；不接公司算力中心 DeepSeek flash 1214；不建 B0/B1/B2。后续只在出现「实机证据表明截图/模型往返是主要体验瓶颈」时另行评估。
 - **批 4 / D-9**：包含在第一阶段；D-9 为必做验收项（不再允许以排期为由静默取消，如要顺延需用户明确同意）。
 - **免提热键**：免提中按热键 = 停止当前回合并退出免提、立即关麦；浮窗「停止」= 只停当前轮并保持免提；「结束免提」= 停止并退出；取消 = 丢弃当前句保持免提；静置 30s 无语音且无在途回合自动退出。
-- **确认/提问**：语音整句说确认/取消逐次应答（2026-12-26 落地，always=false 不写信任名单，不明确按拒绝）；确认/提问显示时无关开口打断 = 旧轮停止、确认按拒绝、提问取消；鼠标仍可点击；60s 超时默认拒绝不变。
+- **确认/提问**：语音整句说确认/取消逐次应答（2026-12-26 落地，always=false 不写信任名单，不明确按拒绝）；确认卡显示时无关开口打断 = 旧轮停止、确认按拒绝；2026-12-31 修订：在途语音回合挂出的待答提问先按语音作答解析（字母/序号/选项原文/假设），不明确时 PTT 保留提问、免提强制打断 + 提问过期 + 本句作新指令；鼠标仍可点击；60s 超时默认拒绝不变。
 - **停止词**：活跃语音回合或本条 utterance 已触发开口打断的停止语境 + 整句精确匹配 `停 / 停下 / 停止 / 取消 / 算了 / 别动了`；无回合且无打断语境或非整句不拦截。
 - **预取**：起点确认后单飞触发；只缓存 `Ready`；消费前重读遮蔽名单+重枚举 focused 窗口+身份一致+age ≤5s；TTL 未消费 30s 清理；截图只内存。
 - **参数默认值**：预录 400ms、起点 2 帧（64ms）、打断 3 帧（96ms）、尾静音 700ms、尾音 300ms、免提单句 30s、PTT 60s、partial 起始 1200ms/间隔 550ms/窗口 ≤12s、D-9 轮询 250ms/位移阈值 24px、免提静置 30s。
@@ -411,3 +411,5 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 | 批 4 D-9 鼠标抢占 / 停止词 / 延迟诊断 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，**P3-5 停止词泄漏未通过 → 台账 VC-21；2026-12-27 已按打断语境设计修复，L1 通过待实机复测**） | `SPEC.md` 6-155、ACC-P-49；`vc/override.rs`、`vc/latency.rs`、`vc_diagnostics_get`、浮窗暂停卡；`vc::` 101 passed、`voice::` 135 passed/2 ignored、前端 8 文件 133 passed；实机：D-9 暂停/继续/收起/30 秒自动收起、延迟 12 字段与重启清空、诊断行（P4-1~P4-6）；P3-5 未过见报告 §九与台账 VC-21 |
 
 > 2026-12-27 实机发现修复（工作区未提交，L1 通过、待实机复测）：VC-21 停止词打断语境与 `barge_stops` 归因、VC-22 `ui::macos::scroll_at` 移动指针后等待 30ms 再发滚轮、VC-23 整屏命中读取失败按自身窗口分类（`ui::mouse::point_in_own_window`）、VC-24 确认卡 PTT 语音答复期显示正在听/识别中、电平与临时字（`confirmVoicePhase`）。
+>
+> 2026-12-31 后续批次（工作区未提交，L1 通过、待实机复测）：语音提问卡选项字母分类与语音作答（`SPEC.md` 6-156、ACC-P-50）——批 1 前端徽标与提示、批 2 `voice/ask.rs` + PTT、批 3 免提接线、批 4 MCP elicitation 登记；审计 `vc.ask_voice`；`VcPill.test.tsx` 拆出 `VcPillAskVoice.test.tsx` 保持 1500 行内。
