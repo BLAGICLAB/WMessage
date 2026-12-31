@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 426 个文件、约 20.1 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 426 个文件、约 20.2 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -589,7 +589,7 @@ src-tauri/src/
 │   │                 macOS 整屏命中走 AXUIElementCopyElementAtPosition（NoValue → None，
 │   │                 其它错误 fail-closed；读取失败时以 CGWindowList 判落点是否本应用普通
 │   │                 层级窗口 point_in_own_window，供自身窗口拒绝分类）
-│   ├── ui/macos.rs (1438) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
+│   ├── ui/macos.rs (1456) macOS 后端：AX 读 UI 树（AXWindows / AXChildren / AXPress，
 │   │                 AXValue 取坐标）+ CGEvent 注入（Unicode 键盘事件 / kVK 键码键 /
 │   │                 Cmd 组合键 / 窗口中心滚轮（先移动指针并等待系统路由落定再发滚轮））；Chromium 系应用读树前按需置
 │   │                 AXEnhancedUserInterface 并等 AXWebArea 出现；AXPress 不支持
@@ -753,7 +753,7 @@ src-tauri/src/
 │   │                 PartialThrottle 降频/停用、final 丢弃排队 partial 并优先于在途后续执行、
 │   │                 串行 finals 不报 busy；临时字只经回调发 vc-pill
 │   └── voice/asr.rs (1013) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
-├── bot_desktop.rs (1222) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
+├── bot_desktop.rs (1231) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/ open_app（系统显示名解析应用并打开，语音会话过遮蔽名单）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
 │                        （文件进系统剪贴板，读白名单闸，复用 platform::copy_file 的

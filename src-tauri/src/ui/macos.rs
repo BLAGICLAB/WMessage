@@ -1140,9 +1140,11 @@ fn cg_window_id_for(pid: u32, title: &str) -> Option<u32> {
 
 /// 截取一个窗口，返回 PNG 字节（内存直通，不落盘）。
 ///
-/// `screencapture -l <窗口号>` 只截该窗口。临时文件走系统临时目录、读完即删
-/// ——PNG 产物在内存里，落盘的只有瞬时的中间文件（用户私有临时目录），
-/// 模型可见的内容始终只进内存。
+/// `screencapture -o -l <窗口号>` 只截该窗口且不画系统阴影：默认会带一圈
+/// 透明阴影留白，画面边界与 AX 窗口矩形对不上，按截图比例换算的归一化
+/// 坐标会整体偏向窗口中心。临时文件走系统临时目录、读完即删——PNG 产物
+/// 在内存里，落盘的只有瞬时的中间文件（用户私有临时目录），模型可见的
+/// 内容始终只进内存。
 pub fn capture_window_png(window_id: &str, title: &str) -> Result<Vec<u8>, String> {
     if !accessibility_trusted() {
         return Err(crate::bot::permission_gap_notice("「辅助功能」"));
@@ -1166,7 +1168,7 @@ pub fn capture_window_png(window_id: &str, title: &str) -> Result<Vec<u8>, Strin
         crate::db::now_ms()
     ));
     let status = std::process::Command::new("screencapture")
-        .args(["-x", "-l", &cgid.to_string()])
+        .args(["-x", "-o", "-l", &cgid.to_string()])
         .arg(&tmp)
         .status()
         .map_err(|e| format!("启动 screencapture 窗口截图失败：{e}"))?;
@@ -1415,6 +1417,22 @@ mod tests {
         assert!(
             body.contains("wait_window_foreground("),
             "必须复核目标窗口真的回到前台"
+        );
+    }
+
+    /// 窗口截图必须带 -o 去掉系统阴影：默认阴影会在画面四周留白，
+    /// 截图边界与 AX 窗口矩形不一致，按图片比例换算的归一化坐标会点偏。
+    #[test]
+    fn window_capture_must_omit_window_shadow() {
+        let src = include_str!("macos.rs");
+        let body = src
+            .split("pub fn capture_window_png(")
+            .nth(1)
+            .and_then(|s| s.split("#[cfg(test)]").next())
+            .expect("capture_window_png 必须存在");
+        assert!(
+            body.contains("\"-o\""),
+            "窗口截图必须带 -o（不截系统窗口阴影），否则截图边界与窗口矩形不一致"
         );
     }
 

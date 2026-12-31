@@ -619,7 +619,7 @@ pub(crate) fn screen_capture_permitted() -> bool {
 
 #[cfg(target_os = "macos")]
 fn platform_capture(out: &std::path::Path) -> Result<(), String> {
-    // 官方 CLI：-x 静音；无窗口参数 = 主显示器全屏。
+    // 官方 CLI：-x 静音、-m 只截主显示器（与整屏坐标基准 CGMainDisplayID 同口径）。
     // 先预检屏幕录制授权：未授权时 screencapture 进程仍成功但产物是壁纸/黑图，
     // 只校验文件非零挡不住——模型会拿壁纸当屏幕内容。
     // SAFETY: 无参数纯查询 C 函数，只读授权状态，无内存与句柄副作用
@@ -628,7 +628,7 @@ fn platform_capture(out: &std::path::Path) -> Result<(), String> {
         return Err(permission_gap_notice("「屏幕录制」"));
     }
     let status = std::process::Command::new("screencapture")
-        .arg("-x")
+        .args(["-x", "-m"])
         .arg(out)
         .status()
         .map_err(|e| format!("启动 screencapture 失败：{e}"))?;
@@ -1142,6 +1142,15 @@ mod tests {
         assert!(
             shot.contains("vision_fallback"),
             "视觉降级跳过截图必须留审计"
+        );
+        let capture = src
+            .split("#[cfg(target_os = \"macos\")]\nfn platform_capture(")
+            .nth(1)
+            .and_then(|s| s.split("#[cfg(target_os = \"windows\")]").next())
+            .expect("macOS 全屏截图实现必须存在");
+        assert!(
+            capture.contains("\"-m\""),
+            "全屏截图必须带 -m 只截主显示器，与整屏坐标基准同口径"
         );
     }
 
