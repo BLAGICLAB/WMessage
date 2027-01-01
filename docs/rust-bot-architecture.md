@@ -678,7 +678,7 @@ src-tauri/src/
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1456) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1475) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state / vc_session_state / vc_handsfree_start /
 │   │                 vc_handsfree_stop 命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
@@ -695,14 +695,14 @@ src-tauri/src/
 │   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit；
 │   │                 待答语音提问（ask 模块）：在途回合挂待答提问且无待确认卡时按下转录音
 │   │                 并置作答意图，终稿在停止词之后接 resolve_voice_ask（作答/保留/丢弃）
-│   ├── voice/test_hooks.rs (56) 测试专用钩子：假录音会话安装/清理、在途回合快照与登记、跨模块测试串行锁
+│   ├── voice/test_hooks.rs (97) 测试专用钩子：假录音会话安装/清理、在途回合快照与登记、跨模块测试串行锁、停止路径采集锁探针、收口超时覆写
 │   ├── voice/ask.rs (533) 语音作答提问卡内核：登记表（仅 active_voice_turn 有值时登记，
 │   │                 守卫 Drop 按 qid 幂等注销）/ 作答意图 arm（90s TTL）/ 解析
 │   │                 parse_voice_ask_reply（假设→字母→序号→原文→Unclear）/
 │   │                 resolve_voice_ask 四态与 vc.ask_voice 审计（只记结构字段）/
 │   │                 提交走 ask_engine::reply_task_question 或 elicit_respond
 │   ├── voice/ask_tests.rs (771) 语音作答解析全表 / 登记资格 / 四态 / 审计脱敏 / PTT 接线守卫单测（独立测试子模块）
-│   ├── voice/session.rs (1088) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
+│   ├── voice/session.rs (1090) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
 │   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_stops（utterance → 被打断旧回合））；
 │   │                 capture_gate 同源前置（开关/UI 总开关/模型/权限/遮蔽名单 fail-closed）；
 │   │                 30s 静置看门狗（250ms tick、每 4 tick 健康复检、忙则续期）与超长截断
@@ -719,7 +719,7 @@ src-tauri/src/
 │   │                 vc.barge_in），complete_final 在停止词后接 resolve_voice_ask
 │   │                 （作答/失效清 barge_stops 丢弃，Unclear 强制打断后照旧派发新指令）
 │   ├── voice/session_tests.rs (872) 免提会话 / 开口打断 / 本地停止词与延迟埋点 / 待答语音提问免提接线单测（独立测试子模块）
-│   ├── voice/tests.rs (1105) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 待答语音提问接线守卫 / 延迟接线等单测（独立测试子模块）
+│   ├── voice/tests.rs (1400) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 停止锁序与取消单终态 / 收口超时分离 / 本地停止词拦截 / 待答语音提问接线守卫 / 延迟接线等单测（独立测试子模块）
 │   ├── voice/hotkey.rs (938) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起与 mouseAutoApprove 鼠标操作免确认开关）、事务式注册/切换/回滚、
@@ -749,7 +749,7 @@ src-tauri/src/
 │   │                 固定 512 样本整帧重分块（跨回调余样留存）+ 独立原子槽实时电平峰值（不消费 PCM 帧）
 │   ├── voice/vad.rs (153) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 流式 score_chunk；
 │   │                 逐块概率供 listen.rs 分段，无整段静音裁剪）
-│   ├── voice/listen.rs (1149) 流式聆听内核：32ms 帧分段状态机（400ms 预录不截首字、
+│   ├── voice/listen.rs (1159) 流式聆听内核：32ms 帧分段状态机（400ms 预录不截首字、
 │   │                 2 帧起点 / 3 帧 barge、免提 700ms 静音断句 + 300ms 尾音、单句 30s 上限、
 │   │                 PTT 松手手动收口）、独立采集线程轮询命令与 200ms 尾帧排空、免提取消
 │   │                 当前句 DiscardCurrent、PartialScheduler（1200ms 起始 / 550ms 节拍）

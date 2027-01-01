@@ -54,3 +54,44 @@ pub(crate) fn track_turn_for_test(turn_id: &str, session_id: Option<&str>) {
         tracker.bind_with_match(turn_id, sid);
     }
 }
+
+static FINALIZE_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// 测试覆写收口等待超时（毫秒）；0 表示沿用生产常量
+pub(crate) fn finalize_wait_timeout() -> Duration {
+    match FINALIZE_WAIT_OVERRIDE_MS.load(Ordering::SeqCst) {
+        0 => super::FINALIZE_WAIT_TIMEOUT,
+        ms => Duration::from_millis(ms),
+    }
+}
+
+pub(crate) fn set_finalize_wait_override_ms_for_test(ms: u64) {
+    FINALIZE_WAIT_OVERRIDE_MS.store(ms, Ordering::SeqCst);
+}
+
+static STOP_CAPTURE_PROBE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static STOP_CAPTURE_PROBE_ARMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 测试探针：进入停止免提会话时记录采集锁是否已释放（try_lock 结果立即释放）
+pub(crate) fn probe_stop_with_phase_capture_free() {
+    if STOP_CAPTURE_PROBE_ARMED.swap(false, Ordering::SeqCst) {
+        let value = if CAPTURE.try_lock().is_ok() { 1 } else { 2 };
+        STOP_CAPTURE_PROBE.store(value, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn reset_stop_probe_for_test() {
+    STOP_CAPTURE_PROBE.store(0, Ordering::SeqCst);
+    STOP_CAPTURE_PROBE_ARMED.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn take_stop_probe_for_test() -> Option<bool> {
+    STOP_CAPTURE_PROBE_ARMED.store(false, Ordering::SeqCst);
+    match STOP_CAPTURE_PROBE.swap(0, Ordering::SeqCst) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}

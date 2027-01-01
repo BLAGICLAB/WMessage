@@ -933,6 +933,8 @@ pub(crate) fn stop_with_phase<R: Runtime>(
     reason: StopReason,
     phase: VcPhase,
 ) -> Result<bool, String> {
+    #[cfg(test)]
+    super::test_hooks::probe_stop_with_phase_capture_free();
     let (stop_tx, watchdog_join, dropped_pending) = {
         let mut st = lock_state();
         if !st.active {

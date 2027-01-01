@@ -410,7 +410,7 @@ fn press_checks_run_in_order() {
     assert!(gate_call < active_pos, "前置门必须在并发/建流之前执行");
 }
 
-/// 接线守卫：采集锁内撞见免提会话必须先松采集锁再停会话（避免与免提启动锁序倒置）
+/// 接线守卫：采集锁内撞见免提会话必须走先松采集锁再停会话的 helper
 #[test]
 fn press_handsfree_race_drops_capture_before_stopping_session() {
     let src = include_str!("mod.rs");
@@ -423,11 +423,21 @@ fn press_handsfree_race_drops_capture_before_stopping_session() {
         .find("ListenMode::Handsfree")
         .expect("采集锁内必须识别免提会话");
     let rest = &body[branch_start..];
-    let branch = &rest[..rest
-        .find("return Ok(VcPhase::Idle)")
-        .expect("免提分支必须返回 Idle")];
-    let drop_pos = branch.find("drop(st)").expect("必须先释放采集锁");
-    let stop_pos = branch
+    let branch_end = rest
+        .find("stop_handsfree_from_press(app, st)")
+        .expect("免提分支必须走先松锁再停会话的 helper");
+    let branch = &rest[..branch_end];
+    assert!(
+        !branch.contains("session::stop_with_phase"),
+        "免提分支不得直接调用 session::stop_with_phase（须经 helper 先松采集锁）"
+    );
+    let helper = src
+        .split("fn stop_handsfree_from_press")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("stop_handsfree_from_press 必须存在");
+    let drop_pos = helper.find("drop(st)").expect("必须先释放采集锁");
+    let stop_pos = helper
         .find("session::stop_with_phase")
         .expect("必须停止免提会话");
     assert!(
@@ -1102,4 +1112,289 @@ fn handsfree_barge_in_defers_to_voice_confirm() {
     discard_tracked_turn(&handle, "turn-hold-confirm");
     let _ =
         super::session::stop_with_phase(&handle, super::session::StopReason::User, VcPhase::Idle);
+}
+
+type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+fn new_gate() -> Gate {
+    Arc::new((Mutex::new(false), std::sync::Condvar::new()))
+}
+
+fn open_gate(gate: &Gate) {
+    let (lock, cv) = &**gate;
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    cv.notify_all();
+}
+
+fn wait_gate(gate: &Gate, what: &str) {
+    let (lock, cv) = &**gate;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut seen = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*seen {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "等待{what}超时");
+        let (next, _) = cv
+            .wait_timeout(seen, left)
+            .unwrap_or_else(|e| e.into_inner());
+        seen = next;
+    }
+}
+
+struct GateScorer {
+    entered: Gate,
+    release: Gate,
+    exited: Gate,
+}
+
+impl listen::ScoreSource for GateScorer {
+    fn score(&mut self, _chunk: &[i16]) -> Result<f32, String> {
+        open_gate(&self.entered);
+        wait_gate(&self.release, "评分放行");
+        Ok(0.9)
+    }
+
+    fn reset(&mut self) {}
+}
+
+impl Drop for GateScorer {
+    fn drop(&mut self) {
+        open_gate(&self.exited);
+    }
+}
+
+fn capture_events(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    name: &str,
+) -> Arc<Mutex<Vec<serde_json::Value>>> {
+    use tauri::Listener;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    app.listen(name, move |event| {
+        let value = serde_json::from_str::<serde_json::Value>(event.payload())
+            .unwrap_or(serde_json::Value::Null);
+        sink.lock().unwrap_or_else(|e| e.into_inner()).push(value);
+    });
+    events
+}
+
+fn state_phases(events: &Arc<Mutex<Vec<serde_json::Value>>>) -> Vec<String> {
+    events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|value| value["phase"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn wait_finalize_released() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while capture_state().finalizing {
+        assert!(Instant::now() < deadline, "等待收口线程放开收口闸超时");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 锁序行为：进入停止免提会话时采集锁必须已释放（否则与免提启动锁序倒置）
+#[test]
+fn press_handsfree_stop_releases_capture_lock_before_entering_session_stop() {
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    clear_capture_for_test();
+    let _ = session::stop_with_phase(&handle, session::StopReason::User, VcPhase::Idle);
+    reset_stop_probe_for_test();
+    let st = capture_state();
+    let phase = stop_handsfree_from_press(&handle, st).expect("免提停机分支应返回");
+    assert!(matches!(phase, VcPhase::Idle));
+    assert_eq!(
+        take_stop_probe_for_test(),
+        Some(true),
+        "进入 session::stop_with_phase 时不得仍持有采集锁（与免提启动锁序倒置）"
+    );
+    assert!(capture_state().active.is_none());
+}
+
+/// 空取消不广播终态，避免覆盖当前界面状态
+#[test]
+fn cancel_without_active_work_does_not_emit_terminal_state() {
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    clear_capture_for_test();
+    let _ = session::stop_with_phase(&handle, session::StopReason::User, VcPhase::Idle);
+    let states = capture_events(&app, "vc-state");
+    let phase = cancel_sync(&handle).expect("空取消应返回 Cancelled");
+    assert!(matches!(phase, VcPhase::Cancelled));
+    assert!(
+        state_phases(&states).is_empty(),
+        "没有录音或收口时取消不得广播终态"
+    );
+}
+
+/// 收口中取消：只广播一次 Cancelled，迟到的收口结果不再发终态或转录
+#[test]
+fn cancel_during_finalize_emits_once_and_drops_late_result() {
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    clear_capture_for_test();
+    let _ = session::stop_with_phase(&handle, session::StopReason::User, VcPhase::Idle);
+    let _ = take_current_utterance();
+    turn_tracker().current.take();
+    let states = capture_events(&app, "vc-state");
+    let transcripts = capture_events(&app, "vc-transcript-ready");
+
+    let entered = new_gate();
+    let release = new_gate();
+    let exited = new_gate();
+    let (worker, frame_tx) = listen::spawn_test_worker_with_scorer(
+        listen::ListenMode::Ptt,
+        Arc::new(|_| {}),
+        Arc::new(|_, _, _| {}),
+        Box::new(GateScorer {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            exited: Arc::clone(&exited),
+        }),
+    );
+    for _ in 0..3 {
+        frame_tx.send(vec![1000_i16; 512]).expect("投帧");
+    }
+    wait_gate(&entered, "聆听线程进入评分");
+    set_current_utterance("utt-cancel-finalize");
+    {
+        let mut st = capture_state();
+        st.active = Some(Active {
+            id: 91,
+            mode: listen::ListenMode::Ptt,
+            worker: Some(worker),
+            level_stop: None,
+            timer_stop: None,
+            started_at: Instant::now(),
+        });
+    }
+    let phase = release_sync(&handle).expect("松开应进入收口");
+    assert!(matches!(phase, VcPhase::Finalizing));
+    let cancelled = cancel_sync(&handle).expect("取消应成功");
+    assert!(matches!(cancelled, VcPhase::Cancelled));
+    drop(frame_tx);
+    open_gate(&release);
+    wait_gate(&exited, "收口 worker 退出");
+    wait_finalize_released();
+    assert_eq!(
+        state_phases(&states),
+        vec!["finalizing".to_string(), "cancelled".to_string()],
+        "取消只广播一次 Cancelled，迟到收口不得再发终态"
+    );
+    assert!(
+        transcripts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "取消后不得再发转录事件"
+    );
+    assert!(turn_snapshot().is_none(), "取消后不得登记在途回合");
+    let st = capture_state();
+    assert!(!st.finalizing && !st.cancel_finalize && st.active.is_none());
+    drop(st);
+    let _ = take_current_utterance();
+}
+
+/// 收口超时：不阻塞收口闸，报 vad_unavailable、清当前句并静默分离卡住的旧 worker
+#[test]
+fn finalize_timeout_detaches_stuck_worker_and_reports_vad_unavailable() {
+    let _tracker = tracker_test_lock();
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    clear_capture_for_test();
+    let _ = session::stop_with_phase(&handle, session::StopReason::User, VcPhase::Idle);
+    let _ = take_current_utterance();
+    let states = capture_events(&app, "vc-state");
+
+    let entered = new_gate();
+    let release = new_gate();
+    let exited = new_gate();
+    let emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let emitted_sink = Arc::clone(&emitted);
+    let events: listen::ListenEventSink = Arc::new(move |_event| {
+        emitted_sink.fetch_add(1, Ordering::SeqCst);
+    });
+    let partial_seen = Arc::new(Mutex::new(0usize));
+    let partial_capture = Arc::clone(&partial_seen);
+    let partials: listen::PartialFn = Arc::new(move |_, _, _| {
+        *partial_capture.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    });
+    let (worker, frame_tx) = listen::spawn_test_worker_with_scorer(
+        listen::ListenMode::Ptt,
+        events,
+        partials,
+        Box::new(GateScorer {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            exited: Arc::clone(&exited),
+        }),
+    );
+    frame_tx.send(vec![1000_i16; 512]).expect("投帧");
+    wait_gate(&entered, "聆听线程进入评分");
+    set_current_utterance("utt-finalize-timeout");
+    {
+        let mut st = capture_state();
+        st.active = Some(Active {
+            id: 92,
+            mode: listen::ListenMode::Ptt,
+            worker: Some(worker),
+            level_stop: None,
+            timer_stop: None,
+            started_at: Instant::now(),
+        });
+    }
+    set_finalize_wait_override_ms_for_test(500);
+    let started = Instant::now();
+    let phase = release_sync(&handle).expect("松开应进入收口");
+    assert!(matches!(phase, VcPhase::Finalizing));
+    wait_finalize_released();
+    set_finalize_wait_override_ms_for_test(0);
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300),
+        "应先等待聆听线程回传终段超时而非立即分离：{waited:?}"
+    );
+    assert!(
+        waited < Duration::from_secs(3),
+        "超时分离不得被卡死的聆听线程阻塞：{waited:?}"
+    );
+    {
+        let seen = states.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            seen.len(),
+            2,
+            "收口超时只应有 finalizing 与 error 两条状态：{seen:?}"
+        );
+        assert_eq!(seen[0]["phase"], "finalizing");
+        assert_eq!(seen[1]["phase"], "error");
+        assert_eq!(seen[1]["code"], "vad_unavailable");
+        assert!(seen[1]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("收口超时")));
+    }
+    assert!(
+        session::current_utterance_id().is_none(),
+        "超时分离必须清掉当前句"
+    );
+    let st = capture_state();
+    assert!(!st.finalizing && !st.cancel_finalize && st.active.is_none());
+    drop(st);
+    drop(frame_tx);
+    open_gate(&release);
+    wait_gate(&exited, "旧聆听线程退出");
+    assert_eq!(
+        emitted.load(Ordering::SeqCst),
+        0,
+        "detach 后旧线程事件必须静默"
+    );
+    assert_eq!(
+        *partial_seen.lock().unwrap_or_else(|e| e.into_inner()),
+        0,
+        "detach 后旧线程临时字必须静默"
+    );
 }

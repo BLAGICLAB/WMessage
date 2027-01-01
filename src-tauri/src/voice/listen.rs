@@ -469,6 +469,16 @@ pub(crate) fn spawn_test_worker(
         fn reset(&mut self) {}
     }
 
+    spawn_test_worker_with_scorer(mode, events, partials, Box::new(AlwaysSpeech))
+}
+
+#[cfg(test)]
+pub(crate) fn spawn_test_worker_with_scorer(
+    mode: ListenMode,
+    events: ListenEventSink,
+    partials: PartialFn,
+    scorer: Box<dyn ScoreSource>,
+) -> (ListeningHandle, mpsc::Sender<Vec<i16>>) {
     let (frame_tx, rx) = mpsc::channel();
     let (kill_tx, _kill_rx) = mpsc::channel();
     let job = CaptureJob {
@@ -476,7 +486,7 @@ pub(crate) fn spawn_test_worker(
         kill: Some(kill_tx),
         level: Arc::new(std::sync::atomic::AtomicU32::new(0)),
     };
-    let handle = spawn_worker(job, mode, events, partials, || Box::new(AlwaysSpeech));
+    let handle = spawn_worker(job, mode, events, partials, move || scorer);
     (handle, frame_tx)
 }
 

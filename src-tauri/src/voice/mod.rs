@@ -47,6 +47,8 @@ const MAX_RECORD_SECS: u64 = 60;
 const LEVEL_EMIT_INTERVAL_MS: u64 = 50;
 /// 转录已发出但会话尚未绑定的等待上限：超时视为握手失败，允许重新录音
 const TURN_BIND_TIMEOUT_SECS: u64 = 10;
+/// 收口等待聆听线程回传最终语音段的超时（测试经 test_hooks 覆写缩短）
+const FINALIZE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 胶囊可见的内核状态
 #[derive(Clone, serde::Serialize)]
@@ -654,6 +656,19 @@ pub async fn vc_press<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcP
         .map_err(|e| CommandError::IoError(format!("语音按下任务失败：{e}")))?
 }
 
+/// 采集锁内撞见免提会话：按热键语义停止并退出免提。必须先释放采集锁再取
+/// 会话锁，与免提启动锁序保持一致，避免 CAPTURE↔SESSION 倒置死锁。
+fn stop_handsfree_from_press<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    st: std::sync::MutexGuard<'static, CaptureState>,
+) -> CommandResult<VcPhase> {
+    drop(st);
+    if let Err(e) = session::stop_with_phase(app, session::StopReason::Hotkey, VcPhase::Idle) {
+        return Err(CommandError::Internal(format!("停止免提会话失败：{e}")));
+    }
+    Ok(VcPhase::Idle)
+}
+
 fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
     // 每次按下把浮窗锚定到鼠标所在显示器（录音与回复期间不再随鼠标跳屏；
     // 前置检查失败转错误态时卡片也出现在当前屏）
@@ -734,14 +749,8 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
             .as_ref()
             .is_some_and(|active| active.mode == listen::ListenMode::Handsfree)
         {
-            // 与免提启动窄并发：按热键语义停止并退出免提，先松采集锁再取会话锁
-            drop(st);
-            if let Err(e) =
-                session::stop_with_phase(app, session::StopReason::Hotkey, VcPhase::Idle)
-            {
-                return Err(CommandError::Internal(format!("停止免提会话失败：{e}")));
-            }
-            return Ok(VcPhase::Idle);
+            // 与免提启动窄并发：先松采集锁再停会话（由 helper 保证锁序）
+            return stop_handsfree_from_press(app, st);
         }
         // 重复按下（热键连发/重复）：幂等保持录音中，不覆盖状态也不重开流
         let phase = VcPhase::Recording;
@@ -882,7 +891,7 @@ fn finalize_capture<R: tauri::Runtime>(
     let mut timed_out = false;
     let outcome = match active.worker.as_mut() {
         Some(worker) => match worker.request_finalize() {
-            Some(rx) => match rx.recv_timeout(Duration::from_secs(5)) {
+            Some(rx) => match rx.recv_timeout(finalize_wait_timeout()) {
                 Ok(outcome) => outcome,
                 Err(_) => {
                     timed_out = true;
@@ -1445,6 +1454,16 @@ pub fn vc_session_state() -> CommandResult<VcSessionSnapshot> {
         &current_vc_phase(),
         session::is_active(),
     ))
+}
+
+#[cfg(not(test))]
+fn finalize_wait_timeout() -> Duration {
+    FINALIZE_WAIT_TIMEOUT
+}
+
+#[cfg(test)]
+fn finalize_wait_timeout() -> Duration {
+    test_hooks::finalize_wait_timeout()
 }
 
 #[cfg(test)]
