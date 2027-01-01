@@ -3,7 +3,7 @@
 //! 覆盖读流侧的一条边界：用户叫停后到达的在途数据不再推流，但正文照旧记账。
 
 use super::*;
-use crate::bot_model_loop::{LlmHttp, ModelLoopDeps};
+use crate::bot_model_loop::{LlmHttp, ModelLoopDeps, ModelTimingEvent};
 use crate::bot_slash::StopGuard;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +61,15 @@ mod stop_emit_gate_tests {
 
     /// 测试直驱 read_sse_stream 的最小 deps：只需传入 emit 与 audit 两个观测口
     fn deps<'a>(emit: &'a EmitFn, audit: &'a AuditFn) -> ModelLoopDeps<'a> {
+        deps_with_timing(emit, audit, None)
+    }
+
+    /// 带模型计时观测口的 deps（未接线时传 None）
+    fn deps_with_timing<'a>(
+        emit: &'a EmitFn,
+        audit: &'a AuditFn,
+        model_timing: Option<&'a (dyn Fn(ModelTimingEvent) + Send + Sync)>,
+    ) -> ModelLoopDeps<'a> {
         ModelLoopDeps {
             fuse_cap_override: None,
             emit,
@@ -72,6 +81,7 @@ mod stop_emit_gate_tests {
             final_selfcheck_http: None,
             on_round: &NOOP_ON_ROUND,
             turn_status: None,
+            model_timing,
             deliverable_ready: None,
             repeat_ask: None,
             session_tools: None,
@@ -292,5 +302,94 @@ mod stop_emit_gate_tests {
             "被截停的攒批内容不进正文：{:?}",
             sse.final_text
         );
+    }
+
+    /// 首个内容事件包含思考增量：一次读流只上报一次 FirstOutput
+    #[tokio::test]
+    async fn first_output_reported_once_for_think_then_text() {
+        let app = tauri::test::mock_app();
+        let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
+        let chunk = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"答\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp = mock_response(chunk);
+        let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = emitted.clone();
+        let emit = move |ev: &str, _: serde_json::Value| {
+            sink.lock().expect("锁不该中毒").push(ev.to_string());
+        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let events: Arc<Mutex<Vec<ModelTimingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let timing = move |ev: ModelTimingEvent| {
+            seen.lock().expect("锁不该中毒").push(ev);
+        };
+        let deps = deps_with_timing(&emit, &audit, Some(&timing));
+        let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
+            Ok(s) => s,
+            Err(f) => panic!("流读取不该失败：{}", f.err),
+        };
+        assert_eq!(
+            *events.lock().expect("锁不该中毒"),
+            vec![ModelTimingEvent::FirstOutput],
+            "思考增量即首个内容，同流后续正文不得重复上报"
+        );
+        assert!(sse.first_output_reported);
+        let names = emitted.lock().expect("锁不该中毒").clone();
+        assert!(names.iter().any(|e| e == "bot-think-delta"), "{names:?}");
+        assert!(names.iter().any(|e| e == "bot-chat-delta"), "{names:?}");
+    }
+
+    /// 读流阶段未吐内容、仅收尾冲刷吐出尾部正文时，收尾侧必须补报 FirstOutput
+    #[tokio::test]
+    async fn first_output_reported_when_only_tail_flush_emits() {
+        let app = tauri::test::mock_app();
+        let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
+        // 结尾是 <think> 的不完整前缀，读流期被 feed_think 留在缓冲里不 emit
+        let chunk = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp = mock_response(chunk);
+        let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = emitted.clone();
+        let emit = move |ev: &str, _: serde_json::Value| {
+            sink.lock().expect("锁不该中毒").push(ev.to_string());
+        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let events: Arc<Mutex<Vec<ModelTimingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let timing = move |ev: ModelTimingEvent| {
+            seen.lock().expect("锁不该中毒").push(ev);
+        };
+        let deps = deps_with_timing(&emit, &audit, Some(&timing));
+        let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
+            Ok(s) => s,
+            Err(f) => panic!("流读取不该失败：{}", f.err),
+        };
+        assert!(
+            events.lock().expect("锁不该中毒").is_empty(),
+            "读流期没有吐出内容，不得提前上报首输出"
+        );
+        assert!(!sse.first_output_reported);
+        let round = match stream_round(sse, &deps, false, false) {
+            Ok(r) => r,
+            Err(f) => panic!("收尾冲刷不该失败：{}", f.err),
+        };
+        assert_eq!(round.final_text, "<thi");
+        assert_eq!(
+            *events.lock().expect("锁不该中毒"),
+            vec![ModelTimingEvent::FirstOutput],
+            "尾部冲刷是首个内容时也必须上报"
+        );
+        assert!(emitted
+            .lock()
+            .expect("锁不该中毒")
+            .iter()
+            .any(|e| e == "bot-chat-delta"));
     }
 }

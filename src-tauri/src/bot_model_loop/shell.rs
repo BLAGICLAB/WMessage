@@ -4,7 +4,7 @@
 
 use super::{
     apply_output_cap, decide_selfcheck, run_model_loop_core, wrap_tool_output, LlmHttp, LoopTrace,
-    ModelLoopDeps, SelfcheckDecision,
+    ModelLoopDeps, ModelTimingEvent, SelfcheckDecision,
 };
 use crate::bot_chat::TaskRef;
 use crate::bot_slash::StopGuard;
@@ -133,6 +133,19 @@ pub(crate) fn resolve_voice_model(
         crate::bot::resolve_model_override(models_by_provider, entry_id, None, no_auth_vendors),
         verified_vendors,
     ))
+}
+
+/// 语音回合模型往返计时回调：仅语音回合（Some(turnId)）构造回调，聊天回合 None
+fn voice_timing_for(
+    turn_id: Option<String>,
+) -> Option<Box<dyn Fn(ModelTimingEvent) + Send + Sync>> {
+    let turn_id = turn_id?;
+    Some(Box::new(move |event| match event {
+        ModelTimingEvent::RequestStarted => crate::vc::latency::note_llm_call(&turn_id),
+        ModelTimingEvent::FirstOutput => crate::vc::latency::note_model_first(&turn_id),
+        ModelTimingEvent::RoundFinished(ms) => crate::vc::latency::note_model_round(&turn_id, ms),
+        ModelTimingEvent::FirstTool => crate::vc::latency::note_first_tool(&turn_id),
+    }))
 }
 
 /// 采样温度的优先级：**配置档 > 模型条目**。
@@ -358,6 +371,9 @@ pub async fn run_model_loop(
     // 定时作业是有人在场（interactive=true），流照发到自己的会话。Skill 归属同理按 session 过滤。
     let stream_to_main = stop.is_interactive();
     let session_id: Option<&str> = stop.session_id();
+    // 语音回合在进入循环前已由 VoiceTurnFence 绑定：只有语音回合挂模型往返计时，
+    // 聊天回合不写 vc.latency。
+    let model_timing = voice_timing_for(session_id.and_then(crate::voice::active_voice_turn));
     // 在途登记：这一轮开始。客户端重挂载后靠它知道「有回合正在跑」——
     // 没有登记，客户端根本不会去问回放，在途回复就只剩最终正文。
     // 收尾由 stream_guard 兜底（drop 即 finish）：往后任何早退或 panic 展开
@@ -521,6 +537,7 @@ pub async fn run_model_loop(
             );
             crate::voice::note_bot_turn_status(&app, session_id, status_str);
         }),
+        model_timing: model_timing.as_deref(),
         guard_claim_keywords: &guard_claim_keywords,
         // 本会话调用过的工具名（点名判据的排除集）：查库失败返 None
         // （= 查不到 → core 侧整档让开，查不到证据不等于有罪）。
@@ -872,5 +889,72 @@ mod voice_model_tests {
             ),
             Some(SelfcheckDecision::VendorNotVerified { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod voice_timing_tests {
+    use super::*;
+
+    #[test]
+    fn chat_turn_gets_no_model_timing_callback() {
+        assert!(voice_timing_for(None).is_none());
+    }
+
+    #[test]
+    fn voice_callback_records_model_timing_into_latency_turn() {
+        let uid = format!("u-shell-timing-{}", std::process::id());
+        let tid = format!("t-shell-timing-{}", std::process::id());
+        crate::vc::latency::on_speech_start(&uid);
+        crate::vc::latency::mark_endpoint(&uid);
+        crate::vc::latency::mark_final(&uid);
+        crate::vc::latency::begin_turn(&tid, &uid);
+        crate::vc::latency::note_bind(&tid, "sess-shell-timing");
+        let cb = voice_timing_for(Some(tid.clone())).expect("语音回合必须构造计时回调");
+        cb(ModelTimingEvent::RequestStarted);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cb(ModelTimingEvent::FirstOutput);
+        cb(ModelTimingEvent::RoundFinished(40));
+        cb(ModelTimingEvent::FirstTool);
+        cb(ModelTimingEvent::RequestStarted);
+        cb(ModelTimingEvent::RoundFinished(25));
+        cb(ModelTimingEvent::FirstOutput);
+        let app = tauri::test::mock_app();
+        crate::vc::latency::finish_turn(app.handle(), &tid, "completed");
+        let rec = crate::vc::latency::recent()
+            .into_iter()
+            .find(|r| r.turn == tid)
+            .expect("回合延迟记录必须写入");
+        assert_eq!(rec.llm_calls, 2, "每次请求轮计一次");
+        assert_eq!(rec.model_ms, 65, "请求段累计");
+        assert!(
+            rec.model_first_ms >= 5,
+            "首输出相对绑定起点计时：{}",
+            rec.model_first_ms
+        );
+        assert!(
+            rec.first_tool_ms >= rec.model_first_ms,
+            "首个工具调用不早于首个输出"
+        );
+    }
+
+    /// 聊天回合不接线：壳层必须用 active_voice_turn 的结果构造计时回调
+    #[test]
+    fn model_timing_is_gated_by_active_voice_turn_in_shell() {
+        let src = include_str!("shell.rs");
+        let prod = src.split("#[cfg(test)]").next().expect("生产段存在");
+        let setup = prod
+            .split("let model_timing =")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .expect("壳层必须构造 model_timing");
+        assert!(
+            setup.contains(concat!("active_voice_", "turn")),
+            "计时回调必须由 active_voice_turn 门控：{setup}"
+        );
+        assert!(
+            setup.contains(concat!("voice_timing_", "for(")),
+            "计时回调必须经 voice_timing_for 装配：{setup}"
+        );
     }
 }

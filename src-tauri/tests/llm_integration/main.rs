@@ -103,8 +103,8 @@ fn make_body(user_msg: &str) -> serde_json::Value {
 
 use std::sync::{Arc, Mutex};
 use wmessage_lib::bot::{
-    noop_replan, run_model_loop_core, ApiProvider, AuditLevel, LlmHttp, ModelLoopDeps, StopGuard,
-    ToolCallTrace, DEFAULT_MAX_TOKENS,
+    noop_replan, run_model_loop_core, ApiProvider, AuditLevel, LlmHttp, ModelLoopDeps,
+    ModelTimingEvent, StopGuard, ToolCallTrace, DEFAULT_MAX_TOKENS,
 };
 use wmessage_lib::db::trace::SessionTools;
 use wmessage_lib::error::CommandError;
@@ -255,6 +255,7 @@ impl CoreHarness {
                 let _ = rounds;
             },
             turn_status: None,
+            model_timing: None,
             deliverable_ready: None,
             repeat_ask: None,
             session_tools: Some(&*self.session_tools),
@@ -278,6 +279,7 @@ impl CoreHarness {
                 let _ = rounds;
             },
             turn_status: None,
+            model_timing: None,
             deliverable_ready: None,
             repeat_ask: None,
             session_tools: Some(&*self.session_tools),

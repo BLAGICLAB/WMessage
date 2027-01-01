@@ -194,6 +194,7 @@ fn one_shot_gate_survives_a_threshold_crossing_without_trim() {
         final_selfcheck_http: None,
         on_round: &on_round,
         turn_status: None,
+        model_timing: None,
         deliverable_ready: None,
         repeat_ask: None,
         session_tools: None,

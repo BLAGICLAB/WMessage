@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 435 个文件、约 20.7 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 435 个文件、约 20.8 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -176,13 +176,16 @@ src-tauri/src/
 │                        （TOOLS schema 已移出，见 bot/registry.rs）
 │   ├── bot_model_loop/stream.rs (435)   SSE 解析层：parse_sse_chunk / feed_think（思考块拆分）/
 │   │                                    tool_call 增量累积 / token usage 归一
-│   ├── bot_model_loop/core.rs (1428)     核心循环：run_model_loop_core（可注入 mock）+
-│   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）
-│   ├── bot_model_loop/shell.rs (876)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
+│   ├── bot_model_loop/core.rs (1455)     核心循环：run_model_loop_core（可注入 mock）+
+│   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）；
+│   │                                    每轮请求开始/结束成对上报 ModelTimingEvent，首个真实 tool.call 前报 FirstTool 一次
+│   ├── bot_model_loop/shell.rs (960)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型；
-│   │                                    语音调用 ensure_voice_browser_tools_known 只发现内置 MCP）
+│   │                                    语音调用 ensure_voice_browser_tools_known 只发现内置 MCP；
+│   │                                    仅活动语音回合装配 ModelTimingEvent 回调写入 vc::latency，聊天回合回调为 None）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
-│   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
+│   ├── bot_model_loop/sse.rs (902)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误 /
+│   │                                    读流首个内容事件报 FirstOutput 一次（stream_round 尾部冲刷补报）
 │   ├── bot_model_loop/guard.rs (722)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
 │   │                                    guard_verdict）+ 自检回复判定 + 工具自检侧调路由
 │   ├── bot_model_loop/finalize.rs (392) 收尾层：无工具收尾 / 自检侧调（decide_selfcheck）/ 出口闸
@@ -191,20 +194,20 @@ src-tauri/src/
 │   │                                    轮数熔断 / 软警告注入
 │   ├── bot_model_loop/repeat_gate.rs (163) 工具重复调用闸：同参连击指纹计数 / 第 3 次拦截拒文 /
 │   │                                    可提问语境转问（ask 卡）降级链 / 豁免表（纯读轮询）
-│   ├── bot_model_loop/types.rs (352)    共享类型：ModelLoopDeps / 请求状态机 / 流结构 / 数据类
+│   ├── bot_model_loop/types.rs (383)    共享类型：ModelLoopDeps / ModelTimingEvent / 请求状态机 / 流结构 / 数据类
 │   ├── bot_model_loop/output.rs (236)   工具结果回灌体积漏斗：per-tool 预算与全局 cap 取小、
 │   │                                    超限转存溢出文件 + 只回灌节选与指针
 │   ├── bot_model_loop/context.rs (260)  上下文瘦身层：超限判定 / 历史裁剪 / 索引重排修正 /
 │   │                                    轮内工具结果滑动窗 / 用户意图抽取
 │   ├── bot_model_loop/evidence.rs (324)  证据来源层：从消息抽文本·来源，数字是否可溯源
 │   ├── bot_model_loop/tests.rs (76)     单元测试六桶的入口 + prod_src() 生产代码全景扫描源
-│   ├── bot_model_loop/tests/guard.rs (1497)   幻觉守卫 / 熔断 / 接线类测试
+│   ├── bot_model_loop/tests/guard.rs (1498)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
-│   ├── bot_model_loop/tests/tool_window.rs (304) 轮内工具结果滑动窗与工具图片编码测试
+│   ├── bot_model_loop/tests/tool_window.rs (305) 轮内工具结果滑动窗与工具图片编码测试
 │   ├── bot_model_loop/tests/fail_hint.rs (58)   工具失败「换策略」提示按工具分流的单测
 │   ├── bot_model_loop/tests/intent.rs (113)  侧调自检测试（路由阈值两态 / 用户意图抽取）
-│   ├── bot_model_loop/tests/sse.rs (296)    读流层测试（叫停后不推流 / 正文照旧记账）
+│   ├── bot_model_loop/tests/sse.rs (395)    读流层测试（叫停后不推流 / 正文照旧记账 / FirstOutput 仅报一次含尾部补发）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
 ├── bot.rs (217)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
@@ -652,11 +655,14 @@ src-tauri/src/
 │   │                 ui::mouse::cursor_position()，欧氏位移严格 >24px 触发一次：bot_stop_for_voice +
 │   │                 vc-paused 发 vc-pill + vc.paused 审计 { turn, session, reason=mouse }；门控关闭
 │   │                 重置基线并丢弃恢复后首帧；回合终态/关闭开关/免提退出停轮询线程并 join
-│   ├── vc/latency.rs (581) 语音回合延迟埋点与最近延迟环形缓冲（≤10 条，重启清空）：仅内存记录
+│   ├── vc/latency.rs (793) 语音回合延迟埋点与最近延迟环形缓冲（≤10 条，重启清空）：仅内存记录
 │   │                 句级/回合级时间戳与计数（不含转录文本/窗口标题/截图路径/界面内容）；
 │   │                 每轮结束（完成/停止/失败/被丢弃）写 vc.latency 审计（turn/session/status/
 │   │                 endpoint_to_final_ms/final_to_bind_ms/prefetch/prefetch_age_ms/context_ms/
-│   │                 turn_total_ms/stop_to_terminal_ms/partial_first_ms/partial_count）
+│   │                 turn_total_ms/stop_to_terminal_ms/partial_first_ms/partial_count/
+│   │                 model_first_ms/model_ms/first_tool_ms/llm_calls；模型段由 note_model_first/
+│   │                 note_model_round/note_first_tool/note_llm_call 写入，首输出与首工具取首次，
+│   │                 未绑定回落到终稿时刻，未知 turn 静默忽略）
 │   ├── vc/model.rs (1391) 操控模型与视觉探针：voice_model_id 读写（vc_voice_model_get /
 │   │                 vc_voice_model_set，配置写锁 + 条目校验 + 同值幂等；vc.voice_model_change）→
 │   │                 内置双图 7/3 PNG 探针（vc_probe_model，OpenAI / Anthropic 图文请求、

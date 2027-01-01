@@ -260,3 +260,62 @@ async fn n5_tool_image_appended_as_user_message() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 模型往返计时事件：工具轮与收尾轮各自上报开始/首输出/结束，首个工具只报一次
+#[tokio::test]
+async fn model_timing_events_cover_tool_round_and_answer_round() {
+    let server = MockLlmServer::start();
+    server.push_behavior(MockBehavior::ToolCall(ToolCallResponse {
+        name: "list_tasks".into(),
+        arguments: "{}".into(),
+    }));
+    server.push_behavior(MockBehavior::TextReply("共 2 个任务".into()));
+    let h = CoreHarness::new();
+    let events: Arc<Mutex<Vec<ModelTimingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let timing = move |ev: ModelTimingEvent| {
+        sink.lock().unwrap().push(ev);
+    };
+    let deps = ModelLoopDeps {
+        model_timing: Some(&timing),
+        ..h.deps()
+    };
+    let exec = |_name: String, _args: String, _trace: ToolCallTrace| async {
+        ToolResult::ok("ok", Vec::new())
+    };
+    let (text, _, _) = run_model_loop_core(
+        &core_http(&server),
+        user_msgs(),
+        5,
+        &h.stop,
+        None,
+        &deps,
+        exec,
+        noop_replan,
+    )
+    .await
+    .expect("工具回路应 Ok");
+    assert_eq!(text, "共 2 个任务");
+    let got = events.lock().unwrap().clone();
+    assert_eq!(got.len(), 7, "两轮请求的事件序列不符：{got:?}");
+    assert_eq!(got[0], ModelTimingEvent::RequestStarted);
+    assert_eq!(got[1], ModelTimingEvent::FirstOutput);
+    assert!(
+        matches!(got[2], ModelTimingEvent::RoundFinished(_)),
+        "首轮读流结束应上报耗时：{got:?}"
+    );
+    assert_eq!(got[3], ModelTimingEvent::FirstTool);
+    assert_eq!(got[4], ModelTimingEvent::RequestStarted);
+    assert_eq!(got[5], ModelTimingEvent::FirstOutput);
+    assert!(
+        matches!(got[6], ModelTimingEvent::RoundFinished(_)),
+        "收尾轮读流结束应上报耗时：{got:?}"
+    );
+    assert_eq!(
+        got.iter()
+            .filter(|e| matches!(e, ModelTimingEvent::FirstTool))
+            .count(),
+        1,
+        "首个工具只上报一次：{got:?}"
+    );
+}

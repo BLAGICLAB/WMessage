@@ -205,6 +205,7 @@ async fn trace_lifecycle_done_row_written() {
                     let _ = rounds;
                 },
                 turn_status: None,
+                model_timing: None,
                 deliverable_ready: None,
                 repeat_ask: None,
             };

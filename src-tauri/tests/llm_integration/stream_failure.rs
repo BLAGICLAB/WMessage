@@ -307,3 +307,83 @@ async fn restart_event_emitted_before_stream_retry() {
         h.events()
     );
 }
+
+/// 流失败重发：每次请求尝试各有一对 RequestStarted / RoundFinished，
+/// 首输出在未吐内容的失败轮之后的重发轮才上报
+#[tokio::test]
+async fn stream_retry_reports_paired_round_events_and_delayed_first_output() {
+    let server = MockLlmServer::start();
+    server.push_behavior(MockBehavior::TruncatedStream(String::new()));
+    server.push_behavior(MockBehavior::TextReply("重发成功了".into()));
+    let h = CoreHarness::new();
+    let events: Arc<Mutex<Vec<ModelTimingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let timing = move |ev: ModelTimingEvent| {
+        sink.lock().unwrap().push(ev);
+    };
+    let deps = ModelLoopDeps {
+        model_timing: Some(&timing),
+        ..h.deps()
+    };
+    let exec = |_name: String, _args: String, _trace: ToolCallTrace| async {
+        ToolResult::ok("ok", Vec::new())
+    };
+    let (text, _, _) = run_model_loop_core(
+        &core_http(&server),
+        user_msgs(),
+        5,
+        &h.stop,
+        None,
+        &deps,
+        exec,
+        noop_replan,
+    )
+    .await
+    .expect("断流后重发本轮应成功");
+    assert_eq!(text, "重发成功了");
+    let got = events.lock().unwrap().clone();
+    assert_eq!(
+        got.iter()
+            .filter(|e| **e == ModelTimingEvent::RequestStarted)
+            .count(),
+        2,
+        "失败尝试也要计入请求轮：{got:?}"
+    );
+    assert_eq!(
+        got.iter()
+            .filter(|e| matches!(e, ModelTimingEvent::RoundFinished(_)))
+            .count(),
+        2,
+        "每次请求轮开始与结束必须一一对应：{got:?}"
+    );
+    assert_eq!(
+        got.iter()
+            .filter(|e| **e == ModelTimingEvent::FirstOutput)
+            .count(),
+        1,
+        "未吐内容的失败轮不得报首输出：{got:?}"
+    );
+    assert!(
+        !got.contains(&ModelTimingEvent::FirstTool),
+        "无工具调用不得上报 FirstTool：{got:?}"
+    );
+    let retry_start = got
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, e)| **e == ModelTimingEvent::RequestStarted)
+        .map(|(i, _)| i)
+        .expect("应有第二次请求");
+    let output_at = got
+        .iter()
+        .position(|e| *e == ModelTimingEvent::FirstOutput)
+        .expect("重发成功轮应上报首输出");
+    assert!(
+        output_at > retry_start,
+        "首输出必须落在重发轮而非空失败轮：{got:?}"
+    );
+    assert!(
+        matches!(got.last(), Some(ModelTimingEvent::RoundFinished(_))),
+        "最后一个事件必须是末轮结束：{got:?}"
+    );
+}

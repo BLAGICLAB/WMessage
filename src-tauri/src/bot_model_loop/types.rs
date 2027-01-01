@@ -103,6 +103,19 @@ pub struct LlmHttp {
     pub system_prompt: Option<String>,
 }
 
+/// 模型往返计时事件：只含时间与计数，不带任何消息内容
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTimingEvent {
+    /// 一轮请求开始（每轮流式尝试一次，重试另计）
+    RequestStarted,
+    /// 本轮首个流内容事件（正文 / 思考 / 工具调用起始）
+    FirstOutput,
+    /// 一轮请求段结束（含失败 / 停止 / 重试），携带本段毫秒耗时
+    RoundFinished(u64),
+    /// 首个工具调用进入派发
+    FirstTool,
+}
+
 /// run_model_loop_core 的同步副作用出口：
 /// 流式事件 / 结构化审计 / bot.log / Skill 收尾 4 个出口抽成注入回调，
 /// 使核心循环不依赖 AppHandle；异步出口（execute_tool / replan）因 Rust 闭包生命周期
@@ -145,6 +158,8 @@ pub struct ModelLoopDeps<'a> {
     pub on_round: &'a (dyn Fn(usize) + Send + Sync),
     /// 回合状态变化出口（见 emit_turn_status）。传 None = 不发（测试直驱 core）。
     pub turn_status: Option<&'a (dyn Fn(TurnStatus, &str) + Send + Sync)>,
+    /// 模型往返计时出口（仅语音回合接线；None = 不记，聊天档零开销）
+    pub model_timing: Option<&'a (dyn Fn(ModelTimingEvent) + Send + Sync)>,
     /// 本会话调用过的工具名（分「调用过」与「成功过」两档）——幻觉守卫「点名
     /// 判据」的排除集。
     ///
@@ -210,6 +225,22 @@ pub struct ModelLoopDeps<'a> {
         > + Send
                  + Sync),
     >,
+}
+
+impl ModelLoopDeps<'_> {
+    /// 上报模型计时事件（未接线时为空操作，失败不影响循环）
+    pub(crate) fn note_timing(&self, event: ModelTimingEvent) {
+        if let Some(cb) = self.model_timing {
+            cb(event);
+        }
+    }
+
+    /// 结束一轮请求段并上报耗时（毫秒）
+    pub(crate) fn note_round_finished(&self, started: std::time::Instant) {
+        self.note_timing(ModelTimingEvent::RoundFinished(
+            started.elapsed().as_millis() as u64,
+        ));
+    }
 }
 
 /// 回合状态机。借鉴 ZCode 的 turn view model（`running` / `settling` /

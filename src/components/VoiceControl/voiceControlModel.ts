@@ -160,6 +160,10 @@ type VcLatencyRecord = {
   stopToTerminalMs: number;
   partialFirstMs: number;
   partialCount: number;
+  modelFirstMs: number;
+  modelMs: number;
+  firstToolMs: number;
+  llmCalls: number;
 };
 
 /** 后端 vc_diagnostics_get 的只读诊断快照（不含量密码/路径） */
@@ -188,7 +192,11 @@ function isVcLatencyRecord(v: unknown): v is VcLatencyRecord {
     typeof r.turnTotalMs === "number" &&
     typeof r.stopToTerminalMs === "number" &&
     typeof r.partialFirstMs === "number" &&
-    typeof r.partialCount === "number"
+    typeof r.partialCount === "number" &&
+    typeof r.modelFirstMs === "number" &&
+    typeof r.modelMs === "number" &&
+    typeof r.firstToolMs === "number" &&
+    typeof r.llmCalls === "number"
   );
 }
 

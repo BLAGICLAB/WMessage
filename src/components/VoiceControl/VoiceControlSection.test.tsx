@@ -45,6 +45,10 @@ const diagnosticsFixture = {
       stopToTerminalMs: 0,
       partialFirstMs: 600,
       partialCount: 3,
+      modelFirstMs: 420,
+      modelMs: 560,
+      firstToolMs: 0,
+      llmCalls: 1,
     },
   ],
 };
@@ -1056,6 +1060,41 @@ describe("VoiceControlSection", () => {
     await waitFor(() => {
       expect(line).toHaveTextContent("诊断不可用");
       expect(line).toHaveTextContent("诊断服务不可用");
+    });
+  });
+
+  it("诊断记录缺少模型段字段时显示返回格式异常", async () => {
+    mocks.invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "vc_model_status") return noModels;
+      if (cmd === "vc_mic_permission") return "granted";
+      if (cmd === "vc_hotkey_get") return hotkeyInfo;
+      if (cmd === "vc_auto_collapse_get") return false;
+      if (cmd === "vc_blocklist_get") return [];
+      if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
+      if (cmd === "vc_diagnostics_get") {
+        const legacy = {
+          ...diagnosticsFixture.recentLatencies[0],
+        } as Record<string, unknown>;
+        delete legacy.modelFirstMs;
+        delete legacy.modelMs;
+        delete legacy.firstToolMs;
+        delete legacy.llmCalls;
+        return { ...diagnosticsFixture, recentLatencies: [legacy] };
+      }
+      return null;
+    });
+    render(
+      <VoiceControlSection
+        vcEnabled
+        vcBusy={false}
+        uiEnabled
+        onToggle={() => {}}
+      />,
+    );
+    const line = await screen.findByTestId("vc-diagnostics-line");
+    await waitFor(() => {
+      expect(line).toHaveTextContent("诊断不可用");
+      expect(line).toHaveTextContent("返回格式异常");
     });
   });
 

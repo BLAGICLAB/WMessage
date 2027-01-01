@@ -1,6 +1,6 @@
 # 语音操控模型往返优化实施方案（2026-12-31）
 
-> 状态：**方案（待实施）**——批 1 未开始、批 2 未开始、批 3 条件未触发。
+> 状态：**实施中**——批 1 已实施（L1 通过，实机待跑）、批 2 未开始、批 3 条件未触发。
 > 依据：2026-12-31 语音模块与 Skydive 差距分析的结论（一次空转语音回合 84–94% 的时间在模型循环里）；`docs/VOICE-CONTROL-A-PLUS-PHASE1-2026-12-26.md` §7 风险表「模型往返仍是端到端主要耗时」；实机数据 `docs/realmachine-voice-2026-12-26.md` P1-1/P1-2 与 `docs/realmachine-voice-2026-12-27.md` E-1/E-3。代码基线：`2faef58b`（2026-12-29，v0.8.3 出包记录；工作区干净）。
 > 一句话：**先给「模型往返」单独计时（现在 `vc.latency` 12 个字段里没有这一段），再给语音档默认关思考、给输出设上限，最后只在实测支撑时压输入（截图体积 / 附图条数）**——全程不改聊天档、不改工具面、不放宽任何闸。
 > 关联：`docs/VOICE-CONTROL-DESIGN-2026-12-23.md` §4.9（延迟预算与「不对标 Skydive 速度」口径）；同日另一方案 `docs/VOICE-CONTROL-ASK-VOICE-OPTIONS-2026-12-31.md`（提问卡语音作答）。
@@ -197,6 +197,6 @@ PTT / 免提
 
 | 批次 | 状态 | 证据/说明 |
 |---|---|---|
-| 批 1 模型段计时 | 未开始 | 待实施；完成后回填 L1 用例数与实机报告位置 |
+| 批 1 模型段计时 | 已实施（L1 通过，实机待跑） | 2026-12-31：`vc.latency` 扩为 16 字段（新增 `model_first_ms` / `model_ms` / `first_tool_ms` / `llm_calls`），`ModelLoopDeps.model_timing` 增 `ModelTimingEvent` 回调并仅在活动语音回合接线（`shell.rs::voice_timing_for`）；实现口径：四个 `note_*` 只收 `turn_id`，在 latency 内以 `bind_at.or(final_at)` 为基准对 `Instant::now()` 计时、首输出/首工具取首次、`llm_calls` 按请求轮累加。L1 证据：`vc::latency` 7 例、`vc::` 107 passed、`bot_model_loop::` 201 passed、shell 语音回调守卫 3 例、`llm_integration` 模型段时序 2 例（工具轮+收尾轮 7 事件、空失败流重试配对）、`voice::` 196 passed / 2 ignored、前端 VoiceControl 14 文件 193 例与改动 4 文件 108 例、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`npx tsc --noEmit`、`npx oxlint src`、`tests-audit`；实机待按 §6.4 跑（报告待写） |
 | 批 2 语音档 off + 输出上限 | 未开始 | 待批 1 完成后实施；完成后回填常量与 L1 |
 | 批 3 输入瘦身 | 条件未触发 | 由批 1 实机数据决定（门槛见 §8） |

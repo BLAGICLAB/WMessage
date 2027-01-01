@@ -1333,6 +1333,7 @@ mod final_selfcheck_verdict_order_tests {
                 final_selfcheck_http: None,
                 on_round: &on_round,
                 turn_status: None,
+                model_timing: None,
                 deliverable_ready: None,
                 repeat_ask: None,
                 session_tools: None,

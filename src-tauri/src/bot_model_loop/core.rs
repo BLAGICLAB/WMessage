@@ -9,8 +9,8 @@ use super::{
     prepare_round, read_sse_stream, reject_text, request_round, rounds_fuse_exit, should_fuse,
     side_selfcheck_verdict, stamp_last_assistant_reasoning, stream_round, user_intent_of,
     with_thinking, wrap_up_exhausted_message, wrap_up_rounds_exhausted, CallGate, FinalizeOutcome,
-    LlmHttp, ModelLoopDeps, RepeatGateState, RequestOutcome, RoundCtx, ToolEvidence, TurnStatus,
-    LLM_RETRY_DELAY, MAX_STREAM_RETRIES,
+    LlmHttp, ModelLoopDeps, ModelTimingEvent, RepeatGateState, RequestOutcome, RoundCtx,
+    ToolEvidence, TurnStatus, LLM_RETRY_DELAY, MAX_STREAM_RETRIES,
 };
 use crate::bot_chat::merge_task_refs_dedup;
 use crate::bot_chat::TaskRef;
@@ -338,6 +338,8 @@ where
     // 上轮 streamed 文本快照：
     // AwaitConfirm/Finish/Fail/Terminate 跳出主循环时，返回 user 已看到的文本
     let mut last_streamed = String::new();
+    // 首个工具调用派发只上报一次计时事件
+    let mut first_tool_reported = false;
     // 回合状态统一收口（见 TurnStatus）。整段循环体跑在 `run_body` 这个 async
     // 块里，外层只负责「出口 → 状态」映射：
     //
@@ -453,6 +455,8 @@ where
             // `continue` 必须回到这里重发，而不是跳到下一轮（下一轮会带着
             // 已推进的轮龄与提示重新规划，把「重试」变成「换了个问题」）。
             let rs = loop {
+                let round_started = std::time::Instant::now();
+                deps.note_timing(ModelTimingEvent::RequestStarted);
                 // 请求段：装配 body → 发请求 → 失败重试/降级（见 request_round）。
                 // 请求侧自己的每条 Err 路径都已收尾技能，这里原样上抛。
                 let resp =
@@ -461,10 +465,14 @@ where
                     {
                         Ok(RequestOutcome::Response(r)) => r,
                         Ok(RequestOutcome::Stopped) => {
+                            deps.note_round_finished(round_started);
                             let hint = skill_finish(false, "用户停止");
                             return Ok((format!("⏹ 已停止{hint}"), collected_refs, msgs));
                         }
-                        Err(e) => return Err(e),
+                        Err(e) => {
+                            deps.note_round_finished(round_started);
+                            return Err(e);
+                        }
                     };
 
                 // 流消费：逐 chunk 解析 SSE → 正文 / 工具调用 / 思考块（见 stream_round）。
@@ -481,29 +489,42 @@ where
                     Ok(sse) => sse,
                     Err(fail) => match handle_stream_failure(fail, &mut stream_retry, stop, deps) {
                         StreamFailureAction::Retry => {
+                            deps.note_round_finished(round_started);
                             tokio::time::sleep(LLM_RETRY_DELAY).await;
                             continue;
                         }
                         StreamFailureAction::Stopped(msg) => {
+                            deps.note_round_finished(round_started);
                             return Ok((msg, collected_refs, msgs));
                         }
-                        StreamFailureAction::Fail(err) => return Err(err),
+                        StreamFailureAction::Fail(err) => {
+                            deps.note_round_finished(round_started);
+                            return Err(err);
+                        }
                     },
                 };
 
                 // 收尾侧：坏块可见化 / token 记账 / 流内错误判定 / 截断防线。
                 // 这里的失败与读侧同一处置：上游瞬时故障且没吐过答复内容 → 重发本轮。
                 match stream_round(sse, deps, expecting_selfcheck, expecting_final_selfcheck) {
-                    Ok(rs) => break rs,
+                    Ok(rs) => {
+                        deps.note_round_finished(round_started);
+                        break rs;
+                    }
                     Err(fail) => match handle_stream_failure(fail, &mut stream_retry, stop, deps) {
                         StreamFailureAction::Retry => {
+                            deps.note_round_finished(round_started);
                             tokio::time::sleep(LLM_RETRY_DELAY).await;
                             continue;
                         }
                         StreamFailureAction::Stopped(msg) => {
+                            deps.note_round_finished(round_started);
                             return Ok((msg, collected_refs, msgs));
                         }
-                        StreamFailureAction::Fail(err) => return Err(err),
+                        StreamFailureAction::Fail(err) => {
+                            deps.note_round_finished(round_started);
+                            return Err(err);
+                        }
                     },
                 }
             };
@@ -660,6 +681,7 @@ where
                 &mut rounds_wrap_up_notified,
                 &user_intent,
                 plan_state.as_deref_mut(),
+                &mut first_tool_reported,
                 deps,
                 stop,
                 round,
@@ -829,6 +851,7 @@ async fn dispatch_round<X, XP, R, RP>(
     rounds_wrap_up_notified: &mut bool,
     user_intent: &str,
     plan_state: Option<&mut crate::bot_plan::PlanState>,
+    first_tool_reported: &mut bool,
     deps: &ModelLoopDeps<'_>,
     stop: &StopGuard,
     round: usize,
@@ -1067,6 +1090,10 @@ where
         }
         // 把 /stop 守卫透传给 execute_tool，run_python 在途可中断；
         // turn + tool_call_id 一并下传，工具审计可按轮回放（见 bot::ToolCallTrace）
+        if !*first_tool_reported {
+            *first_tool_reported = true;
+            deps.note_timing(ModelTimingEvent::FirstTool);
+        }
         let t_tool = std::time::Instant::now();
         // 语音会话的识别文本脱敏值：测试 / 决策仍用原始 args，所有审计与
         // 持久化 / 前端事件面用脱敏后的入参

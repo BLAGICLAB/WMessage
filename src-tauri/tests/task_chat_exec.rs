@@ -192,6 +192,7 @@ async fn run_task_in_chat_full_chain_manual_origin() {
                     let _ = rounds;
                 },
                 turn_status: None,
+                model_timing: None,
                 deliverable_ready: None,
                 repeat_ask: None,
             };

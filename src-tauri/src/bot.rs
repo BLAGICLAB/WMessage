@@ -40,7 +40,7 @@ pub(crate) use crate::bot_chat::{
 pub use crate::bot_model_loop::{
     accumulate_tool_call_delta, catch_model_loop_panic, drain_sse_lines, noop_replan,
     parse_sse_chunk, run_model_loop, run_model_loop_core, shared_llm_client, LlmHttp, LoopTrace,
-    ModelLoopDeps, ToolCallDelta, TurnStatus,
+    ModelLoopDeps, ModelTimingEvent, ToolCallDelta, TurnStatus,
 };
 pub(crate) use crate::bot_ui::{DEFAULT_MAX_NODES, MAX_BATCH_STEPS, MAX_DEPTH_LIMIT};
 // 语音快车道与视觉探针结构请求复用 Anthropic 适配层，族外走门面。

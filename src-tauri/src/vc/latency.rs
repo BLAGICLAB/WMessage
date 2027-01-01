@@ -44,6 +44,10 @@ struct TurnTiming {
     stop_at: Option<Instant>,
     partial_first_ms: Option<u64>,
     partial_count: u32,
+    model_first_ms: Option<u64>,
+    model_ms: u64,
+    first_tool_ms: Option<u64>,
+    llm_calls: u32,
 }
 
 /// 一条延迟记录（诊断与审计共用；字段为耗时毫秒数与结果标签，无敏感内容）
@@ -62,6 +66,10 @@ pub(crate) struct LatencyRecord {
     pub(crate) stop_to_terminal_ms: u64,
     pub(crate) partial_first_ms: u64,
     pub(crate) partial_count: u32,
+    pub(crate) model_first_ms: u64,
+    pub(crate) model_ms: u64,
+    pub(crate) first_tool_ms: u64,
+    pub(crate) llm_calls: u32,
 }
 
 static UTTERANCES: OnceLock<Mutex<HashMap<String, UtteranceTiming>>> = OnceLock::new();
@@ -184,6 +192,10 @@ pub(crate) fn begin_turn(turn_id: &str, utterance_id: &str) {
             stop_at: None,
             partial_first_ms,
             partial_count,
+            model_first_ms: None,
+            model_ms: 0,
+            first_tool_ms: None,
+            llm_calls: 0,
         },
     );
 }
@@ -210,6 +222,49 @@ pub(crate) fn note_context(turn_id: &str, prefetch: &str, age_ms: u64, context_m
         t.prefetch = prefetch.to_string();
         t.prefetch_age_ms = Some(age_ms);
         t.context_ms = Some(context_ms);
+    }
+}
+
+/// 回合模型段起点：绑定时刻优先，未绑定（如提前收尾）回落到终稿时刻
+fn turn_base(timing: &TurnTiming) -> Option<Instant> {
+    timing.bind_at.or(timing.final_at)
+}
+
+/// 首个非 usage 的流内容事件（正文/思考/工具调用起始）：只记首次等待耗时
+pub(crate) fn note_model_first(turn_id: &str) {
+    let now = Instant::now();
+    let mut map = turns().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(t) = map.get_mut(turn_id) {
+        if t.model_first_ms.is_none() {
+            t.model_first_ms = turn_base(t).map(|base| elapsed_ms(base, now));
+        }
+    }
+}
+
+/// 一轮模型请求段累计耗时（含重试轮，不含工具执行与确认等待）
+pub(crate) fn note_model_round(turn_id: &str, ms: u64) {
+    let mut map = turns().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(t) = map.get_mut(turn_id) {
+        t.model_ms = t.model_ms.saturating_add(ms);
+    }
+}
+
+/// 首个工具调用发出：只记首次等待耗时（起点同模型段）
+pub(crate) fn note_first_tool(turn_id: &str) {
+    let now = Instant::now();
+    let mut map = turns().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(t) = map.get_mut(turn_id) {
+        if t.first_tool_ms.is_none() {
+            t.first_tool_ms = turn_base(t).map(|base| elapsed_ms(base, now));
+        }
+    }
+}
+
+/// 实际模型请求轮数计数（每次请求轮 +1）
+pub(crate) fn note_llm_call(turn_id: &str) {
+    let mut map = turns().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(t) = map.get_mut(turn_id) {
+        t.llm_calls = t.llm_calls.saturating_add(1);
     }
 }
 
@@ -243,6 +298,10 @@ fn build_record(timing: &TurnTiming, status: &str, now: Instant) -> LatencyRecor
         stop_to_terminal_ms: timing.stop_at.map(|s| elapsed_ms(s, now)).unwrap_or(0),
         partial_first_ms: timing.partial_first_ms.unwrap_or(0),
         partial_count: timing.partial_count,
+        model_first_ms: timing.model_first_ms.unwrap_or(0),
+        model_ms: timing.model_ms,
+        first_tool_ms: timing.first_tool_ms.unwrap_or(0),
+        llm_calls: timing.llm_calls,
     }
 }
 
@@ -276,6 +335,10 @@ fn audit_latency<R: tauri::Runtime>(app: &AppHandle<R>, rec: &LatencyRecord) {
             ("stop_to_terminal_ms", rec.stop_to_terminal_ms.to_string()),
             ("partial_first_ms", rec.partial_first_ms.to_string()),
             ("partial_count", rec.partial_count.to_string()),
+            ("model_first_ms", rec.model_first_ms.to_string()),
+            ("model_ms", rec.model_ms.to_string()),
+            ("first_tool_ms", rec.first_tool_ms.to_string()),
+            ("llm_calls", rec.llm_calls.to_string()),
         ],
     );
 }
@@ -342,6 +405,10 @@ pub(crate) fn record_dropped_utterance<R: tauri::Runtime>(
         stop_to_terminal_ms: 0,
         partial_first_ms,
         partial_count,
+        model_first_ms: 0,
+        model_ms: 0,
+        first_tool_ms: 0,
+        llm_calls: 0,
     };
     push_record(record.clone());
     audit_latency(app, &record);
@@ -377,6 +444,10 @@ mod tests {
             stop_at: Some(now - Duration::from_millis(120)),
             partial_first_ms: Some(900),
             partial_count: 4,
+            model_first_ms: Some(210),
+            model_ms: 640,
+            first_tool_ms: Some(520),
+            llm_calls: 3,
         };
         let record = build_record(&timing, "stopped", now);
         assert_eq!(record.turn, "turn-1");
@@ -391,6 +462,10 @@ mod tests {
         assert_eq!(record.stop_to_terminal_ms, 120);
         assert_eq!(record.partial_first_ms, 900);
         assert_eq!(record.partial_count, 4);
+        assert_eq!(record.model_first_ms, 210);
+        assert_eq!(record.model_ms, 640);
+        assert_eq!(record.first_tool_ms, 520);
+        assert_eq!(record.llm_calls, 3);
 
         let json = serde_json::to_value(&record).expect("序列化");
         let obj = json.as_object().expect("对象");
@@ -407,6 +482,10 @@ mod tests {
             "stopToTerminalMs",
             "partialFirstMs",
             "partialCount",
+            "modelFirstMs",
+            "modelMs",
+            "firstToolMs",
+            "llmCalls",
         ] {
             assert!(obj.contains_key(key), "延迟记录必须包含字段 {key}");
         }
@@ -438,6 +517,10 @@ mod tests {
                     stop_to_terminal_ms: 0,
                     partial_first_ms: 0,
                     partial_count: 0,
+                    model_first_ms: 0,
+                    model_ms: 0,
+                    first_tool_ms: 0,
+                    llm_calls: 0,
                 },
             );
         }
@@ -448,6 +531,7 @@ mod tests {
 
     #[test]
     fn utterance_timing_tracks_partials_endpoint_and_final() {
+        let _tracker = crate::voice::tracker_test_lock();
         let uid = format!("u-latency-{}", std::process::id());
         let tid = format!("t-latency-{}", std::process::id());
         on_speech_start(&uid);
@@ -503,6 +587,10 @@ mod tests {
             "\"stop_to_terminal_ms\"",
             "\"partial_first_ms\"",
             "\"partial_count\"",
+            "\"model_first_ms\"",
+            "\"model_ms\"",
+            "\"first_tool_ms\"",
+            "\"llm_calls\"",
             "\"vc.latency\"",
         ] {
             assert!(body.contains(key), "vc.latency 审计必须输出字段 {key}");
@@ -524,6 +612,7 @@ mod tests {
 
     #[test]
     fn finish_turn_writes_audit_and_dropped_utterance_is_recorded() {
+        let _tracker = crate::voice::tracker_test_lock();
         let app = tauri::test::mock_app();
         let handle = app.handle().clone();
         let turn = format!("t-latency-audit-{}", std::process::id());
@@ -535,6 +624,10 @@ mod tests {
         begin_turn(&turn, &utterance);
         note_bind(&turn, "sess-audit");
         note_context(&turn, "hit", 250, 30);
+        note_llm_call(&turn);
+        note_model_round(&turn, 42);
+        note_model_first(&turn);
+        note_first_tool(&turn);
         note_stop_request(Some("sess-audit"));
         finish_turn(&handle, &turn, "stopped");
         let log = std::fs::read_to_string(crate::db::data_dir(&handle).join("bot.log"))
@@ -546,12 +639,21 @@ mod tests {
                 && log.contains("hit"),
             "回合结束必须写 vc.latency 审计：{log}"
         );
+        assert!(
+            log.contains("model_first_ms=")
+                && log.contains("model_ms=42")
+                && log.contains("first_tool_ms=")
+                && log.contains("llm_calls=1"),
+            "vc.latency 审计必须输出模型段字段：{log}"
+        );
         let found: Vec<_> = recent().into_iter().filter(|r| r.turn == turn).collect();
         assert_eq!(found.len(), 1, "一轮结束只写一条延迟记录");
         assert_eq!(found[0].status, "stopped");
         assert_eq!(found[0].prefetch, "hit");
         assert_eq!(found[0].prefetch_age_ms, 250);
         assert_eq!(found[0].context_ms, 30);
+        assert_eq!(found[0].llm_calls, 1);
+        assert_eq!(found[0].model_ms, 42);
         assert!(found[0].endpoint_to_final_ms >= 5);
         // 同一回合重复收尾幂等：不重复写缓冲/审计
         finish_turn(&handle, &turn, "completed");
@@ -570,12 +672,122 @@ mod tests {
         let found = recent()
             .into_iter()
             .find(|r| r.status == "timeout" && r.turn.is_empty());
-        assert!(found.is_some(), "被丢弃句必须写入延迟记录（turn 为空）");
+        let dropped_rec = found.expect("被丢弃句必须写入延迟记录（turn 为空）");
+        assert_eq!(dropped_rec.model_first_ms, 0);
+        assert_eq!(dropped_rec.model_ms, 0);
+        assert_eq!(dropped_rec.first_tool_ms, 0);
+        assert_eq!(dropped_rec.llm_calls, 0);
         let log = std::fs::read_to_string(crate::db::data_dir(&handle).join("bot.log"))
             .unwrap_or_default();
         assert!(
             log.contains("vc.latency") && log.contains("timeout"),
             "被丢弃句也必须写 vc.latency 审计"
         );
+    }
+
+    #[test]
+    fn model_timing_notes_default_to_zero_and_first_wins() {
+        let _tracker = crate::voice::tracker_test_lock();
+        let uid = format!("u-latency-model-{}", std::process::id());
+        let tid = format!("t-latency-model-{}", std::process::id());
+        on_speech_start(&uid);
+        mark_endpoint(&uid);
+        mark_final(&uid);
+        begin_turn(&tid, &uid);
+        let empty = build_record(
+            turns()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tid)
+                .expect("回合记录必须建立"),
+            "completed",
+            Instant::now(),
+        );
+        assert_eq!(empty.model_first_ms, 0);
+        assert_eq!(empty.model_ms, 0);
+        assert_eq!(empty.first_tool_ms, 0);
+        assert_eq!(empty.llm_calls, 0);
+
+        note_bind(&tid, "sess-model");
+        std::thread::sleep(Duration::from_millis(5));
+        note_model_first(&tid);
+        let first_snapshot = turns()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&tid)
+            .and_then(|t| t.model_first_ms)
+            .expect("首次模型输出必须记下");
+        note_llm_call(&tid);
+        note_model_round(&tid, 40);
+        note_first_tool(&tid);
+        std::thread::sleep(Duration::from_millis(5));
+        note_model_first(&tid);
+        note_first_tool(&tid);
+        note_llm_call(&tid);
+        note_model_round(&tid, 15);
+
+        let record = build_record(
+            turns()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tid)
+                .expect("回合记录仍在"),
+            "completed",
+            Instant::now(),
+        );
+        assert!(
+            first_snapshot >= 5,
+            "model_first_ms 应相对绑定时刻计时：{first_snapshot}"
+        );
+        assert_eq!(
+            record.model_first_ms, first_snapshot,
+            "重复首输出只保留首次"
+        );
+        assert!(
+            record.first_tool_ms >= record.model_first_ms,
+            "首个工具调用不早于首个输出"
+        );
+        assert_eq!(record.model_ms, 55, "多轮请求段累计");
+        assert_eq!(record.llm_calls, 2, "请求轮数按次累加");
+        turns()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&tid);
+    }
+
+    #[test]
+    fn model_first_falls_back_to_final_when_unbound_and_unknown_turn_is_noop() {
+        let _tracker = crate::voice::tracker_test_lock();
+        let uid = format!("u-latency-unbound-{}", std::process::id());
+        let tid = format!("t-latency-unbound-{}", std::process::id());
+        on_speech_start(&uid);
+        mark_endpoint(&uid);
+        std::thread::sleep(Duration::from_millis(3));
+        mark_final(&uid);
+        begin_turn(&tid, &uid);
+        std::thread::sleep(Duration::from_millis(3));
+        note_model_first(&tid);
+        let record = build_record(
+            turns()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tid)
+                .expect("回合记录仍在"),
+            "completed",
+            Instant::now(),
+        );
+        assert!(
+            record.model_first_ms >= 3,
+            "未绑定时以终稿时刻为起点：{}",
+            record.model_first_ms
+        );
+        note_model_first("no-such-turn");
+        note_model_round("no-such-turn", 10);
+        note_first_tool("no-such-turn");
+        note_llm_call("no-such-turn");
+        turns()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&tid);
     }
 }

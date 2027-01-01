@@ -4,7 +4,8 @@
 
 use super::{
     accumulate_tool_call_delta, drain_sse_lines, feed_think, merge_stream_usage, parse_sse_chunk,
-    unparsable_sse_payload, LlmHttp, ModelLoopDeps, StreamError, TokenUsage, MAX_TOOL_CALL_INDEX,
+    unparsable_sse_payload, LlmHttp, ModelLoopDeps, ModelTimingEvent, StreamError, TokenUsage,
+    MAX_TOOL_CALL_INDEX,
 };
 use crate::bot_slash::StopGuard;
 use crate::error::{err_chain, CommandError};
@@ -47,6 +48,8 @@ pub(crate) struct SseStream {
     pub(crate) emitted_body: bool,
     /// 用户在流中叫停
     pub(crate) stopped: bool,
+    /// 本轮读流阶段是否已上报过首个内容事件（供收尾侧冲刷补报去重）
+    pub(crate) first_output_reported: bool,
 }
 
 /// 一轮流消费后的产出。
@@ -400,6 +403,23 @@ impl StreamState {
     }
 }
 
+/// 首个内容事件上报去重：正文 / 思考 / 工具调用起始每次读流只触发一次
+fn note_first_output(
+    reported: &std::sync::atomic::AtomicBool,
+    timing: Option<&(dyn Fn(ModelTimingEvent) + Send + Sync)>,
+    event: &str,
+) {
+    if matches!(
+        event,
+        "bot-chat-delta" | "bot-think-delta" | "bot-tool" | "bot-tool-name"
+    ) && !reported.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        if let Some(cb) = timing {
+            cb(ModelTimingEvent::FirstOutput);
+        }
+    }
+}
+
 /// 流消费（读侧）：逐 chunk 收 SSE 行 → 解析成正文 / 工具调用 / 思考块。
 ///
 /// 覆盖：SSE 行解析（两协议）· think 拆分 · 工具调用累积 · 流完整性标记
@@ -418,11 +438,14 @@ pub(crate) async fn read_sse_stream(
 ) -> Result<SseStream, StreamFailure> {
     let emit_raw = deps.emit;
     let audit = deps.audit;
+    let timing = deps.model_timing;
     // 「本轮是否已向前端吐过答复内容」：正文、工具折叠行算，思考段不算——
     // 思考是过程不是答复正文，只吐过思考时重发本轮不算重复内容
     // （重发前 core 发 `bot-turn-restart` 清场）。
     // 用原子量而非 Cell：读侧 future 要跨线程（Send），Cell 不满足 Sync
     let emitted_body = std::sync::atomic::AtomicBool::new(false);
+    // 首个内容事件（正文 / 思考 / 工具调用起始）每次读流只上报一次
+    let first_output = std::sync::atomic::AtomicBool::new(false);
     // 出口闭包就叫 emit：事件出口靠这个名字被一致性对拍认出来（前端 listen
     // 的每一件都得在 Rust 侧找得到 emit），改名会让门禁以为没人发这些事件
     let emit = |ev: &str, payload: serde_json::Value| {
@@ -439,6 +462,7 @@ pub(crate) async fn read_sse_stream(
         if stop.stopped() {
             return;
         }
+        note_first_output(&first_output, timing, ev);
         if matches!(ev, "bot-chat-delta" | "bot-tool" | "bot-tool-name") {
             emitted_body.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -650,6 +674,7 @@ pub(crate) async fn read_sse_stream(
     // 或模型没开思考）。随本轮的 assistant 消息入历史，回传时原样发回。
     let thinking_blocks = state.thinking_collector.blocks();
     let emitted_body = emitted_body.load(std::sync::atomic::Ordering::Relaxed);
+    let first_output_reported = first_output.load(std::sync::atomic::Ordering::Relaxed);
     Ok(SseStream {
         final_text: state.final_text,
         tool_calls: state.tool_calls,
@@ -665,6 +690,7 @@ pub(crate) async fn read_sse_stream(
         stream_error,
         emitted_body,
         stopped,
+        first_output_reported,
     })
 }
 
@@ -696,6 +722,7 @@ pub(crate) fn stream_round(
         stream_error,
         emitted_body,
         stopped,
+        first_output_reported,
     } = sse;
 
     // 坏块可见化：整条流一条（逐块发会被脏网关刷屏），带首条样本供对拍
@@ -772,6 +799,10 @@ pub(crate) fn stream_round(
         .replace("<think>", "")
         .replace("</think>", "");
     if !tail.is_empty() {
+        let emits_tail = think_mode || (!expecting_selfcheck && !expecting_final_selfcheck);
+        if emits_tail && !first_output_reported {
+            deps.note_timing(ModelTimingEvent::FirstOutput);
+        }
         if think_mode {
             emit("bot-think-delta", serde_json::json!({ "text": tail }));
         } else {
