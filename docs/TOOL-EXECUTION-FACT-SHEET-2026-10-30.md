@@ -304,7 +304,8 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   `images` / `inline_images` 并追加降级说明与审计 `tool_image.skip`（detail 以
   `vision_fallback：` 开头）。
 - **工具附图循环裁剪与语音入参脱敏**（2026-12-25，`bot_model_loop/core.rs` /
-  `bot/dispatch.rs`）：模型循环内工具附图消息只保留最近 2 条（`MAX_LOOP_TOOL_IMAGE_MESSAGES`），
+  `bot/dispatch.rs`）：模型循环内工具附图消息聊天档只保留最近 2 条（`MAX_LOOP_TOOL_IMAGE_MESSAGES`）、
+  语音档只保留最近 1 条（`VOICE_MAX_LOOP_TOOL_IMAGE_MESSAGES`，`tool_image_keep_for(profile)` 按档案取），
   更早的替换为「〔较早的工具截图已省略，避免重复发送〕」纯文本占位，历史用户附件不受影响；
   路径图超过单张 3 MiB 且文件 ≤32 MiB（`TOOL_IMAGE_READ_LIMIT_BYTES`）时经
   `bot_chat/media.rs::tool_image_part_from_file` 用 `scale_png_within_budget` 缩到宽 ≤1280 且

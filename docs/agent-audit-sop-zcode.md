@@ -187,7 +187,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1097 | `effective_tools` 交集收窄；配置档落盘 |
 | 内置 onion 档 | `src-tauri/resources/onions/{probe,validator,writereditor}.yaml` | — | `allowed` 是**收窄**清单 |
-| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1463 | 轮次推进、工具循环、工具结果附图编码（路径图/内存 PNG；语音档 screenshot 走语音截图预算） |
+| 模型主循环 | `src-tauri/src/bot_model_loop/core.rs` | 1473 | 轮次推进、工具循环、工具结果附图编码（路径图/内存 PNG；语音档 screenshot 走语音截图预算、附图保留 1 条） |
 | 幻觉守卫 | `src-tauri/src/bot_model_loop/guard.rs` | 722 | 自检、证据收集、判决 |
 | 证据层 | `src-tauri/src/bot_model_loop/evidence.rs` | 324 | `number_sourced` 数值溯源 |
 | 熔断 | `src-tauri/src/bot_model_loop/fuse.rs` | 163 | 收尾窗判定、轮数熔断 |

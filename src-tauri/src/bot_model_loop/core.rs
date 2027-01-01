@@ -27,6 +27,17 @@ const TOOL_IMAGE_OMITTED: &str = "〔较早的工具截图已省略，避免重�
 /// 本轮模型循环里最多保留的最近工具截图消息数：旧图替换成占位文本，
 /// 防止多轮动作截图在后续轮次反复重发导致 token/成本线性膨胀
 const MAX_LOOP_TOOL_IMAGE_MESSAGES: usize = 2;
+/// 语音档只保留最近 1 条工具附图：语音短回合减少旧截图重复入模
+const VOICE_MAX_LOOP_TOOL_IMAGE_MESSAGES: usize = 1;
+
+/// 本轮工具附图保留条数：语音档 1 条，聊天档 2 条。
+pub(super) fn tool_image_keep_for(profile: crate::bot::agent_profile::AgentProfile) -> usize {
+    if profile.is_voice() {
+        VOICE_MAX_LOOP_TOOL_IMAGE_MESSAGES
+    } else {
+        MAX_LOOP_TOOL_IMAGE_MESSAGES
+    }
+}
 
 /// 该消息是否是本轮模型循环注入的工具截图消息（role=user + 固定系统附图
 /// 首段 + 图片块）；聊天历史用户附件不会命中固定首段
@@ -1291,8 +1302,8 @@ where
         // OpenAI 协议 tool 消息只收文本，「工具后追加带图 user 消息」是官方视觉
         // 示例同款；Anthropic 转换器会把 [tool, user(图)] 合并成单条 user
         // [tool_result, image]（官方 tool_result 附图形态，满足严格交替）。
-        // 图片消息会在后续轮次反复重发：只保留最近 MAX_LOOP_TOOL_IMAGE_MESSAGES
-        // 条工具截图（旧图替换成占位文本），避免多轮动作截图让成本线性膨胀；
+        // 图片消息会在后续轮次反复重发：只保留最近 1~2 条工具截图（语音档 1、
+        // 聊天档 2；旧图替换成占位文本），避免多轮动作截图让成本线性膨胀；
         // 历史里用户自带的图片附件不受影响。
         let inline_count = tool_outcome
             .inline_images
@@ -1300,9 +1311,8 @@ where
             .map(|v| v.len())
             .unwrap_or(0);
         if !tool_outcome.images.is_empty() || inline_count > 0 {
-            let voice_screenshot = name == "screenshot"
-                && crate::bot::agent_profile::AgentProfile::for_session(stop.session_id())
-                    .is_voice();
+            let profile = crate::bot::agent_profile::AgentProfile::for_session(stop.session_id());
+            let voice_screenshot = profile.is_voice() && name == "screenshot";
             let mut parts = vec![serde_json::json!({
                 "type": "text",
                 "text": TOOL_IMAGE_NOTE,
@@ -1336,7 +1346,7 @@ where
             }
             if attached > 0 {
                 msgs.push(serde_json::json!({ "role": "user", "content": parts }));
-                prune_old_tool_images(msgs, MAX_LOOP_TOOL_IMAGE_MESSAGES);
+                prune_old_tool_images(msgs, tool_image_keep_for(profile));
             }
         }
     }

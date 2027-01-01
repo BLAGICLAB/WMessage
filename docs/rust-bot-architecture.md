@@ -177,9 +177,9 @@ src-tauri/src/
 │                        （TOOLS schema 已移出，见 bot/registry.rs）
 │   ├── bot_model_loop/stream.rs (435)   SSE 解析层：parse_sse_chunk / feed_think（思考块拆分）/
 │   │                                    tool_call 增量累积 / token usage 归一
-│   ├── bot_model_loop/core.rs (1463)     核心循环：run_model_loop_core（可注入 mock）+
+│   ├── bot_model_loop/core.rs (1473)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images，
-│   │                                    语音档 screenshot 路径图走更紧的语音截图预算）；
+│   │                                    语音档 screenshot 路径图走更紧的语音截图预算；语音档工具附图保留 1 条、聊天档 2 条）；
 │   │                                    每轮请求开始/结束成对上报 ModelTimingEvent，首个真实 tool.call 前报 FirstTool 一次
 │   ├── bot_model_loop/shell.rs (1199)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型；
@@ -207,7 +207,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/guard.rs (1498)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
-│   ├── bot_model_loop/tests/tool_window.rs (360) 轮内工具结果滑动窗与工具图片编码测试（含语音档 screenshot 附图预算）
+│   ├── bot_model_loop/tests/tool_window.rs (408) 轮内工具结果滑动窗与工具图片编码测试（含语音档 screenshot 附图预算与附图保留条数）
 │   ├── bot_model_loop/tests/fail_hint.rs (58)   工具失败「换策略」提示按工具分流的单测
 │   ├── bot_model_loop/tests/intent.rs (113)  侧调自检测试（路由阈值两态 / 用户意图抽取）
 │   ├── bot_model_loop/tests/sse.rs (432)    读流层测试（叫停后不推流 / 正文照旧记账 / FirstOutput 仅报一次含尾部补发、空流不补报）

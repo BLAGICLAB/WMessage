@@ -321,6 +321,54 @@ fn core_wires_voice_screenshot_budget() {
     }
 }
 
+/// 语音档只保留最近 1 条工具附图、聊天档仍保留 2 条；裁剪口径按 profile 分流。
+#[test]
+fn voice_profile_keeps_only_latest_tool_image() {
+    use crate::bot::agent_profile::AgentProfile;
+    assert_eq!(
+        crate::bot_model_loop::core::tool_image_keep_for(AgentProfile::Chat),
+        2
+    );
+    assert_eq!(
+        crate::bot_model_loop::core::tool_image_keep_for(AgentProfile::Voice),
+        1
+    );
+    let tool_image = || {
+        serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": TOOL_IMAGE_NOTE},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,TOOL"}}
+            ]
+        })
+    };
+    let mut msgs = vec![tool_image(), tool_image()];
+    prune_old_tool_images(
+        &mut msgs,
+        crate::bot_model_loop::core::tool_image_keep_for(AgentProfile::Voice),
+    );
+    assert_eq!(
+        msgs[0]["content"], "〔较早的工具截图已省略，避免重复发送〕",
+        "语音档较早附图换成占位文本"
+    );
+    assert!(msgs[1]["content"].is_array(), "语音档最近 1 张保留");
+}
+
+/// 语音档附图保留条数按会话 profile 接入裁剪调用点。
+#[test]
+fn core_wires_voice_tool_image_retention() {
+    let core = super::prod_file_with("fn tool_image_keep_for");
+    for needle in [
+        "prune_old_tool_images(msgs, tool_image_keep_for(profile))",
+        "AgentProfile::for_session(stop.session_id())",
+    ] {
+        assert!(
+            core.contains(needle),
+            "core.rs 缺语音档附图保留条数接线：{needle}"
+        );
+    }
+}
+
 /// 轮内工具截图裁剪：只保留最近 N 条工具附图消息，旧图换成占位文本；
 /// 聊天历史用户自带的图片附件不得被误裁。
 #[test]
