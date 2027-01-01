@@ -161,6 +161,34 @@ pub fn resolve_temperature(config: Option<f64>, entry: Option<f64>) -> Option<f6
     config.or(entry)
 }
 
+/// 执行档的推理强度：语音档固定关闭（压过调用方覆盖），聊天档沿用调用方
+/// 覆盖或后台默认档——聊天档语义零变化。
+fn resolve_effort_level(
+    profile: crate::bot::agent_profile::AgentProfile,
+    reasoning_override: Option<&str>,
+) -> crate::bot::reasoning::EffortLevel {
+    if profile.is_voice() {
+        crate::bot::reasoning::EffortLevel::Off
+    } else {
+        crate::bot::reasoning::EffortLevel::from_cfg(
+            reasoning_override.or(Some(crate::bot::reasoning::EffortLevel::DEFAULT_EFFORT)),
+        )
+    }
+}
+
+/// 执行档的输出上限：语音档只收紧到 `VOICE_MAX_TOKENS`（条目更小保留条目值），
+/// 聊天档原样返回。
+fn resolve_profile_max_tokens(
+    profile: crate::bot::agent_profile::AgentProfile,
+    entry_max_tokens: u32,
+) -> u32 {
+    if profile.is_voice() {
+        entry_max_tokens.min(crate::bot::constants::VOICE_MAX_TOKENS)
+    } else {
+        entry_max_tokens
+    }
+}
+
 // 主循环本体：入口装配（deps / 出口分流）+ 轮次循环 + 每轮七类钩子接线。
 // 长度本身就是这些接线堆在一起的结果，拆函数会把「钩子相对答案定稿的位置」
 // 这条不变量摊散到多个文件里——而那正是上面 post_turn_layer_tests 要守的。
@@ -341,28 +369,28 @@ pub async fn run_model_loop(
         Some(r) => (r.base_url.clone(), r.model.clone()),
         None => (cfg.base_url.clone(), cfg.model.clone()),
     };
+    // 语音档的推理强度与输出上限只在这里统一生效：固定 off 压过调用方覆盖，
+    // max_tokens 只收紧；聊天档原样沿用调用方参数与条目配置。
+    let effort_level = resolve_effort_level(profile, reasoning_override.as_deref());
+    let profile_max_tokens = resolve_profile_max_tokens(profile, inference.max_tokens);
     let http = LlmHttp {
         client,
         base_url,
         api_key,
         model,
         provider,
-        max_tokens: inference.max_tokens,
+        max_tokens: profile_max_tokens,
         temperature: resolve_temperature(temperature_override, inference.temperature),
         top_p: inference.top_p,
         system_prompt: inference.system_prompt,
-        // 推理强度：覆盖优先于后台默认；抽象档位按模型族映射到线上参数。
-        // budget < max_tokens 夹紧用的就是条目覆盖后的 max_tokens
+        // 推理强度：抽象档位按模型族映射到线上参数（语音档固定 off）。
+        // budget < max_tokens 夹紧用的是收紧后的上限
         //（缺省档 "medium" 与 reasoning.rs 解析兜底同源，SPEC 公示为后台默认档）
         reasoning: crate::bot::reasoning::resolve(
             provider,
             &model_for_reasoning,
-            crate::bot::reasoning::EffortLevel::from_cfg(
-                reasoning_override
-                    .as_deref()
-                    .or(Some(crate::bot::reasoning::EffortLevel::DEFAULT_EFFORT)),
-            ),
-            inference.max_tokens,
+            effort_level,
+            profile_max_tokens,
         ),
     };
     // 会话隔离：流式事件（bot-chat-delta 等）只由交互实例广播；
@@ -903,6 +931,7 @@ mod voice_timing_tests {
 
     #[test]
     fn voice_callback_records_model_timing_into_latency_turn() {
+        let _tracker = crate::voice::tracker_test_lock();
         let uid = format!("u-shell-timing-{}", std::process::id());
         let tid = format!("t-shell-timing-{}", std::process::id());
         crate::vc::latency::on_speech_start(&uid);
@@ -955,6 +984,216 @@ mod voice_timing_tests {
         assert!(
             setup.contains(concat!("voice_timing_", "for(")),
             "计时回调必须经 voice_timing_for 装配：{setup}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod voice_profile_tests {
+    use super::*;
+    use crate::bot::agent_profile::AgentProfile;
+    use crate::bot::config::types::ApiProvider;
+    use crate::bot::reasoning::{resolve, EffortLevel, ReasoningWire};
+
+    fn wire(
+        profile: AgentProfile,
+        provider: ApiProvider,
+        model: &str,
+        override_effort: Option<&str>,
+    ) -> ReasoningWire {
+        let level = resolve_effort_level(profile, override_effort);
+        let max_tokens =
+            resolve_profile_max_tokens(profile, crate::bot::constants::MAX_TOKENS_DEFAULT);
+        resolve(provider, model, level, max_tokens)
+    }
+
+    /// 语音档固定 off：五族 wire 与设计预期一致（未知族仍 None）
+    #[test]
+    fn voice_profile_forces_off_effort_across_model_families() {
+        let openai = ApiProvider::Openai;
+        let anthropic = ApiProvider::Anthropic;
+        assert_eq!(
+            wire(AgentProfile::Voice, openai, "glm-4.6", Some("high")),
+            ReasoningWire::GlmThinking(false)
+        );
+        assert_eq!(
+            wire(AgentProfile::Voice, openai, "glm-5.3-flash", Some("high")),
+            ReasoningWire::None
+        );
+        assert_eq!(
+            wire(AgentProfile::Voice, openai, "gpt-5", Some("high")),
+            ReasoningWire::OpenAiEffort("minimal".into())
+        );
+        assert_eq!(
+            wire(
+                AgentProfile::Voice,
+                anthropic,
+                "claude-sonnet-4-5",
+                Some("high")
+            ),
+            ReasoningWire::None
+        );
+        assert_eq!(
+            wire(AgentProfile::Voice, openai, "deepseek-flash", Some("high")),
+            ReasoningWire::None
+        );
+    }
+
+    /// 语音档忽略调用方覆盖（含非法值）；聊天档沿用覆盖，缺省仍为 medium
+    #[test]
+    fn voice_effort_ignores_override_and_chat_keeps_override_or_default() {
+        for input in [
+            None,
+            Some("off"),
+            Some("low"),
+            Some("medium"),
+            Some("high"),
+            Some("垃圾值"),
+        ] {
+            assert_eq!(
+                resolve_effort_level(AgentProfile::Voice, input),
+                EffortLevel::Off,
+                "语音档必须固定 off：{input:?}"
+            );
+        }
+        assert_eq!(
+            resolve_effort_level(AgentProfile::Chat, None),
+            EffortLevel::Medium
+        );
+        assert_eq!(
+            resolve_effort_level(AgentProfile::Chat, Some("high")),
+            EffortLevel::High
+        );
+        assert_eq!(
+            resolve_effort_level(AgentProfile::Chat, Some("off")),
+            EffortLevel::Off
+        );
+        assert_eq!(
+            resolve_effort_level(AgentProfile::Chat, Some("垃圾值")),
+            EffortLevel::Medium
+        );
+    }
+
+    /// 聊天档同参数 wire 不变（默认 medium），显式覆盖仍照常生效
+    #[test]
+    fn chat_profile_wire_is_unchanged_for_same_inputs() {
+        let openai = ApiProvider::Openai;
+        let anthropic = ApiProvider::Anthropic;
+        assert_eq!(
+            wire(AgentProfile::Chat, openai, "glm-4.6", None),
+            ReasoningWire::GlmThinking(true)
+        );
+        assert_eq!(
+            wire(AgentProfile::Chat, openai, "glm-5.3-flash", None),
+            ReasoningWire::OpenAiEffort("high".into())
+        );
+        assert_eq!(
+            wire(AgentProfile::Chat, openai, "gpt-5", None),
+            ReasoningWire::OpenAiEffort("medium".into())
+        );
+        assert_eq!(
+            wire(AgentProfile::Chat, anthropic, "claude-sonnet-4-5", None),
+            ReasoningWire::AnthropicBudget(4096)
+        );
+        assert_eq!(
+            wire(AgentProfile::Chat, openai, "deepseek-flash", None),
+            ReasoningWire::None
+        );
+        assert_eq!(
+            wire(AgentProfile::Chat, openai, "glm-4.6", Some("off")),
+            ReasoningWire::GlmThinking(false)
+        );
+    }
+
+    /// 语音档只收紧 max_tokens（条目更小保留）；聊天档 4096/1024/默认都不变
+    #[test]
+    fn voice_max_tokens_only_tightens_and_chat_is_untouched() {
+        assert_eq!(crate::bot::constants::VOICE_MAX_TOKENS, 2048);
+        assert_eq!(resolve_profile_max_tokens(AgentProfile::Voice, 4096), 2048);
+        assert_eq!(resolve_profile_max_tokens(AgentProfile::Voice, 1024), 1024);
+        assert_eq!(
+            resolve_profile_max_tokens(
+                AgentProfile::Voice,
+                crate::bot::constants::MAX_TOKENS_DEFAULT
+            ),
+            2048
+        );
+        assert_eq!(resolve_profile_max_tokens(AgentProfile::Chat, 4096), 4096);
+        assert_eq!(resolve_profile_max_tokens(AgentProfile::Chat, 1024), 1024);
+        assert_eq!(
+            resolve_profile_max_tokens(
+                AgentProfile::Chat,
+                crate::bot::constants::MAX_TOKENS_DEFAULT
+            ),
+            crate::bot::constants::MAX_TOKENS_DEFAULT
+        );
+    }
+
+    /// 源码守卫：off 与 clamp 必须写在 shell.rs 且受 profile.is_voice() 门控
+    #[test]
+    fn voice_off_and_clamp_are_gated_in_shell() {
+        let src = include_str!("shell.rs");
+        let prod = src.split("#[cfg(test)]").next().expect("生产段存在");
+        let effort = prod
+            .split("fn resolve_effort_level(")
+            .nth(1)
+            .and_then(|s| s.split("\n}").next())
+            .expect("resolve_effort_level 必须存在");
+        assert!(
+            effort.contains(concat!("profile.is_", "voice()")),
+            "语音档门控必须写在 resolve_effort_level：{effort}"
+        );
+        assert!(
+            effort.contains(concat!("EffortLevel::", "Off")),
+            "语音档必须固定 Off：{effort}"
+        );
+        let clamp = prod
+            .split("fn resolve_profile_max_tokens(")
+            .nth(1)
+            .and_then(|s| s.split("\n}").next())
+            .expect("resolve_profile_max_tokens 必须存在");
+        assert!(
+            clamp.contains(concat!("profile.is_", "voice()")),
+            "语音档门控必须写在 resolve_profile_max_tokens：{clamp}"
+        );
+        assert!(
+            clamp.contains(concat!("VOICE_MAX_", "TOKENS")),
+            "clamp 必须引用 VOICE_MAX_TOKENS：{clamp}"
+        );
+        let assembly = prod
+            .split("let effort_level =")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .expect("壳层必须装配 effort_level");
+        assert!(
+            assembly.contains("resolve_effort_level(profile"),
+            "壳层必须用 profile 解析推理档：{assembly}"
+        );
+        let tokens = prod
+            .split("let profile_max_tokens =")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .expect("壳层必须装配 profile_max_tokens");
+        assert!(
+            tokens.contains("resolve_profile_max_tokens(profile"),
+            "壳层必须用 profile 收紧输出上限：{tokens}"
+        );
+        let http_block = prod
+            .split("let http = LlmHttp {")
+            .nth(1)
+            .and_then(|s| s.split("};").next())
+            .expect("LlmHttp 装配块必须存在");
+        assert!(
+            http_block.contains("max_tokens: profile_max_tokens"),
+            "LlmHttp 必须使用收紧后的上限：{http_block}"
+        );
+        assert!(
+            http_block.contains("effort_level,"),
+            "推理档解析必须传入 resolve：{http_block}"
+        );
+        assert!(
+            http_block.matches("profile_max_tokens").count() >= 2,
+            "推理档夹紧也必须使用收紧后的上限：{http_block}"
         );
     }
 }

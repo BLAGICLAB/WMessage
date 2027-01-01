@@ -392,4 +392,41 @@ mod stop_emit_gate_tests {
             .iter()
             .any(|e| e == "bot-chat-delta"));
     }
+
+    /// 空流（无正文也无尾部冲刷）不得补报 FirstOutput：model_first_ms 保持缺省 0
+    #[tokio::test]
+    async fn empty_stream_does_not_report_first_output() {
+        let app = tauri::test::mock_app();
+        let stop = StopGuard::new(app.handle(), true, Some("s1".to_string()));
+        let chunk = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                     data: [DONE]\n\n";
+        let resp = mock_response(chunk);
+        let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = emitted.clone();
+        let emit = move |ev: &str, _: serde_json::Value| {
+            sink.lock().expect("锁不该中毒").push(ev.to_string());
+        };
+        let audit =
+            |_: crate::audit::AuditLevel, _: &'static str, _: Vec<(&'static str, String)>| {};
+        let events: Arc<Mutex<Vec<ModelTimingEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let timing = move |ev: ModelTimingEvent| {
+            seen.lock().expect("锁不该中毒").push(ev);
+        };
+        let deps = deps_with_timing(&emit, &audit, Some(&timing));
+        let sse = match read_sse_stream(&llm_http(), resp, &stop, &deps, false, false).await {
+            Ok(s) => s,
+            Err(f) => panic!("空流读取不该失败：{}", f.err),
+        };
+        assert!(!sse.first_output_reported);
+        let round = match stream_round(sse, &deps, false, false) {
+            Ok(r) => r,
+            Err(f) => panic!("空流收尾不该失败：{}", f.err),
+        };
+        assert!(round.final_text.is_empty());
+        assert!(
+            events.lock().expect("锁不该中毒").is_empty(),
+            "无内容事件且无尾部冲刷时不得上报 FirstOutput"
+        );
+    }
 }

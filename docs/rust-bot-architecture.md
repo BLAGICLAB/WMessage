@@ -179,10 +179,11 @@ src-tauri/src/
 │   ├── bot_model_loop/core.rs (1455)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）；
 │   │                                    每轮请求开始/结束成对上报 ModelTimingEvent，首个真实 tool.call 前报 FirstTool 一次
-│   ├── bot_model_loop/shell.rs (960)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
+│   ├── bot_model_loop/shell.rs (1199)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型；
 │   │                                    语音调用 ensure_voice_browser_tools_known 只发现内置 MCP；
-│   │                                    仅活动语音回合装配 ModelTimingEvent 回调写入 vc::latency，聊天回合回调为 None）
+│   │                                    仅活动语音回合装配 ModelTimingEvent 回调写入 vc::latency，聊天回合回调为 None；
+│   │                                    语音档固定推理档 off、max_tokens 收紧到 VOICE_MAX_TOKENS，聊天档原样）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (902)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误 /
 │   │                                    读流首个内容事件报 FirstOutput 一次（stream_round 尾部冲刷补报）
@@ -207,7 +208,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/tool_window.rs (305) 轮内工具结果滑动窗与工具图片编码测试
 │   ├── bot_model_loop/tests/fail_hint.rs (58)   工具失败「换策略」提示按工具分流的单测
 │   ├── bot_model_loop/tests/intent.rs (113)  侧调自检测试（路由阈值两态 / 用户意图抽取）
-│   ├── bot_model_loop/tests/sse.rs (395)    读流层测试（叫停后不推流 / 正文照旧记账 / FirstOutput 仅报一次含尾部补发）
+│   ├── bot_model_loop/tests/sse.rs (432)    读流层测试（叫停后不推流 / 正文照旧记账 / FirstOutput 仅报一次含尾部补发、空流不补报）
 │   ├── bot_model_loop/tests/repeat_gate.rs (248) 重复闸测试（指纹连击 / 第 3 次拦截 / 转问三态 /
 │   │                                    豁免表 / 与收尾窗叠加）
 ├── bot.rs (217)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
@@ -227,7 +228,8 @@ src-tauri/src/
 │                        工具 400）、历史预算 128K、上下文硬顶 200K、回填 128KB、上下文/IO 闸、
 │                        熔断阶梯（工具轴 90% 软告警 / 95% 收尾窗 / 收尾轮数用尽硬停；轮数轴 90% 软告警 /
 │                        剩 3 轮收尾窗 / max_rounds 硬停）、流程风控常量、
-│                        技能配额、子 agent 并发——改风控策略只改这一处。
+│                        技能配额、子 agent 并发、语音风控（含语音输出上限 VOICE_MAX_TOKENS=2048）
+│                        ——改风控策略只改这一处。
 │                        只读行不作为设置项露出，但**可被设置页文案引用**（值从表里取）：
 │                        如 trace.retention_days 的可填范围、memory.extract_min_interval_secs
 │                        的抽取限频——文案里的数不留手写副本

@@ -122,6 +122,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 | `SEARCH_MAX_RESULTS_MIN` | `1` | 联网搜索单次返回条数下限 |
 | `SEARCH_MAX_RESULTS_DEFAULT` | `6` | 联网搜索未声明条数时的默认值 |
 | `ASK_BUDGET_DEFAULT` | `3` | ask_user 单次执行可问次数默认值 |
+| `VOICE_MAX_TOKENS` | `2048` | 语音回合单轮输出 max_tokens 上限（只收紧，条目更小保留；聊天档不受影响） |
 | `VC_MAX_MUTATING_ACTIONS` | `12` | 语音会话改动类动作预算（ui_click / ui_type / ui_key 一轮累计） |
 | `VC_MAX_HANDOFFS_PER_TURN` | `1` | 语音会话一轮语音指令最多转交聊天助手的次数（转交前须用户确认；超限拒绝并审计 `voice.handoff_denied` reason=turn_limit） |
 | `VC_TURN_TIMEOUT_SECS` | `180` | 语音回合最长运行时间（秒）：一轮最多 12 个改动类动作、最长 3 分钟 |
@@ -177,7 +178,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 | 关注面 | 真实路径 | 行数 | 看什么 |
 |---|---|---|---|
-| 风控常量 | `src-tauri/src/bot/constants.rs` | 351 | 单一真相源；所有限额 |
+| 风控常量 | `src-tauri/src/bot/constants.rs` | 356 | 单一真相源；所有限额 |
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
 | 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1356 | 9 级闸序、10 条早退路径（dispatch 内 9 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
@@ -290,7 +291,7 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 真值：`src-tauri/src/bot/constants.rs`（§2.1 那张表就是它）。
 
-- [ ] 上面 65 个常量在 `constants.rs` 里**逐字**存在、值一致？（这是基线自检，不是发现项）
+- [ ] 上面 71 个常量在 `constants.rs` 里**逐字**存在、值一致？（这是基线自检，不是发现项）
 - [ ] **有没有第二份字面量**：`MAX_ROUNDS` / `MAX_FUNCTION_CALLS` / `TOOL_OUTPUT_BYTES` /
       `READ_MAX_BYTES` / `GREP_MAX_HITS` 这些数，在**其他生产文件**里有没有被重新写一遍？
       （`tests-audit/audit_constants_single_source.py` 已守这条——**审计它有没有漏网**，

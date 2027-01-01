@@ -329,6 +329,11 @@ pub const SUBAGENT_STALL_TIMEOUT_SECS: u64 = 600;
 
 // ── 语音操控 ──
 
+/// 语音回合单轮输出 max_tokens 上限：语音指令短、答复宜短，只收紧不放大
+/// （条目级更小值保留）；聊天档不受影响。上限过小可能截断工具调用 JSON，
+/// 由 `finalize` 的 max_tokens 续跑兜底；调大需有实测证据。
+pub const VOICE_MAX_TOKENS: u32 = 2048;
+
 /// 语音会话改动类动作预算：一轮语音指令里最多执行多少个 mutating 桌面动作
 /// （ui_click / ui_type / ui_key）。语音多一层识别误差，预算比普通轮的工具
 /// 调用安全网紧两个量级——跑飞了要能停。
