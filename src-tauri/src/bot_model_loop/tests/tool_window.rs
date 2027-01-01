@@ -249,6 +249,7 @@ fn encode_tool_images_handles_paths_and_inline_pngs() {
             missing.to_string_lossy().to_string(),
         ],
         &[vec![1, 2, 3], Vec::new(), oversized],
+        false,
     );
     assert_eq!(out.len(), 5, "两张路径图 + 三张内存图都要出现");
     assert!(out[0].1.is_some(), "合法路径 PNG 必须编码成功");
@@ -264,6 +265,60 @@ fn encode_tool_images_handles_paths_and_inline_pngs() {
         .unwrap();
     assert!(url.starts_with("data:image/png;base64,"), "url: {url}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 语音档 screenshot 工具图走语音截图预算（宽 ≤1024），聊天档原样不动。
+#[test]
+fn encode_tool_images_voice_screenshot_uses_tight_budget() {
+    use base64::Engine as _;
+    let dir = std::env::temp_dir().join(format!("wm_enc_voice_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("screen.png");
+    let img = image::RgbaImage::from_fn(1100, 100, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 0, 255])
+    });
+    let mut cur = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+    std::fs::write(&path, cur.into_inner()).unwrap();
+    let path_s = path.to_string_lossy().to_string();
+    let width_of = |voice: bool| -> u32 {
+        let out = crate::bot_model_loop::core::encode_tool_images(
+            std::slice::from_ref(&path_s),
+            &[],
+            voice,
+        );
+        let url = out[0].1.as_ref().expect("合法 PNG 应编码")["image_url"]["url"]
+            .as_str()
+            .unwrap();
+        let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("base64 可解码");
+        image::load_from_memory(&bytes).expect("合法 PNG").width()
+    };
+    assert_eq!(width_of(false), 1100, "聊天档不改动原图宽");
+    let voice_w = width_of(true);
+    assert!(
+        voice_w <= 1024,
+        "语音档 screenshot 图宽 {voice_w} 必须 ≤1024"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 语音档 screenshot 预算接线只作用于语音 profile 的 screenshot 工具。
+#[test]
+fn core_wires_voice_screenshot_budget() {
+    let core = super::prod_file_with("fn encode_tool_images");
+    for needle in [
+        "name == \"screenshot\"",
+        "AgentProfile::for_session(stop.session_id())",
+        "voice_tool_image_part_from_file",
+    ] {
+        assert!(
+            core.contains(needle),
+            "core.rs 缺语音档 screenshot 预算接线：{needle}"
+        );
+    }
 }
 
 /// 轮内工具截图裁剪：只保留最近 N 条工具附图消息，旧图换成占位文本；

@@ -135,7 +135,7 @@ src-tauri/src/
 │   └── api_handlers/types.rs    共享类型
 │
 │─ Bot 核心（编排 → 决策 → 工具分发）
-├── bot_chat.rs (910)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
+├── bot_chat.rs (911)    入口编排门面：bot_chat / bot_compact / bot_execute_task 命令 + 公共类型
 │                        （bot_chat 接收可选 voiceTurnId：会话守卫后先 begin_vc_turn、
 │                        绑定在途语音回合，再落用户行）
 │                        （ChatMsg/TaskRef/BotChatResult）+ 子模块转出（旧路径 1:1 保持）
@@ -143,15 +143,16 @@ src-tauri/src/
 │   │                      按 AgentProfile 切换提示/历史窗口/记忆与计划等聊天装配
 │   │                         （请求装配时取语音屏幕上下文并注入，截图并进末条消息）
 │   ├── bot_chat/exec.rs (575)   任务执行面：批量执行 + ExecGuard + run_task_in_chat 全链路
-│   ├── bot_chat/media.rs (195)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引 +
-│                        工具附图超限降采样（tool_image_part_from_file：>3MiB 且 ≤32MiB 缩到宽 ≤1280、≤3MiB）
+│   ├── bot_chat/media.rs (216)  多模态图片组装：base64 入模 + 扩展名白名单 + 附件索引 +
+│                        工具附图超限降采样（tool_image_part_from_file：>3MiB 且 ≤32MiB 缩到宽 ≤1280、≤3MiB；
+│                        语音档 screenshot 走 voice_tool_image_part_from_file：最宽 1024、≤VC_SHOT_MAX_BYTES）
 │   ├── bot_chat/summary.rs (326) 历史摘要面：截断点选择 + 摘要请求 + 压缩
 │   ├── bot_chat/inject.rs (134)  上下文注入面：摘要/记忆/语音屏幕上下文并入末条消息（保缓存前缀稳定）
 │   ├── bot_chat/report.rs (182) 子任务汇报轮：回传结果 + 门控 + 历史映射
 │   ├── bot_chat/input.rs (118)  输入规范化面：不可见字符清洗 + 路由前判定 + 恢复提示
 │   ├── bot_chat/bot_chat_pure_helpers_tests.rs (754) 纯函数与接线守卫单测
 │   ├── bot_chat/inject_tests.rs (195)                 注入面单测（注入位置 + 前缀稳定性 + 屏幕上下文）
-│   ├── bot_chat/image_attach_tests.rs (137)            图片附件与内存 PNG 转换单测（含工具附图超限降采样）
+│   ├── bot_chat/image_attach_tests.rs (206)            图片附件与内存 PNG 转换单测（含工具附图超限降采样与语音档 screenshot 预算）
 │   ├── bot_chat/command_error_mapping_tests.rs (22)    命令错误映射单测
 │   └── bot_chat/chat_exec_guard_tests.rs (55)          ChatGuard / ExecGuard 语义单测
 │─ 提示词 prompts/（AI 应用的业务逻辑，与代码同等对待；统一从 `crate::prompts::NAME` 取）
@@ -176,8 +177,9 @@ src-tauri/src/
 │                        （TOOLS schema 已移出，见 bot/registry.rs）
 │   ├── bot_model_loop/stream.rs (435)   SSE 解析层：parse_sse_chunk / feed_think（思考块拆分）/
 │   │                                    tool_call 增量累积 / token usage 归一
-│   ├── bot_model_loop/core.rs (1455)     核心循环：run_model_loop_core（可注入 mock）+
-│   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）；
+│   ├── bot_model_loop/core.rs (1463)     核心循环：run_model_loop_core（可注入 mock）+
+│   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images，
+│   │                                    语音档 screenshot 路径图走更紧的语音截图预算）；
 │   │                                    每轮请求开始/结束成对上报 ModelTimingEvent，首个真实 tool.call 前报 FirstTool 一次
 │   ├── bot_model_loop/shell.rs (1199)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
 │   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型；
@@ -205,7 +207,7 @@ src-tauri/src/
 │   ├── bot_model_loop/tests/guard.rs (1498)   幻觉守卫 / 熔断 / 接线类测试
 │   ├── bot_model_loop/tests/parse.rs (596)   SSE 解析 / 增量累积 / schema 测试
 │   ├── bot_model_loop/tests/config.rs (644) 推理参数 / 思考 / 上下文超限 / 侧调门测试
-│   ├── bot_model_loop/tests/tool_window.rs (305) 轮内工具结果滑动窗与工具图片编码测试
+│   ├── bot_model_loop/tests/tool_window.rs (360) 轮内工具结果滑动窗与工具图片编码测试（含语音档 screenshot 附图预算）
 │   ├── bot_model_loop/tests/fail_hint.rs (58)   工具失败「换策略」提示按工具分流的单测
 │   ├── bot_model_loop/tests/intent.rs (113)  侧调自检测试（路由阈值两态 / 用户意图抽取）
 │   ├── bot_model_loop/tests/sse.rs (432)    读流层测试（叫停后不推流 / 正文照旧记账 / FirstOutput 仅报一次含尾部补发、空流不补报）

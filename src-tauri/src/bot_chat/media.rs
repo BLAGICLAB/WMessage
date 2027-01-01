@@ -169,13 +169,16 @@ pub(crate) fn image_part_from_file(p: &std::path::Path) -> Option<serde_json::Va
 const TOOL_IMAGE_READ_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 /// 工具附图降采样的最宽像素（与语音截图同口径，不增信息只省 token）
 const TOOL_IMAGE_MAX_WIDTH: u32 = 1280;
+/// 语音档整屏 screenshot 附图的更紧上限：减少大图 base64 入模体积
+const VOICE_TOOL_IMAGE_MAX_WIDTH: u32 = 1024;
 
-/// 工具结果附图：正常大小的图片按原样编码；超过单图上限的图片先缩放重编码到
-/// 上限内再附图（整屏截图常 >3MB，直接跳过会让模型看不到却以为已经看过）。
-pub(crate) fn tool_image_part_from_file(p: &std::path::Path) -> Option<serde_json::Value> {
-    if let Some(part) = image_part_from_file(p) {
-        return Some(part);
-    }
+/// 工具附图的缩放重编码公共路径：读前按元数据拒绝超大文件，再缩到宽 ≤ `max_w`
+/// 且 PNG 字节 ≤ `max_bytes`（失败返回 None，调用方跳过并审计）。
+fn scaled_tool_image_part(
+    p: &std::path::Path,
+    max_w: u32,
+    max_bytes: usize,
+) -> Option<serde_json::Value> {
     let ext = p
         .extension()
         .and_then(|e| e.to_str())
@@ -189,7 +192,25 @@ pub(crate) fn tool_image_part_from_file(p: &std::path::Path) -> Option<serde_jso
         return None;
     }
     let bytes = std::fs::read(p).ok()?;
-    let scaled =
-        crate::vc::context::scale_png_within_budget(&bytes, TOOL_IMAGE_MAX_WIDTH, MAX_IMAGE_BYTES)?;
+    let scaled = crate::vc::context::scale_png_within_budget(&bytes, max_w, max_bytes)?;
     image_part_from_png_bytes(&scaled)
+}
+
+/// 工具结果附图：正常大小的图片按原样编码；超过单图上限的图片先缩放重编码到
+/// 上限内再附图（整屏截图常 >3MB，直接跳过会让模型看不到却以为已经看过）。
+pub(crate) fn tool_image_part_from_file(p: &std::path::Path) -> Option<serde_json::Value> {
+    if let Some(part) = image_part_from_file(p) {
+        return Some(part);
+    }
+    scaled_tool_image_part(p, TOOL_IMAGE_MAX_WIDTH, MAX_IMAGE_BYTES)
+}
+
+/// 语音档整屏 screenshot 工具图：无论原图大小都先缩到语音截图预算再附；
+/// 原图仍留在落盘路径供留档与 OCR，聊天档不走此路径。
+pub(crate) fn voice_tool_image_part_from_file(p: &std::path::Path) -> Option<serde_json::Value> {
+    scaled_tool_image_part(
+        p,
+        VOICE_TOOL_IMAGE_MAX_WIDTH,
+        crate::bot::constants::VC_SHOT_MAX_BYTES,
+    )
 }

@@ -308,7 +308,9 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   更早的替换为「〔较早的工具截图已省略，避免重复发送〕」纯文本占位，历史用户附件不受影响；
   路径图超过单张 3 MiB 且文件 ≤32 MiB（`TOOL_IMAGE_READ_LIMIT_BYTES`）时经
   `bot_chat/media.rs::tool_image_part_from_file` 用 `scale_png_within_budget` 缩到宽 ≤1280 且
-  ≤`MAX_IMAGE_BYTES` 再注入（整屏大图不再因超限被 `tool_image.skip`）；
+  ≤`MAX_IMAGE_BYTES` 再注入（整屏大图不再因超限被 `tool_image.skip`）；语音会话的 `screenshot`
+  工具附图改用 `voice_tool_image_part_from_file`：无论原图大小先缩到最宽 1024 且
+  ≤`VC_SHOT_MAX_BYTES`（1.5MiB）再附，原图仍保留在落盘路径，聊天档口径不变；
   语音会话的 `ui_type` 文本、`ui_batch` 步骤文本与 `hand_off_to_chat` 任务/背景在 `tool.call`
   入参预览、裸 JSON 闸日志、trace span、`bot-tool-running` / `bot-tool-done` 与主循环审计中
   统一脱敏为「〔语音输入已脱敏〕」，实际执行与模型可见结果仍用原文。2027-01-01 起语音会话

@@ -68,17 +68,21 @@ pub(crate) fn prune_old_tool_images(msgs: &mut [serde_json::Value], keep: usize)
 }
 
 /// 工具结果附图编码：路径图（screenshot 等落盘产物）与内存 PNG（语音动作后
-/// 反馈）统一转成 image_url part；读取失败/超限的条目返回 None 由调用方跳过。
+/// 反馈）统一转成 image_url part；语音档 screenshot 工具图走更紧的语音截图预算；
+/// 读取失败/超限的条目返回 None 由调用方跳过。
 pub(super) fn encode_tool_images(
     paths: &[String],
     inline: &[Vec<u8>],
+    voice_screenshot: bool,
 ) -> Vec<(String, Option<serde_json::Value>)> {
     let mut out = Vec::with_capacity(paths.len() + inline.len());
     for p in paths {
-        out.push((
-            p.clone(),
-            crate::bot_chat::tool_image_part_from_file(std::path::Path::new(p)),
-        ));
+        let part = if voice_screenshot {
+            crate::bot_chat::voice_tool_image_part_from_file(std::path::Path::new(p))
+        } else {
+            crate::bot_chat::tool_image_part_from_file(std::path::Path::new(p))
+        };
+        out.push((p.clone(), part));
     }
     for (i, bytes) in inline.iter().enumerate() {
         out.push((
@@ -1296,6 +1300,9 @@ where
             .map(|v| v.len())
             .unwrap_or(0);
         if !tool_outcome.images.is_empty() || inline_count > 0 {
+            let voice_screenshot = name == "screenshot"
+                && crate::bot::agent_profile::AgentProfile::for_session(stop.session_id())
+                    .is_voice();
             let mut parts = vec![serde_json::json!({
                 "type": "text",
                 "text": TOOL_IMAGE_NOTE,
@@ -1308,10 +1315,11 @@ where
                 .as_deref()
                 .map(|v| v.to_vec())
                 .unwrap_or_default();
-            let read =
-                tauri::async_runtime::spawn_blocking(move || encode_tool_images(&images, &inline))
-                    .await
-                    .unwrap_or_default();
+            let read = tauri::async_runtime::spawn_blocking(move || {
+                encode_tool_images(&images, &inline, voice_screenshot)
+            })
+            .await
+            .unwrap_or_default();
             let mut attached = 0usize;
             for (label, part) in read {
                 match part {

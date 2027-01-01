@@ -111,10 +111,79 @@ fn tool_image_part_downscales_oversized_screenshot() {
     );
     let dim = image::load_from_memory(&bytes).expect("缩图仍是合法 PNG");
     assert!(dim.width() <= 1280);
+    let voice_part = super::media::voice_tool_image_part_from_file(&p)
+        .expect("语音档超限截图也必须缩到语音预算内");
+    let voice_url = voice_part["image_url"]["url"].as_str().unwrap();
+    let voice_b64 = voice_url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or_else(|| panic!("url 应为 PNG data URL：{voice_url}"));
+    let voice_bytes = B64.decode(voice_b64).expect("base64 应可解码");
+    assert!(
+        voice_bytes.len() <= crate::bot::constants::VC_SHOT_MAX_BYTES,
+        "语音档缩图 {} 字节必须不超过 VC_SHOT_MAX_BYTES",
+        voice_bytes.len()
+    );
+    let voice_dim = image::load_from_memory(&voice_bytes).expect("缩图仍是合法 PNG");
+    assert!(voice_dim.width() <= 1024);
     let txt = dir.join("note.txt");
     std::fs::write(&txt, b"hello").unwrap();
     assert!(super::media::tool_image_part_from_file(&txt).is_none());
     assert!(super::media::tool_image_part_from_file(&dir.join("missing.png")).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn voice_tool_image_part_shrinks_wide_screenshot_budget() {
+    use base64::Engine as _;
+    // 语音档 screenshot 图不论聊天档是否原样可附，都先缩到最宽 1024 / 语音字节上限。
+    let (w, h) = (1400u32, 900u32);
+    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8, 255])
+    });
+    let mut cur = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+    let raw = cur.into_inner();
+    assert!(
+        raw.len() <= super::MAX_IMAGE_BYTES,
+        "造图需在聊天档原样上限内（{} 字节）",
+        raw.len()
+    );
+    let dir = std::env::temp_dir().join(format!("wm_img_voice_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("screen.png");
+    std::fs::write(&p, &raw).unwrap();
+    let chat = super::media::tool_image_part_from_file(&p).expect("聊天档工具图正常编码");
+    let chat_url = chat["image_url"]["url"].as_str().unwrap();
+    let chat_b64 = chat_url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or_else(|| panic!("url 应为 PNG data URL：{chat_url}"));
+    let chat_bytes = B64.decode(chat_b64).expect("base64 应可解码");
+    let chat_img = image::load_from_memory(&chat_bytes).expect("合法 PNG");
+    assert_eq!(chat_img.width(), w, "聊天档正常大小原样保留宽");
+    let voice = super::media::voice_tool_image_part_from_file(&p).expect("语音档工具图重编码");
+    let voice_url = voice["image_url"]["url"].as_str().unwrap();
+    let voice_b64 = voice_url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or_else(|| panic!("url 应为 PNG data URL：{voice_url}"));
+    let voice_bytes = B64.decode(voice_b64).expect("base64 应可解码");
+    assert!(
+        voice_bytes.len() <= crate::bot::constants::VC_SHOT_MAX_BYTES,
+        "语音档缩图 {} 字节必须不超过 VC_SHOT_MAX_BYTES",
+        voice_bytes.len()
+    );
+    let voice_img = image::load_from_memory(&voice_bytes).expect("合法 PNG");
+    assert!(
+        voice_img.width() <= 1024,
+        "语音档缩图宽 {} 必须 ≤1024",
+        voice_img.width()
+    );
+    let txt = dir.join("note.txt");
+    std::fs::write(&txt, b"hello").unwrap();
+    assert!(super::media::voice_tool_image_part_from_file(&txt).is_none());
+    assert!(
+        super::media::voice_tool_image_part_from_file(&dir.join("missing.png")).is_none(),
+        "缺失文件跳过"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
