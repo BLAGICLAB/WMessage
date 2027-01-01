@@ -21,7 +21,7 @@ import {
   type VcPillConfirm,
 } from "./useVcPillState";
 
-export type VcPillProps = {
+type VcPillProps = {
   onOpenSettings: () => void;
   /** 「在主窗口查看」：聚焦主窗口并打开语音页；带 sessionId 时定位到该语音会话 */
   onOpenMain?: (sessionId?: string | null) => void;
@@ -51,9 +51,33 @@ const SHELL = "nm-card flex items-center rounded-full text-[var(--t2)]";
 /** 录音波形柱数量与采样间隔（后端约 20Hz 广播电平） */
 const WAVE_BARS = 9;
 const WAVE_INTERVAL_MS = 80;
+const WAVE_BAR = "vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]";
+/** 静态五柱波形的相对电平系数（免提条 / 语音作答提示共用） */
+const WAVE_FACTORS = [0.4, 0.75, 1, 0.55, 0.85];
 /** 浮窗展开卡里「你说」的完整转录：自动换行不截断，超长时卡片内滚动 */
 const TRANSCRIPT_SCROLL =
   "vc-pill-scroll max-h-[96px] overflow-y-auto whitespace-pre-wrap break-words leading-5 text-[var(--t4)]";
+
+/** 实时电平钳到 0..1（防超界 / NaN） */
+function clampLevel(level: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+}
+
+function WaveBars({ level, className }: { level: number; className: string }) {
+  return (
+    <span aria-hidden className={`vc-pill-wave ${className}`}>
+      {WAVE_FACTORS.map((factor) => (
+        <span
+          key={factor}
+          className={WAVE_BAR}
+          style={{
+            height: `${Math.max(15, Math.round(level * factor * 100))}%`,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
 
 function RecordingBar({
   level,
@@ -80,7 +104,7 @@ function RecordingBar({
   // 固定节奏采样最新电平，静音时也会自然衰减成低柱
   useEffect(() => {
     const id = window.setInterval(() => {
-      const v = Math.max(0, Math.min(1, levelRef.current));
+      const v = clampLevel(levelRef.current);
       const barId = barSeq.current;
       barSeq.current += 1;
       setBars((prev) => [...prev.slice(1), { id: barId, v }]);
@@ -105,7 +129,7 @@ function RecordingBar({
           {bars.map((bar) => (
             <span
               key={bar.id}
-              className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
+              className={WAVE_BAR}
               style={{ height: `${Math.max(15, Math.round(bar.v * 100))}%` }}
             />
           ))}
@@ -156,7 +180,7 @@ function HandsfreeBar({
   onStop: () => void;
   onEnd: () => void;
 }) {
-  const v = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+  const v = clampLevel(level);
   return (
     <div className="vc-pill-handsfree-bar flex w-[360px] max-w-full flex-col items-end gap-1.5">
       <div
@@ -170,17 +194,7 @@ function HandsfreeBar({
           className="vc-pill-rec-dot h-2 w-2 rounded-full bg-[var(--brand)]"
         />
         <span className="font-medium text-[var(--t1)]">免提中</span>
-        <span aria-hidden className="vc-pill-wave flex h-4 items-end gap-[2px]">
-          {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
-            <span
-              key={factor}
-              className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
-              style={{
-                height: `${Math.max(15, Math.round(v * factor * 100))}%`,
-              }}
-            />
-          ))}
-        </span>
+        <WaveBars level={v} className="flex h-4 items-end gap-[2px]" />
         <span className="min-w-0 flex-1 truncate text-[var(--t5)]">
           直接说即可
         </span>
@@ -388,7 +402,7 @@ function AskPanel({
   const locked = busy || stopping;
   const isElicit = ask.source === "mcp_elicit";
   const SourceIcon = isElicit ? Plug : MessageCircleQuestionMark;
-  const levelV = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+  const levelV = clampLevel(level);
   const respond = async (action: "answer" | "assume", answer?: string) => {
     if (locked || !onRespond) return;
     setError(null);
@@ -464,20 +478,10 @@ function AskPanel({
                   ? "正在听你回答…说「忽略」拒绝"
                   : "正在听你回答…说「按假设继续」或「忽略」"}
             </span>
-            <span
-              aria-hidden
-              className="vc-pill-wave flex h-3 shrink-0 items-end gap-[2px]"
-            >
-              {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
-                <span
-                  key={factor}
-                  className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
-                  style={{
-                    height: `${Math.max(15, Math.round(levelV * factor * 100))}%`,
-                  }}
-                />
-              ))}
-            </span>
+            <WaveBars
+              level={levelV}
+              className="flex h-3 shrink-0 items-end gap-[2px]"
+            />
           </div>
         ) : voiceAnswerPhase === "finalizing" ? (
           <p
@@ -680,7 +684,7 @@ function ConfirmPanel({
     ? "bg-red-100 text-red-700"
     : "bg-amber-100 text-amber-700";
   const reasonText = confirmReasonLabel(confirm);
-  const levelV = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+  const levelV = clampLevel(level);
   const submitting = (approved: boolean, always: boolean | null) =>
     pending?.approved === approved && pending.always === always;
   const respond = async (approved: boolean, always: boolean | null) => {
@@ -780,20 +784,10 @@ function ConfirmPanel({
           <span className="min-w-0 flex-1 truncate text-[var(--t2)]">
             正在听你答复…直接说「确认」或「取消」
           </span>
-          <span
-            aria-hidden
-            className="vc-pill-wave flex h-3 shrink-0 items-end gap-[2px]"
-          >
-            {[0.4, 0.75, 1, 0.55, 0.85].map((factor) => (
-              <span
-                key={factor}
-                className="vc-pill-wave-bar w-[2px] rounded-full bg-[var(--t4)]"
-                style={{
-                  height: `${Math.max(15, Math.round(levelV * factor * 100))}%`,
-                }}
-              />
-            ))}
-          </span>
+          <WaveBars
+            level={levelV}
+            className="flex h-3 shrink-0 items-end gap-[2px]"
+          />
         </div>
       ) : voiceAnswerPhase === "finalizing" ? (
         <p
@@ -829,82 +823,58 @@ function ConfirmPanel({
         className="flex flex-nowrap items-center justify-end gap-1.5 border-t border-[var(--edge)] pt-2"
         data-testid="vc-pill-confirm-actions"
       >
+        <button
+          type="button"
+          className={btn}
+          disabled={locked || !onRespond}
+          aria-busy={submitting(false, null) || undefined}
+          onClick={() => void respond(false, null)}
+          data-testid="vc-pill-confirm-deny"
+        >
+          {submitting(false, null) ? "提交中…" : "拒绝"}
+        </button>
         {isFile ? (
-          <>
-            <button
-              type="button"
-              className={btn}
-              disabled={locked || !onRespond}
-              aria-busy={submitting(false, null) || undefined}
-              onClick={() => void respond(false, null)}
-              data-testid="vc-pill-confirm-deny"
-            >
-              {submitting(false, null) ? "提交中…" : "拒绝"}
-            </button>
+          <button
+            type="button"
+            className={btn}
+            disabled={locked || !onRespond}
+            aria-busy={submitting(true, true) || undefined}
+            onClick={() => void respond(true, true)}
+            data-testid="vc-pill-confirm-always"
+          >
+            {submitting(true, true) ? "提交中…" : "始终允许该目录"}
+          </button>
+        ) : (
+          confirm.trustApp && (
             <button
               type="button"
               className={btn}
               disabled={locked || !onRespond}
               aria-busy={submitting(true, true) || undefined}
               onClick={() => void respond(true, true)}
-              data-testid="vc-pill-confirm-always"
+              data-testid="vc-pill-confirm-trust-app"
+              title={`始终信任「${confirm.trustApp}」`}
             >
-              {submitting(true, true) ? "提交中…" : "始终允许该目录"}
+              {submitting(true, true) ? (
+                "提交中…"
+              ) : (
+                <span className="max-w-[128px] truncate">
+                  始终信任「{confirm.trustApp}」
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              className={btn}
-              disabled={locked || !onRespond}
-              aria-busy={submitting(true, null) || undefined}
-              onClick={() => void respond(true, null)}
-              data-testid="vc-pill-confirm-approve"
-            >
-              {submitting(true, null) ? "提交中…" : "允许一次"}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={btn}
-              disabled={locked || !onRespond}
-              aria-busy={submitting(false, null) || undefined}
-              onClick={() => void respond(false, null)}
-              data-testid="vc-pill-confirm-deny"
-            >
-              {submitting(false, null) ? "提交中…" : "拒绝"}
-            </button>
-            {confirm.trustApp && (
-              <button
-                type="button"
-                className={btn}
-                disabled={locked || !onRespond}
-                aria-busy={submitting(true, true) || undefined}
-                onClick={() => void respond(true, true)}
-                data-testid="vc-pill-confirm-trust-app"
-                title={`始终信任「${confirm.trustApp}」`}
-              >
-                {submitting(true, true) ? (
-                  "提交中…"
-                ) : (
-                  <span className="max-w-[128px] truncate">
-                    始终信任「{confirm.trustApp}」
-                  </span>
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              className={btn}
-              disabled={locked || !onRespond}
-              aria-busy={submitting(true, null) || undefined}
-              onClick={() => void respond(true, null)}
-              data-testid="vc-pill-confirm-approve"
-            >
-              {submitting(true, null) ? "提交中…" : "确认"}
-            </button>
-          </>
+          )
         )}
+        <button
+          type="button"
+          className={btn}
+          disabled={locked || !onRespond}
+          aria-busy={submitting(true, null) || undefined}
+          onClick={() => void respond(true, null)}
+          data-testid="vc-pill-confirm-approve"
+        >
+          {submitting(true, null) ? "提交中…" : isFile ? "允许一次" : "确认"}
+        </button>
       </div>
     </div>
   );

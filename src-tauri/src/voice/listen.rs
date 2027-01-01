@@ -570,7 +570,7 @@ fn run_worker(
     loop {
         match cmd_rx.try_recv() {
             Ok(WorkerCmd::Finalize { reply }) => {
-                job.kill = None;
+                job.stop();
                 while let Ok(frame) = job
                     .rx
                     .recv_timeout(Duration::from_millis(FINAL_DRAIN_TIMEOUT_MS))
@@ -590,7 +590,7 @@ fn run_worker(
                 scorer.reset();
             }
             Ok(WorkerCmd::Cancel) | Err(TryRecvError::Disconnected) => {
-                job.kill = None;
+                job.stop();
                 if let Some(uid) = state.current_utterance.take() {
                     events(ListenEvent::UtteranceEnded { utterance_id: uid });
                 }

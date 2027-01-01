@@ -391,6 +391,15 @@ fn audit_ask_voice<R: Runtime>(
     );
 }
 
+/// MCP elicitation 提交：等待方已不在（超时/已答/停止）按幂等落空返回 Ok(false)
+fn elicit_submit(question_id: &str, text: String) -> Result<bool, String> {
+    match crate::bot::mcp::elicit::elicit_respond(question_id.to_string(), text) {
+        Ok(()) => Ok(true),
+        Err(crate::error::CommandError::InvalidArgument { .. }) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// 提交选项原文：User 走同步问答内核，Elicit 走 `elicit_respond`。
 /// 返回 Ok(false) 表示等待方已不在（幂等落空），Err 表示真实写库/提交失败。
 fn submit_option<R: Runtime>(
@@ -405,17 +414,7 @@ fn submit_option<R: Runtime>(
             crate::ask_engine::ACTION_ANSWER,
             Some(text),
         ),
-        VoiceAskSource::Elicit => {
-            match crate::bot::mcp::elicit::elicit_respond(
-                entry.question_id.clone(),
-                text.to_string(),
-            ) {
-                Ok(()) => Ok(true),
-                // 等待方已不在（超时/已答/停止）：与通知消失同口径的幂等落空
-                Err(crate::error::CommandError::InvalidArgument { .. }) => Ok(false),
-                Err(e) => Err(e.to_string()),
-            }
-        }
+        VoiceAskSource::Elicit => elicit_submit(&entry.question_id, text.to_string()),
     }
 }
 
@@ -428,14 +427,7 @@ fn submit_assume<R: Runtime>(app: &AppHandle<R>, entry: &PendingVoiceAsk) -> Res
             crate::ask_engine::ACTION_ASSUME,
             None,
         ),
-        VoiceAskSource::Elicit => {
-            match crate::bot::mcp::elicit::elicit_respond(entry.question_id.clone(), String::new())
-            {
-                Ok(()) => Ok(true),
-                Err(crate::error::CommandError::InvalidArgument { .. }) => Ok(false),
-                Err(e) => Err(e.to_string()),
-            }
-        }
+        VoiceAskSource::Elicit => elicit_submit(&entry.question_id, String::new()),
     }
 }
 

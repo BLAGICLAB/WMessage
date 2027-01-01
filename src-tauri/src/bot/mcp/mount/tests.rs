@@ -740,3 +740,143 @@ fn destination_gate_for_mcp_gates_nav_tool_args_urls() {
         denied_ask.text
     );
 }
+
+/// 语音动态段过滤：只留内置 Playwright 且在动作链白名单里的工具；
+/// 任意代码执行 / 截图 / 其它服务器的同名工具都不出现
+#[test]
+fn voice_tools_json_body_keeps_only_builtin_playwright_whitelist() {
+    let entries = build(&[
+        server(
+            crate::bot::mcp::builtin::PLAYWRIGHT_ID,
+            "Playwright",
+            vec![
+                tool("browser_snapshot", "快照"),
+                tool("browser_click", "点击"),
+                tool("browser_evaluate", "执行代码"),
+                tool("browser_take_screenshot", "截图"),
+            ],
+        ),
+        server(
+            "user-playwright",
+            "Playwright",
+            vec![tool("browser_snapshot", "用户自装")],
+        ),
+    ]);
+    let body = super::catalog::voice_tools_json_body_from_entries(&entries);
+    assert!(
+        body.contains("browser_snapshot"),
+        "白名单读工具应出现：{body}"
+    );
+    assert!(body.contains("browser_click"), "白名单动作应出现：{body}");
+    assert!(!body.contains("browser_evaluate"), "任意代码执行不得出现");
+    assert!(
+        !body.contains("browser_take_screenshot"),
+        "截图工具不在白名单"
+    );
+    assert_eq!(
+        body.matches("browser_snapshot").count(),
+        1,
+        "其它服务器的同名工具不得进入语音段：{body}"
+    );
+}
+
+/// 语音浏览器确认文案：口述文本放在「输入：」/「选择：」之后，供审计脱敏；
+/// 未知工具只报工具名，不倾倒原始入参
+#[test]
+fn voice_mcp_action_detail_shapes_dictated_text() {
+    let ty = voice_mcp_action_detail(
+        "browser_type",
+        r#"{"element":"搜索框","ref":"e1","text":"我的身份证号","submit":true}"#,
+    );
+    assert!(ty.contains("搜索框") && ty.contains("输入：我的身份证号"));
+    assert!(ty.contains("回车提交"));
+
+    let fill = voice_mcp_action_detail(
+        "browser_fill_form",
+        r#"{"fields":[{"name":"姓名","value":"张三"}]}"#,
+    );
+    assert!(fill.contains("输入：") && fill.contains("姓名=张三"));
+
+    let sel = voice_mcp_action_detail(
+        "browser_select_option",
+        r#"{"element":"城市","ref":"e2","values":["北京","上海"]}"#,
+    );
+    assert!(sel.contains("选择：北京、上海"), "{sel}");
+
+    let unknown = voice_mcp_action_detail("browser_unknown", r#"{"secret":"不该出现"}"#);
+    assert!(unknown.contains("browser_unknown"));
+    assert!(!unknown.contains("不该出现"), "未知工具不得倾倒原始入参");
+}
+
+/// 语音会话白名单闸：只读放行；非白名单与其它服务器拒绝；变更动作走确认
+/// （非交互默认拒绝）；普通聊天不触发
+#[test]
+fn voice_mcp_action_gate_enforces_whitelist_and_confirmation() {
+    use crate::bot::registry::ToolStatus;
+    let app = tauri::test::mock_app();
+    let sid = format!("vc-mcp-gate-{}", std::process::id());
+    crate::vc::register_vc_session(&sid);
+    let mounted = |server_id: &str, tool_name: &str, mutating: bool| McpToolRef {
+        func_name: format!("mcp_playwright_{tool_name}"),
+        server_id: server_id.to_string(),
+        server_name: "Playwright".into(),
+        tool_name: tool_name.to_string(),
+        mutating,
+    };
+
+    let ro = mounted(
+        crate::bot::mcp::builtin::PLAYWRIGHT_ID,
+        "browser_snapshot",
+        false,
+    );
+    assert!(
+        tauri::async_runtime::block_on(voice_mcp_action_gate(
+            app.handle(),
+            &ro,
+            "{}",
+            true,
+            Some(&sid)
+        ))
+        .is_none(),
+        "白名单只读工具直接放行"
+    );
+
+    let foreign = mounted("user-playwright", "browser_snapshot", false);
+    let denied = tauri::async_runtime::block_on(voice_mcp_action_gate(
+        app.handle(),
+        &foreign,
+        "{}",
+        true,
+        Some(&sid),
+    ))
+    .expect("非内置服务器必须拒");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(denied.text.contains("不开放 MCP 工具"), "{}", denied.text);
+
+    let write = mounted(
+        crate::bot::mcp::builtin::PLAYWRIGHT_ID,
+        "browser_type",
+        true,
+    );
+    let denied = tauri::async_runtime::block_on(voice_mcp_action_gate(
+        app.handle(),
+        &write,
+        r#"{"element":"搜索框","ref":"e1","text":"内容"}"#,
+        false,
+        Some(&sid),
+    ))
+    .expect("非交互时未确认必须拒");
+    assert_eq!(denied.status, ToolStatus::Denied);
+    assert!(denied.text.contains("未确认"), "{}", denied.text);
+
+    // 非语音会话不触发这道闸（普通聊天行为不变）
+    assert!(tauri::async_runtime::block_on(voice_mcp_action_gate(
+        app.handle(),
+        &write,
+        "{}",
+        true,
+        Some("ordinary-session")
+    ))
+    .is_none());
+    crate::vc::unregister_vc_session(&sid);
+}

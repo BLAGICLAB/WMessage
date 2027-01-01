@@ -7,20 +7,20 @@ const VC_PILL_WINDOW_LABEL = "vc-pill";
 
 type VcTurnRejectReason = "busy" | "no_session";
 
-export type VcTurnAcceptedPayload = {
+type VcTurnAcceptedPayload = {
   turnId: string;
   sessionId: string;
   text: string;
 };
 
-export type VcTurnRejectedPayload = {
+type VcTurnRejectedPayload = {
   turnId: string;
   reason: VcTurnRejectReason;
   message: string;
   sessionId?: string | null;
 };
 
-export type VcTurnFailedPayload = {
+type VcTurnFailedPayload = {
   turnId: string;
   message: string;
 };

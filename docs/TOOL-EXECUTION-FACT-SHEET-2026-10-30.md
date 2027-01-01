@@ -37,15 +37,15 @@
 
 | 序 | 闸 | 位置 | 判定 | 失败方向 | 审计事件 |
 |---|---|---|---|---|---|
-| 0 | `tool.call` 记账 | `dispatch.rs:565` | — | — | `tool.call` |
-| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:569` `run_pre_tool_layer` | 外部注册的钩子只读拦截 | **钩子返 Err / panic → fail-open 放行**（只记审计）；只有 `Interrupt` 才拒 | `pre_tool.hook_failed` / `pre_tool.hook_interrupt` |
-| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
-| 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 分组挂载时休眠工具（桌面系统 / 受管服务 / 程序）未激活即拒；开关关 / 已激活 / 非休眠工具直通，`use_skill` 豁免 | 硬拒（`denied` 构造在 `bot/registry/groups.rs:238`，dispatch 侧只 `return denied`；文案带 `activate_tools` 自愈指引） | `pre_execute.deny` + `tool.return`（reason=`deferred_group`） |
-| 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
-| 0.58 | 语音会话范围闸 | `dispatch.rs` `vc::scope::tool_allowed_in_vc`（2026-12-24） | 语音会话（`VC_SESSIONS` 在册）里只放行桌面组 + ask_user / get_current_time / activate_tools / hand_off_to_chat；范围外硬拒（⚠️ 前缀，配平 tool.return + `vc.scope_denied` 审计）。普通聊天 / 任务执行未登记恒不触发；activate_tools 激活其它组后本闸仍拒（两层正交）。改动类动作另有预算（`VC_MAX_MUTATING_ACTIONS`，确认过了才计） |
-| 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
-| 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
-| 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 参数合法 | 硬拒 | — |
+| 0 | `tool.call` 记账 | `dispatch.rs:688` | — | — | `tool.call` |
+| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:692` `run_pre_tool_layer` | 外部注册的钩子只读拦截 | **钩子返 Err / panic → fail-open 放行**（只记审计）；只有 `Interrupt` 才拒 | `pre_tool.hook_failed` / `pre_tool.hook_interrupt` |
+| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:700` `allowed_tools_violation` | 技能作者自限的工具集合 | 硬拒 | `skill.allowed_tools_violation` |
+| 0.57 | 休眠组兜底闸 | `dispatch.rs:733` `groups::deferred_gate` | 分组挂载时休眠工具（桌面系统 / 受管服务 / 程序）未激活即拒；开关关 / 已激活 / 非休眠工具直通，`use_skill` 豁免 | 硬拒（`denied` 构造在 `bot/registry/groups.rs:238`，dispatch 侧只 `return denied`；文案带 `activate_tools` 自愈指引） | `pre_execute.deny` + `tool.return`（reason=`deferred_group`） |
+| 0.6 | per-tool 规则表 | `dispatch.rs:749` `tool_rule_gate` → `bot_fs::tool_rule_for` | 设置页授权卡：`deny` / `ask` / `allow` | `deny` 硬拒；`ask` 弹确认，被拒则拒 | `tool_rule.hit` |
+| 0.58 | 语音会话范围闸 | `dispatch.rs:759` `vc::scope::tool_allowed_in_vc`（2026-12-24；2027-01-01 起含内置 Playwright 白名单） | 语音会话（`VC_SESSIONS` 在册）里只放行桌面组 + ask_user / get_current_time / activate_tools / hand_off_to_chat + 内置 Playwright 浏览器工具白名单（12 个 `browser_*`，只认 `builtin-playwright`；非白名单 MCP 与其它 MCP 服务器硬拒）；范围外硬拒（⚠️ 前缀，配平 tool.return + `vc.scope_denied` 审计）。普通聊天 / 任务执行未登记恒不触发；activate_tools 激活其它组后本闸仍拒（两层正交）。浏览器变更类动作另经 `execute_mcp_tool` 的 `voice_mcp_action_gate` 走语音确认并计 `VC_MAX_MUTATING_ACTIONS` 预算（确认过了才计） |
+| 2 | Skill 步骤钩子 | `dispatch.rs:782` `skill_on_step` | 活动技能的计数 / 熔断 | 熔断 = Denied（不是 Warn） | `skill_on_step_error` |
+| 1.6 | 子 agent 会话白名单 | `dispatch.rs:803` | 判据是 `ctx.tools`（profile ∩ per-onion 的交集） | 硬拒 | `subagent_whitelist_deny` |
+| 3 | 入参 JSON 闸 | `dispatch.rs:860` `invalid_args_message` | 参数合法 | 硬拒 | — |
 | 4 | **工具本体的闸** | 各工具自己 | 路径 / 目的地 / 开关 / 确认弹窗 | 拒 | 各工具自记 |
 
 **级数与早退的口径**（SOP 与 AGENTS.md 按同一套数）：dispatch 闸序 **8 级**——上表序 0 ~ 3，
@@ -311,7 +311,15 @@ stdlib）。按「能力面 × 强制缺口」排，真正排在前面的是 `st
   ≤`MAX_IMAGE_BYTES` 再注入（整屏大图不再因超限被 `tool_image.skip`）；
   语音会话的 `ui_type` 文本、`ui_batch` 步骤文本与 `hand_off_to_chat` 任务/背景在 `tool.call`
   入参预览、裸 JSON 闸日志、trace span、`bot-tool-running` / `bot-tool-done` 与主循环审计中
-  统一脱敏为「〔语音输入已脱敏〕」，实际执行与模型可见结果仍用原文。
+  统一脱敏为「〔语音输入已脱敏〕」，实际执行与模型可见结果仍用原文。2027-01-01 起语音会话
+  可挂内置 Playwright 浏览器工具白名单（`vc::scope::VC_PLAYWRIGHT_TOOLS`，只认
+  `builtin-playwright`）：工具 schema 动态段只过滤输出白名单（`mcp_tools_json_body_for_voice`），
+  语音回合按需发现只拉起内置服务器（`ensure_voice_browser_tools_known`）；`execute_mcp_tool`
+  在首调确认与目的地闸之后、远端调用之前加 `voice_mcp_action_gate`——非白名单 MCP 硬拒，
+  变更类动作按服务器 annotations 走 `bot_slash::ask_user_confirm` 语音浮窗确认（详情把口述内容
+  放在「输入：」/「选择：」后供 `private_safe_detail` 脱敏）并在批准后 `vc::consume_mutating`
+  计改动预算，只读工具直接放行；MCP 浏览器入参的 `text` / `textGone` / `regex` / `value` / `values`（含
+  `fields[].value`）与 `ui_type` 等同一口径脱敏。
 - `src-tauri/src/.mimosa/` 是钩子基线快照（已 gitignore），里面留着旧文案属正常，核查时
   要排除。
 

@@ -1,6 +1,6 @@
 # wmessage Rust Bot 架构说明
 
-> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 426 个文件、约 20.2 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
+> 项目形态：Tauri 2 桌面应用（任务看板 + AI 助手）。单 crate（`src-tauri/`，lib 名 `wmessage_lib`），`main.rs` 仅 6 行调 `wmessage_lib::run()`。Rust 业务源码共 434 个文件、约 20.6 万行，全在 `src-tauri/src/`；同 crate 里另有 `src-tauri/tests/` 10 个集成测试 target（19 个源文件——llm_integration 拆成目录形态 `tests/llm_integration/`）与 `examples/` 1 个。`src-tauri/vendor/tiny_http` 是 vendored 补丁依赖，非业务代码。
 
 ## 1. 文件结构 + 职责
 
@@ -11,7 +11,7 @@ src-tauri/src/
 ├── startup/mod.rs (49)   启动装配编排：按原 setup 顺序调用 services / background 各阶段
 ├── startup/services.rs (239) 同步初始化：整库恢复替换、日志、全局状态、物化、调度器、API 自动恢复、快捷键/托盘（W/N/T 单源 + PTT 注册）
 ├── startup/background.rs (266) 后台任务：清扫、迁移链、自检、元数据同步、journal replay、派发器
-├── startup/commands.rs (247) invoke_handler 命令注册清单（generate_handler!）
+├── startup/commands.rs (256) invoke_handler 命令注册清单（generate_handler!）
 ├── app_state.rs (336)   运行期全局状态单一入口 `AppState`（startup/services.rs `app.manage` 注入）：
 │                        16 张执行期表 + 「全局状态总表」文档；详见 §2.1
 │                        （原 consts.rs 已并入 app_consts 命令、本节不列）
@@ -160,7 +160,7 @@ src-tauri/src/
 │   │                     子 agent 通用段/research·coder·general 三 profile/收尾
 │   │                     JSON schema 提示；镜像资产 docs/prompts/subagent/
 │   prompts/system.rs       SYSTEM_PROMPT（主聊天规则底座 + 安全红线）
-│   prompts/voice.rs        VOICE_SYSTEM_PROMPT（语音操控专用短提示：看后动、分步执行、只做桌面事、简短回复；open_app / ui_click 优先、可语音说确认或取消）
+│   prompts/voice.rs        VOICE_SYSTEM_PROMPT（语音操控专用短提示：看后动、分步执行、只做桌面事、网页用内置浏览器、简短回复；open_app / ui_click 优先、可语音说确认或取消）
 │   prompts/summary.rs      SUMMARY_SYSTEM_PROMPT（截断即摘要 ≤200 字）/ COMPACT_SYSTEM_PROMPT（/compact ≤300 字）
 │   prompts/execute.rs      EXECUTE_SYSTEM_PROMPT（任务卡执行）/ STEPWISE_ADDENDUM（逐步执行附加段）
 │   prompts/planner.rs      PLANNER_PROMPT / REPLANNER_PROMPT（bot_plan 动态计划，只输出 JSON）
@@ -178,8 +178,9 @@ src-tauri/src/
 │   │                                    tool_call 增量累积 / token usage 归一
 │   ├── bot_model_loop/core.rs (1428)     核心循环：run_model_loop_core（可注入 mock）+
 │   │                                    dispatch_round（工具分发/回灌）；附图统一编码路径图与内存 PNG（inline_images）
-│   ├── bot_model_loop/shell.rs (870)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
-│   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型）
+│   ├── bot_model_loop/shell.rs (876)    薄壳装配层：run_model_loop（构造 LlmHttp + ModelLoopDeps；
+│   │                                    语音回合按 voiceModelId 解析覆盖模型，无效则审计并回退主模型；
+│   │                                    语音调用 ensure_voice_browser_tools_known 只发现内置 MCP）
 │   ├── bot_model_loop/request.rs (804)  请求装配层：请求体构造 / 429·超限重试 / 轮前准备与压缩
 │   ├── bot_model_loop/sse.rs (871)      SSE 流消费层：逐 chunk 读取 / 空闲超时 / 流内错误
 │   ├── bot_model_loop/guard.rs (722)    防幻觉守卫层：终稿声称与实际动作对账（guard_collect/
@@ -208,11 +209,11 @@ src-tauri/src/
 │   │                                    豁免表 / 与收尾窗叠加）
 ├── bot.rs (217)         bot 族唯一对外门面：跨族 re-export（BotChatResult/TaskRef/ChatMsg/
 │                        model_loop/StopGuard/StopToken/AuditLevel/db::* 等）+ 子模块声明；
-│                        语音参数脱敏（ui_type / ui_batch.steps / hand_off_to_chat 的文本）；
+│                        语音参数脱敏（ui_type / ui_batch.steps / hand_off_to_chat 的文本与 MCP 浏览器入参）；
 │                        **跨族引用一律走 `crate::bot::`**，族外不得直接摸
 │                        `crate::bot_chat::` 这类深层路径（tests-audit/audit_bot_namespace.py
 │                        守卫，族内互引豁免）
-├── bot/agent_profile.rs (218) Agent 身份档（Chat / Voice）：提示词选择、聊天上下文开关、
+├── bot/agent_profile.rs (219) Agent 身份档（Chat / Voice）：提示词选择、聊天上下文开关、
 │                        工具放行范围、历史窗口裁剪；语音会话由 vc::is_vc_session 判档
 ├── bot/params.rs        参数表（缩表版）：只剩仍有卡外消费者的三行（Python 超时 /
 │                        痕迹保留期 / 记忆抽取限频），bot_effective_params 命令供
@@ -230,8 +231,8 @@ src-tauri/src/
 ├── bot/registry.rs (270)  **工具单源真相（阶段 2）** 的门面：类型（ToolCtx 含 feedback / session_id / ToolStatus /
 │                        ToolResult / ToolDef）+ 逐项 re-export——实现按面拆到下面三个子模块，
 │                        `crate::bot::registry::X` 旧路径与旧可见性保持不变
-│   ├── bot/registry/schemas.rs (1473)  76 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
-│   │                                    语音档按 AgentProfile 收窄工具清单且不挂 MCP，
+│   ├── bot/registry/schemas.rs (1480)  76 个 SCHEMA_* 字面量 + TOOLS_TABLE（name/schema/mutating/call；
+│   │                                    语音档按 AgentProfile 收窄工具清单且只挂内置 Playwright 白名单，
 │   │                        数目以 BUILTIN_TOOL_COUNT 为准，子 agent 专属/语音专属工具见 SUBAGENT_ONLY_TOOLS / VOICE_ONLY_TOOLS）→
 │   │                        TOOLS JSON（tools_json）/ MUTATING_TOOLS / dispatch 查表三处全派生
 │   ├── bot/registry/handlers.rs (654)   76 个 call_* 一行转发（ToolCtx + args → 工具实现）
@@ -240,9 +241,9 @@ src-tauri/src/
 │   ├── bot/registry/mentioned_tool_names_tests.rs (77)  工具点名整词匹配单测
 │   ├── bot/registry/claimed_executed_tools_tests.rs (63) 执行声称单测
 │   ├── bot/registry/result_claim_tests.rs (142)  结果值抽取与回声判定单测
-│   └── bot/registry/registry_tests.rs (1353)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
+│   └── bot/registry/registry_tests.rs (1469)  工具表基线守卫（表长 / 条目顺序 / schema 字面量 /
 │                        profile 白名单 / tools JSON 形状）+ TOOLS_TABLE 无 cfg-gated 条目守卫
-├── bot/dispatch.rs (1281)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
+├── bot/dispatch.rs (1356)  工具调度核心 execute_tool / execute_tool_impl：**TOOLS_TABLE 查表**（非 match）+
 │                        pre_execute 洋葱入口 + skill_on_step 钩子 + tool.return 结构化审计；
 │                        工具调用预算的阶梯不在这里（单点在模型循环层 fuse::gate_call），
 │                        dispatch 只留执行计数仪表，不设预算闸、不设墙钟
@@ -277,7 +278,7 @@ src-tauri/src/
 │   │                            子进程资源采样（5s TTL 缓存，口径同 bot/procs：
 │   │                            RSS / CPU / 监听 socket，整棵进程树合计）；
 │   │                            生命周期与配置重载拆在同目录子模块
-│   ├── bot/mcp/manager/lifecycle.rs (461)  连接生命周期：按需连接 / 工具发现 / 调用回收 / 标记失败与退出清理
+│   ├── bot/mcp/manager/lifecycle.rs (509)  连接生命周期：按需连接 / 工具发现 / 调用回收 / 标记失败与退出清理（语音发现只筛内置服务器）
 │   ├── bot/mcp/manager/config.rs (137)     配置重载合流去抖 / reload_from_config / 槽位对齐 apply_config
 │   ├── bot/mcp/manager/send_probe.rs        Send/Sync 断言 + stdio 允许清单与共享构造一致性
 │   ├── bot/mcp/manager/fingerprint_tests.rs  配置指纹稳定性（含 env/headers 变化换指纹）
@@ -291,15 +292,16 @@ src-tauri/src/
 │   ├── bot/mcp/tool_cache.rs    工具清单磁盘快照（mcp-tool-cache.json）：按服务器 id 存
 │   │                            「配置指纹 + 工具清单」——按需启停下「工具可见性」与
 │   │                            「活连接」解耦的载体（没有它，模型看不见未连接的服务器）
-│   ├── bot/mcp/mount.rs (497)   挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
+│   ├── bot/mcp/mount.rs (627)   挂载层：连接快照 → 工具 schema 段（撞名消歧/条数/schema 体积/mutating 分类/首调确认+目的地闸（能力层）
+│   │                            + 语音动作闸 voice_mcp_action_gate：非白名单 MCP 拒绝，变更动作走语音确认并计预算
 │   │                            上限）+ dispatch miss 反查 execute_mcp_tool（带超时/结果整形）；
 │   │                            函数名走进程级登记簿（名字 ↔ 服务器跨断连稳定，不随重连漂移）；
 │   │                            外部工具结果超限（MAX_RESULT_BYTES 30K）同发
 │   │                            tool.output.over_budget（server 字段区分来源）——超长输出必须
 │   │                            留痕；但外部工具**不进**幻觉守卫（claims_mutation 只从内置
 │   │                            注册表派生，外部落盘行为宿主不可知，无从给判据）
-│   ├── bot/mcp/mount/catalog.rs (375)  工具分类与挂载条目构建（NameRegistry 名字登记簿 / schema 整形 / 动态 tools JSON 段）
-│   ├── bot/mcp/mount/tests.rs (742)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线）
+│   ├── bot/mcp/mount/catalog.rs (415)  工具分类与挂载条目构建（NameRegistry 名字登记簿 / schema 整形 / 动态 tools JSON 段 / 语音白名单缓存）
+│   ├── bot/mcp/mount/tests.rs (882)  挂载层单测（工具分类 / 撞名消歧 / schema 体积 / 超限审计接线 / 语音白名单与动作闸）
 │   ├── bot/mcp/secrets.rs       B4-6 机密存储：env/headers blob 走 keyring `mcp:<id>` 条目
 │   │                            （Linux 降级单文件 0600）+ 进程内缓存 + load_config 水合 +
 │   │                            迁移判据；配置永不明文（skip_serializing 收口）
@@ -482,7 +484,7 @@ src-tauri/src/
 │                        存储与触发路径独立（reminders 表）；与作业同一个 30s tick
 ├── due_notify.rs        任务卡截止系统通知：30s 扫描活跃任务（仿 bot_scheduler），截止前 1h 一条、
 │                        截止时刻一条（超 24h 老任务不补发，防升级/重启后轰炸）；通知失败只记日志
-├── bot_slash.rs (1472) + bot_slash/confirm_meta.rs (247)
+├── bot_slash.rs (1487) + bot_slash/confirm_meta.rs (258)
 │                        StopGuard/StopRegistry（/stop 按执行实例隔离；注册表已迁 app_state::AppState，
 │                        见 §2.1）、危险操作确认（分级 / 触发原因 /「始终信任此应用」写入：普通会话由主窗口
 │                        ConfirmMap 呈现，语音会话只由语音浮窗 `vc-pill` 确认卡呈现并直接应答，宿主可见性
@@ -620,7 +622,8 @@ src-tauri/src/
 │   │                 状态 + 最近延迟，不读屏不写库）
 │   ├── vc/policy.rs (384) 纯函数：不可逆动作词表（中文子串 + 英文整词）、回车判定、
 │   │                 语音会话确认口径（白名单之下，可信应用里的不可逆动作仍确认）
-│   ├── vc/scope.rs (89) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
+│   ├── vc/scope.rs (168) 语音会话工具范围（纯函数）：桌面组 + ask_user / time / activate_tools / hand_off_to_chat
+│   │                 + 内置 Playwright 浏览器工具白名单（mcp_tool_allowed_in_vc）
 │   ├── vc/context.rs (1410) 屏幕上下文装配：前台窗口控件树 → ui_inspect 同款行文本
 │   │                 （容器裁剪 + 150 行 / 6000 字符显式截断）+ 前台窗口截图（内存、缩放）
 │   │                 + 树语义差分与 settle 终帧双给（内存直传、单张 ≤VC_SHOT_MAX_BYTES、
@@ -675,7 +678,7 @@ src-tauri/src/
 │                     复用/轮换，session_kind='voice'，不进聊天列表；默认标题「语音操控」在
 │                     首个非空行转录时改写，≤20 字；forget_voice_session(_slot) 供删除记录清槽）
 ├── voice/               语音内核（采集 → VAD → 识别 → 转录）
-│   ├── voice/mod.rs (1491) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
+│   ├── voice/mod.rs (1450) 状态机 idle→recording→finalizing→idle + vc_press / vc_release /
 │   │                 vc_cancel / vc_state / vc_session_state / vc_handsfree_start /
 │   │                 vc_handsfree_stop 命令 + vc-state / vc-transcript-ready（{turnId,text}）
 │   │                 事件；按下时把浮窗锚定到鼠标屏；PTT 事件串行队列（重复按下幂等）；
@@ -692,13 +695,13 @@ src-tauri/src/
 │   │                 退出、取消只丢当前句），退出清理首步 stop_handsfree_for_exit；
 │   │                 待答语音提问（ask 模块）：在途回合挂待答提问且无待确认卡时按下转录音
 │   │                 并置作答意图，终稿在停止词之后接 resolve_voice_ask（作答/保留/丢弃）
-│   ├── voice/ask.rs (526) 语音作答提问卡内核：登记表（仅 active_voice_turn 有值时登记，
+│   ├── voice/ask.rs (518) 语音作答提问卡内核：登记表（仅 active_voice_turn 有值时登记，
 │   │                 守卫 Drop 按 qid 幂等注销）/ 作答意图 arm（90s TTL）/ 解析
 │   │                 parse_voice_ask_reply（假设→字母→序号→原文→Unclear）/
 │   │                 resolve_voice_ask 四态与 vc.ask_voice 审计（只记结构字段）/
 │   │                 提交走 ask_engine::reply_task_question 或 elicit_respond
 │   ├── voice/ask_tests.rs (732) 语音作答解析全表 / 登记资格 / 四态 / 审计脱敏 / PTT 接线守卫单测（独立测试子模块）
-│   ├── voice/session.rs (1125) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
+│   ├── voice/session.rs (1074) 免提会话状态（active/generation/cancel_epoch/last_voice_at/
 │   │                 speech_active/finals_in_flight/单槽 PendingTranscript/barge_stops（utterance → 被打断旧回合））；
 │   │                 capture_gate 同源前置（开关/UI 总开关/模型/权限/遮蔽名单 fail-closed）；
 │   │                 30s 静置看门狗（250ms tick、每 4 tick 健康复检、忙则续期）与超长截断
@@ -714,9 +717,9 @@ src-tauri/src/
 │   │                 待答语音提问：on_barge_in 挂待答提问只置作答意图早退（不打断、不发
 │   │                 vc.barge_in），complete_final 在停止词后接 resolve_voice_ask
 │   │                 （作答/失效清 barge_stops 丢弃，Unclear 强制打断后照旧派发新指令）
-│   ├── voice/session_tests.rs (817) 免提会话 / 开口打断 / 本地停止词与延迟埋点 / 待答语音提问免提接线单测（独立测试子模块）
-│   ├── voice/tests.rs (1092) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 待答语音提问接线守卫 / 延迟接线等单测（独立测试子模块）
-│   ├── voice/hotkey.rs (945) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
+│   ├── voice/session_tests.rs (808) 免提会话 / 开口打断 / 本地停止词与延迟埋点 / 待答语音提问免提接线单测（独立测试子模块）
+│   ├── voice/tests.rs (1079) 状态机 / 命令 / 事件 / 在途回合 / 临时字单出口与识别串行 / 预取生命周期 / 免提生命周期与语音确认 / 本地停止词拦截 / 待答语音提问接线守卫 / 延迟接线等单测（独立测试子模块）
+│   ├── voice/hotkey.rs (938) 按住说话两键热键：平台默认（macOS ⌃V / Windows Ctrl+Q）与预设、
 │   │                 校验（W/N/T 单源冲突、系统保留键）、vc-settings.json 持久化（含
 │   │                 autoCollapse 自动收起与 mouseAutoApprove 鼠标操作免确认开关）、事务式注册/切换/回滚、
 │   │                 vc_hotkey_get / vc_hotkey_set / vc_auto_collapse_get / vc_auto_collapse_set /
@@ -741,10 +744,10 @@ src-tauri/src/
 │   │                 退出直接销毁；vc-cursor-visual 广播 active / click / right-click /
 │   │                 middle-click / scroll-up / scroll-down / drag 状态
 │   ├── voice/models.rs (538) 三模型实测 URL+sha256 + 按需下载 + 进度事件（就绪校验按文件戳缓存）
-│   ├── voice/audio.rs (762) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样 +
+│   ├── voice/audio.rs (761) cpal 采集（建流在专属线程内，kill drop 即停）+ 16k 重采样 +
 │   │                 固定 512 样本整帧重分块（跨回调余样留存）+ 独立原子槽实时电平峰值（不消费 PCM 帧）
-│   ├── voice/vad.rs (229) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 流式 score_chunk；
-│   │                 静音裁剪仅测试保留）
+│   ├── voice/vad.rs (153) Silero VAD 流式包装（512 窗 + 64 样本上下文 + 流式 score_chunk；
+│   │                 逐块概率供 listen.rs 分段，无整段静音裁剪）
 │   ├── voice/listen.rs (1014) 流式聆听内核：32ms 帧分段状态机（400ms 预录不截首字、
 │   │                 2 帧起点 / 3 帧 barge、免提 700ms 静音断句 + 300ms 尾音、单句 30s 上限、
 │   │                 PTT 松手手动收口）、独立采集线程轮询命令与 200ms 尾帧排空、免提取消
@@ -752,7 +755,23 @@ src-tauri/src/
 │   ├── voice/asr_lane.rs (608) 全局单线程 ASR 队列：partial 单飞合并最新 + 12s 尾窗、
 │   │                 PartialThrottle 降频/停用、final 丢弃排队 partial 并优先于在途后续执行、
 │   │                 串行 finals 不报 busy；临时字只经回调发 vc-pill
-│   └── voice/asr.rs (1013) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
+│   ├── voice/asr.rs (1011) Kaldi 兼容 fbank + LFR + CMVN + 四输入 ONNX 推理 + CTC 解码（切片 2）
+│   ├── voice/tts/mod.rs (851) 语音回复（本地朗读）：voice-tts.json 持久化（含 engine 与 naturalVoice 档位）、音色过滤排序、
+│   │                 tts_get_settings / tts_set_settings / tts_voices / tts_speak / tts_stop、
+│   │                 自然档路由与失败回退说明（natural_fallback）、vc-tts-state 事件、
+│   │                 录音前 stop_for_capture 与退出 shutdown（7 单测）
+│   ├── voice/tts/macos.rs (316) AVSpeechSynthesizer 后端：主线程调度、delegate 句数回收、音色枚举与语速映射
+│   ├── voice/tts/windows.rs (538) SAPI 5 SpVoice 后端：独立 COM STA 线程排队、GetStatus 轮询、音色枚举与 LCID 区域转换
+│   ├── voice/tts/moss/mod.rs (211) 自然音色档协调：模型状态/下载/删除、降级原因、
+│   │                 tts_natural_status / tts_natural_voices / tts_natural_download / tts_natural_remove、
+│   │                 停止代数与停播/卸载
+│   ├── voice/tts/moss/model.rs (636) MOSS 8 文件清单（716,921,866 字节）与 sha256、ModelScope/hf-mirror
+│   │                 逐份下载（.part 流式校验）、就绪校验缓存、tts-natural-progress 广播与删除
+│   ├── voice/tts/moss/runtime.rs (1123) ort 推理链：prefill → fixed frame → decode_step → codec decode_full、
+│   │                 内置 tokenizer（官方 nmt_nfkc Precompiled 归一化）、18 个内置音色选择（默认 Junhao）与校验、文本轻清洗（句末软标点改句号/逐块规范化）与 75 token 长句切分、RTF 预算与取消检查
+│   ├── voice/tts/moss/worker.rs (168) 合成线程：懒加载与卸载模型、模型目录/音色变化时重载、失败/过慢降级回退
+│   └── voice/tts/moss/player.rs (425) cpal 播放线程：设备格式转换/重采样、句级 idle 通知、
+│                     空闲 3 秒释放设备与停播确认
 ├── bot_desktop.rs (1231) 电脑辅助 Tier1（N4，看 / 打开 / 把东西递到用户手上）：reveal_path
 │                        （opener 定位，白名单闸）/ open_url（公网闸 ensure_public_http_url）/ open_app（系统显示名解析应用并打开，语音会话过遮蔽名单）/
 │                        clipboard_write（官方 clipboard-manager v2）/ copy_file_to_clipboard
@@ -1148,7 +1167,7 @@ flowchart TD
 
 ## 6.4 源文件清单（完整列表，由 `tests-audit/audit_module_map.py` 对拍）
 
-`src-tauri/src/` 实际 426 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
+`src-tauri/src/` 实际 434 个 `.rs` 文件（按模块分组）。本节由 `audit_module_map.py`
 对拍：每条必须指向真实文件，每个源文件必须在本节列出。新增模块请同步登记。
 
 ### 顶层
@@ -1279,6 +1298,14 @@ flowchart TD
 - `voice/session.rs`
 - `voice/session_tests.rs`
 - `voice/tests.rs`
+- `voice/tts/macos.rs`
+- `voice/tts/mod.rs`
+- `voice/tts/windows.rs`
+- `voice/tts/moss/mod.rs`
+- `voice/tts/moss/model.rs`
+- `voice/tts/moss/runtime.rs`
+- `voice/tts/moss/worker.rs`
+- `voice/tts/moss/player.rs`
 - `voice/vad.rs`
 - `bot_web/destination.rs`
 - `bot_web/fetch.rs`

@@ -44,11 +44,14 @@ const MODEL_ROWS: ModelRow[] = [
   },
 ];
 
-const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = {
-  not_determined: "未授权",
+const MIC_LABELS: Record<MicPermission, string> = {
+  granted: "已授权",
   denied: "已拒绝",
   restricted: "受限",
+  not_determined: "未授权",
 };
+
+const MIC_TAGS: Record<Exclude<MicPermission, "granted">, string> = MIC_LABELS;
 
 type Progress = { file: string; got: number; total: number };
 
@@ -66,7 +69,6 @@ type VoiceModelOption = {
   model: string;
   provider: string;
   enabled: boolean;
-  vendor: string | null;
 };
 
 type VoiceModelInfo = { current: string | null; options: VoiceModelOption[] };
@@ -74,7 +76,6 @@ type VoiceModelInfo = { current: string | null; options: VoiceModelOption[] };
 type ProbeResult = {
   seesImage: boolean;
   detail: string;
-  model: string;
   cached: boolean;
 };
 
@@ -96,7 +97,6 @@ function normalizeVoiceModelOption(v: unknown): VoiceModelOption | null {
     model: o.model,
     provider: o.provider,
     enabled: o.enabled,
-    vendor: typeof o.vendor === "string" ? o.vendor : null,
   };
 }
 
@@ -125,16 +125,10 @@ function isProbeResult(v: unknown): v is ProbeResult {
   return (
     typeof o.seesImage === "boolean" &&
     typeof o.detail === "string" &&
+    // 界面不展示 model，但线协议仍要求存在该字段
     typeof o.model === "string" &&
     typeof o.cached === "boolean"
   );
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 type HotkeyPreset = { shortcut: string; display: string; label: string };
@@ -145,8 +139,6 @@ type HotkeyInfo = {
   display: string;
   defaultShortcut: string;
   defaultDisplay: string;
-  legacyShortcut: string;
-  legacyDisplay: string;
   presets: HotkeyPreset[];
   isDefault: boolean;
   registered: boolean;
@@ -222,19 +214,12 @@ function isVcDiagnostics(v: unknown): v is VcDiagnostics {
   );
 }
 
-const DIAG_MIC_LABELS: Record<MicPermission, string> = {
-  granted: "已授权",
-  denied: "已拒绝",
-  restricted: "受限",
-  not_determined: "未授权",
-};
-
 function formatDiagnostics(d: VcDiagnostics): string {
   return [
     `语音开关 ${d.vcEnabled ? "已开" : "已关"}`,
     `界面自动化 ${d.uiAutomation ? "已开" : "已关"}`,
     `语音模型 ${d.modelsReady ? "就绪" : "未就绪"}`,
-    `麦克风 ${DIAG_MIC_LABELS[d.micPermission]}`,
+    `麦克风 ${MIC_LABELS[d.micPermission]}`,
     `热键 ${d.hotkeyRegistered ? "已注册" : "未注册"}`,
     `免提 ${d.handsFreeActive ? "开启中" : "未开启"}`,
     `最近延迟 ${d.recentLatencies.length} 条`,
@@ -293,7 +278,6 @@ export {
   isShotsInfo,
   normalizeVoiceModelInfo,
   isProbeResult,
-  formatBytes,
   errorText,
   comboFromKeyboardEvent,
   isHotkeyInfo,

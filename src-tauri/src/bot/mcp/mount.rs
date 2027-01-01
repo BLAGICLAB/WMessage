@@ -26,7 +26,7 @@ use super::manager::shared;
 
 pub(crate) use catalog::{
     find_mounted, is_blocked_tool_name, is_mutating_mounted, mcp_tools_json_body,
-    mountable_tool_count,
+    mcp_tools_json_body_for_voice, mountable_tool_count,
 };
 pub use catalog::{mcp_mounted_tools, McpMountedTool, McpToolRef, NameRegistry};
 
@@ -223,6 +223,130 @@ async fn destination_gate_for_mcp<R: tauri::Runtime>(
     None
 }
 
+// ── 语音会话白名单浏览器动作闸：语音确认 + 改动预算 ─────────────────────
+
+/// 语音会话里白名单 MCP 工具的执行前闸（只在语音会话生效，普通聊天零变化）：
+/// - 非白名单 MCP 工具即使在语音会话里也拒绝（与 dispatch 范围闸同源，双保险）；
+/// - 变更类动作（annotations 判定）先请用户确认（语音浮窗确认卡 + 语音确认），
+///   批准后才计入语音改动预算；拒绝 / 超预算不执行；
+/// - 只读工具（snapshot / find / wait_for）直接放行。
+async fn voice_mcp_action_gate<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    mounted: &McpToolRef,
+    args: &str,
+    interactive: bool,
+    session_id: Option<&str>,
+) -> Option<crate::bot::registry::ToolResult> {
+    if !crate::vc::is_vc_session(session_id) {
+        return None;
+    }
+    if !crate::vc::scope::mcp_tool_allowed_in_vc(&mounted.server_id, &mounted.tool_name) {
+        return Some(crate::bot::registry::ToolResult::denied(format!(
+            "⚠️ 语音操控会话里不开放 MCP 工具「{}」；只放行内置 Playwright 浏览器工具白名单。",
+            mounted.tool_name
+        )));
+    }
+    if !mounted.mutating {
+        return None;
+    }
+    let detail = voice_mcp_action_detail(&mounted.tool_name, args);
+    let approved = crate::bot_slash::ask_user_confirm(
+        app,
+        &mounted.tool_name,
+        &detail,
+        interactive,
+        session_id,
+    )
+    .await;
+    if !approved {
+        return Some(crate::bot::registry::ToolResult::denied(format!(
+            "用户未确认语音会话里的浏览器动作「{}」，未执行。",
+            mounted.tool_name
+        )));
+    }
+    if let Err(msg) = crate::vc::consume_mutating(session_id) {
+        return Some(crate::bot::registry::ToolResult::denied(msg));
+    }
+    None
+}
+
+/// 语音 MCP 动作确认详情（纯函数）：按工具与参数生成人话描述；可能来自识别
+/// 文本的部分统一放在「输入：」/「选择：」之后（`private_safe_detail` 据此在
+/// 审计 / 系统通知脱敏，确认卡仍展示完整原文）；未知形态不倾倒原始入参。
+fn voice_mcp_action_detail(tool_name: &str, args: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+    };
+    let clip = |t: &str, n: usize| crate::bot::truncate_for_log(t, n);
+    let elem = || -> String {
+        let e = s("element");
+        if e.is_empty() {
+            clip(s("target"), 60)
+        } else {
+            clip(e, 60)
+        }
+    };
+    match tool_name {
+        "browser_navigate" => format!("打开网页：{}", clip(s("url"), 200)),
+        "browser_navigate_back" => "浏览器后退到上一页".to_string(),
+        "browser_click" => format!("点击网页元素「{}」", elem()),
+        "browser_type" => {
+            let submit = v.get("submit").and_then(|x| x.as_bool()).unwrap_or(false);
+            format!(
+                "在网页元素「{}」输入：{}{}",
+                elem(),
+                clip(s("text"), 80),
+                if submit {
+                    "（输入后按回车提交）"
+                } else {
+                    ""
+                }
+            )
+        }
+        "browser_fill_form" => {
+            let fields = v
+                .get("fields")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let pairs: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("字段");
+                    let value = f.get("value").and_then(|x| x.as_str()).unwrap_or("");
+                    format!("{}={}", clip(name, 30), clip(value, 60))
+                })
+                .collect();
+            format!(
+                "填写网页表单（{} 项）输入：{}",
+                fields.len(),
+                clip(&pairs.join("；"), 300)
+            )
+        }
+        "browser_press_key" => format!("在浏览器按「{}」键", clip(s("key"), 30)),
+        "browser_select_option" => {
+            let vals: Vec<String> = v
+                .get("values")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|x| clip(x, 40))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("在网页元素「{}」选择：{}", elem(), vals.join("、"))
+        }
+        "browser_hover" => format!("悬停在网页元素「{}」上", elem()),
+        "browser_tabs" => format!("操作浏览器标签页：{}", clip(s("action"), 20)),
+        _ => format!("执行浏览器动作：{tool_name}"),
+    }
+}
+
 // 阶段 4：dispatch 路由桥
 
 /// MCP 工具面的配置严格读取（路径注入，纯 IO 可单测）。
@@ -308,7 +432,7 @@ pub(crate) async fn execute_mcp_tool(
     let server = servers.into_iter().find(|s| s.id == mounted.server_id);
     match server {
         Some(cfg) if cfg.enabled => {
-            // 能力层收编：两道闸都在调远端之前，先到先拒。
+            // 能力层收编：各道闸都在调远端之前，先到先拒。
             // 1) 服务器首调确认（全部 MCP 工具，批准记会话）
             if let Some(denied) = confirm_server_once(app, &mounted, interactive, session_id).await
             {
@@ -326,6 +450,12 @@ pub(crate) async fn execute_mcp_tool(
                 session_id,
             )
             .await
+            {
+                return denied;
+            }
+            // 3) 语音会话白名单浏览器动作：变更类动作确认 + 语音改动预算
+            if let Some(denied) =
+                voice_mcp_action_gate(app, &mounted, args, interactive, session_id).await
             {
                 return denied;
             }

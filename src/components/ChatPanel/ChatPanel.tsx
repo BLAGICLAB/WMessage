@@ -45,6 +45,7 @@ import { useChatStream } from "./useChatStream";
 import { useChatSessionActions } from "./useChatSessionActions";
 import { useChatSend } from "./useChatSend";
 import { useVcVoiceSend } from "../VoiceControl/useVcVoiceSend";
+import { useVoiceReplyTts } from "../VoiceControl/useVoiceReplyTts";
 
 /** 模型下拉条目集合协议：types.ModelItem 的来源协议收窄用 */
 type Props = {
@@ -310,6 +311,7 @@ export function ChatPanel({ enabled, tasks, onUpdateTask, escBlocked }: Props) {
   // 语音操控：内核识别完成 → 转录文本经独立语音会话发送（语音执行档），
   // 不借用当前聊天会话、不动聊天面板状态
   useVcVoiceSend();
+  useVoiceReplyTts(sessionId, sessionIdRef);
   useTauriListen<{ sessionId: string; text: string }>("bot-chat-report", (payload) => {
     if (payload.sessionId !== sessionIdRef.current) return;
     setMessages((prev) => {

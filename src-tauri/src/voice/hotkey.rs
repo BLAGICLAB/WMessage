@@ -19,7 +19,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcut, Modifiers, Shortcut};
 
 use crate::error::{CommandError, CommandResult};
 
-/// 配置文件对拍版本号（结构变化时递增并在读取处迁移/回落默认）
+/// 配置文件结构版本号（只写不校验；读取靠字段 `default` 兼容旧文件）
 const SETTINGS_VERSION: u32 = 2;
 const SETTINGS_FILE: &str = "vc-settings.json";
 
@@ -370,8 +370,6 @@ pub struct VcHotkeyInfo {
     pub display: String,
     pub default_shortcut: String,
     pub default_display: String,
-    pub legacy_shortcut: String,
-    pub legacy_display: String,
     pub presets: Vec<VcHotkeyPreset>,
     pub is_default: bool,
     /// 当前是否真的在系统注册了该热键（仅功能开启时可能为 true）
@@ -430,44 +428,42 @@ struct MouseAutoApproveDoc {
     mouse_auto_approve: bool,
 }
 
-/// 完成后自动收起（默认关）：配置文件缺失或损坏都按关闭处理
-pub(crate) fn auto_collapse_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+/// 只读某个布尔开关：配置缺失或损坏都按关闭处理，其他字段非法不影响读取
+fn read_switch_flag<R: tauri::Runtime, T: serde::de::DeserializeOwned>(
+    app: &AppHandle<R>,
+    label: &str,
+    extract: impl FnOnce(T) -> bool,
+) -> bool {
     let path = settings_path(app);
     let raw = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
         Err(e) => {
-            log::warn!(target: "voice::hotkey", "读取自动收起配置失败，按关闭处理：{e}");
+            log::warn!(target: "voice::hotkey", "读取{label}配置失败，按关闭处理：{e}");
             return false;
         }
     };
-    match serde_json::from_str::<AutoCollapseDoc>(&raw) {
-        Ok(doc) => doc.auto_collapse,
+    match serde_json::from_str::<T>(&raw) {
+        Ok(doc) => extract(doc),
         Err(e) => {
-            log::warn!(target: "voice::hotkey", "自动收起配置解析失败，按关闭处理：{e}");
+            log::warn!(target: "voice::hotkey", "{label}配置解析失败，按关闭处理：{e}");
             false
         }
     }
 }
 
+/// 完成后自动收起（默认关）：配置文件缺失或损坏都按关闭处理
+pub(crate) fn auto_collapse_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    read_switch_flag(app, "自动收起", |doc: AutoCollapseDoc| {
+        doc.auto_collapse
+    })
+}
+
 /// 语音会话的 ui_mouse 是否全部免确认（默认关）：配置文件缺失或损坏都按关闭处理
 pub(crate) fn mouse_auto_approve_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
-    let path = settings_path(app);
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(e) => {
-            log::warn!(target: "voice::hotkey", "读取鼠标免确认配置失败，按关闭处理：{e}");
-            return false;
-        }
-    };
-    match serde_json::from_str::<MouseAutoApproveDoc>(&raw) {
-        Ok(doc) => doc.mouse_auto_approve,
-        Err(e) => {
-            log::warn!(target: "voice::hotkey", "鼠标免确认配置解析失败，按关闭处理：{e}");
-            false
-        }
-    }
+    read_switch_flag(app, "鼠标免确认", |doc: MouseAutoApproveDoc| {
+        doc.mouse_auto_approve
+    })
 }
 
 fn settings_path<R: tauri::Runtime>(app: &AppHandle<R>) -> PathBuf {
@@ -685,7 +681,6 @@ pub(crate) fn init<R: tauri::Runtime>(app: &AppHandle<R>) {
 fn info_for<R: tauri::Runtime>(app: &AppHandle<R>, platform: Platform) -> VcHotkeyInfo {
     let sc = configured_shortcut(app, platform);
     let default = default_for(platform);
-    let legacy = legacy_for(platform);
     let enabled = crate::vc::config::vc_enabled_with(app);
     let (registered, error) = {
         let rt = runtime();
@@ -697,8 +692,6 @@ fn info_for<R: tauri::Runtime>(app: &AppHandle<R>, platform: Platform) -> VcHotk
         display: display_for(platform, &sc),
         default_shortcut: default.into_string(),
         default_display: display_for(platform, &default),
-        legacy_shortcut: legacy.into_string(),
-        legacy_display: display_for(platform, &legacy),
         presets: presets_for(platform),
         is_default: sc == default,
         registered,

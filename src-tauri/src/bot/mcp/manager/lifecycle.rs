@@ -131,6 +131,28 @@ impl McpManager {
         futures_util::future::join_all(futures).await;
     }
 
+    /// 语音回合按需发现：只拉起内置 MCP 服务器（内置 Playwright），
+    /// 用户自装的其它 MCP 服务器不进入语音档，也不该为此消耗启动耗时。
+    pub async fn ensure_voice_browser_tools_known<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+    ) {
+        let targets = self.servers_needing_voice_discovery();
+        let futures: Vec<_> = targets
+            .iter()
+            .map(|cfg| self.discover_tools(app, cfg))
+            .collect();
+        futures_util::future::join_all(futures).await;
+    }
+
+    /// 语音回合待发现目标：在常规待发现集合上只保留内置服务器。
+    fn servers_needing_voice_discovery(&self) -> Vec<McpServerConfig> {
+        self.servers_needing_discovery()
+            .into_iter()
+            .filter(|cfg| crate::bot::mcp::builtin::is_builtin_id(&cfg.id))
+            .collect()
+    }
+
     /// 工具发现：连上 → 列工具 → 断开 → 落盘快照 → 槽位转静默待命。
     ///
     /// 失败时槽位转 Down 并进入冷却（冷却期内不再重试）——没有冷却的话，
@@ -456,6 +478,32 @@ impl McpManager {
                 stopped += 1;
             }
         }
+        self.touch_tools_generation();
         stopped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 语音按需发现只筛内置服务器，用户自装服务器不进入目标列表
+    #[test]
+    fn voice_discovery_targets_only_builtin_server() {
+        let mgr = McpManager::default();
+        let make = |id: &str, name: &str| McpServerConfig {
+            id: id.into(),
+            name: name.into(),
+            transport: "stdio".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        *mgr.enabled.lock().unwrap_or_else(|e| e.into_inner()) = vec![
+            make(crate::bot::mcp::builtin::PLAYWRIGHT_ID, "Playwright"),
+            make("user-playwright", "Playwright"),
+        ];
+        let targets = mgr.servers_needing_voice_discovery();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, crate::bot::mcp::builtin::PLAYWRIGHT_ID);
     }
 }

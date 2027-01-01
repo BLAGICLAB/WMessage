@@ -30,7 +30,7 @@ fn record_limit_truncates_pcm_only_after_deadline() {
         &mut short
     ));
     assert_eq!(short.len(), 1600, "未到上限不得截断");
-    let cap = (MAX_RECORD_SECS as usize) * TARGET_SAMPLE_RATE;
+    let cap = (MAX_RECORD_SECS as usize) * audio::TARGET_RATE as usize;
     let mut over = vec![1_i16; cap + 5000];
     assert!(truncate_to_record_limit(
         Duration::from_secs(MAX_RECORD_SECS),
@@ -336,7 +336,9 @@ fn press_and_release_wire_turn_tracking() {
     let track = release
         .find("turn_tracker().track")
         .expect("识别完成必须登记在途回合");
-    let emit = release.find("vc-transcript-ready").expect("必须发转录事件");
+    let emit = release
+        .find("emit_transcript_ready")
+        .expect("必须发转录事件");
     assert!(track < emit, "先登记 turn 再发事件，避免热键抢跑");
     // 模型循环两个 bot-turn-status 出口（终态回调 + panic 兜底）都要上报清理
     let shell = include_str!("../bot_model_loop/shell.rs");
@@ -426,21 +428,6 @@ fn finalize_guard_clears_only_matching_generation() {
     assert!(
         !st.finalizing && !st.cancel_finalize,
         "同代际守卫必须同时放开闸与取消标记"
-    );
-}
-
-/// 限时执行：按时完成返回结果，超时返回可读错误
-#[test]
-fn run_with_timeout_reports_result_and_timeout() {
-    let ok = run_with_timeout(Duration::from_millis(200), || 7).expect("按时完成");
-    assert_eq!(ok, 7);
-    let timed_out = run_with_timeout(Duration::from_millis(10), || {
-        std::thread::sleep(Duration::from_millis(120));
-        9
-    });
-    assert!(
-        timed_out.as_ref().is_err_and(|e| e.contains("超时")),
-        "超时必须返回可读错误：{timed_out:?}"
     );
 }
 

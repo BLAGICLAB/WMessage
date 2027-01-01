@@ -41,7 +41,6 @@ pub(crate) struct CaptureJob {
 
 impl CaptureJob {
     /// 停止采集（drop 停止信号；帧接收端保留供收尾排空）
-    #[allow(dead_code)] // release / cancel 路径用（编译器看不到 manager 的 drop 模式）
     pub(crate) fn stop(&mut self) {
         self.kill = None;
     }

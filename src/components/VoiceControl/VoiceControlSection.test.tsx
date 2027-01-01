@@ -54,8 +54,6 @@ const hotkeyInfo = {
   display: "⌃V",
   defaultShortcut: "control+KeyV",
   defaultDisplay: "⌃V",
-  legacyShortcut: "control+super+KeyV",
-  legacyDisplay: "⌃⌘V",
   presets: [
     { shortcut: "control+KeyV", display: "⌃V", label: "推荐（默认）" },
     { shortcut: "control+KeyQ", display: "⌃Q", label: "备选" },
@@ -83,6 +81,10 @@ beforeEach(() => {
     if (cmd === "vc_blocklist_get") return [];
     if (cmd === "vc_trace_shots_info") return { count: 0, bytes: 0 };
     if (cmd === "vc_diagnostics_get") return diagnosticsFixture;
+    if (cmd === "tts_get_settings")
+      return { enabled: false, voiceId: "", rate: 1.0, scope: "all" };
+    if (cmd === "tts_voices")
+      return [{ id: "zh-test", name: "婷婷", locale: "zh-CN", quality: "default" }];
     return null;
   });
   mocks.listenMock.mockReset();

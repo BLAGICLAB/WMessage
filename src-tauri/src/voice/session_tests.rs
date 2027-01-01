@@ -166,7 +166,6 @@ fn watchdog_idle_timeout_stops_session_and_closes_mic() {
 fn pending_transcript_latest_wins_and_flushes_after_old_turn_clears() {
     let _tracker = super::super::tracker_test_lock();
     let (_app, handle) = mock_app();
-    handle_state(&handle);
     let (generation, epoch) = {
         let mut st = lock_state();
         let (generation, rx) = st.activate(Instant::now());
@@ -237,7 +236,6 @@ fn pending_transcript_latest_wins_and_flushes_after_old_turn_clears() {
 fn pending_transcript_times_out_and_audits_dropped_timeout() {
     let _tracker = super::super::tracker_test_lock();
     let (_app, handle) = mock_app();
-    handle_state(&handle);
     let (generation, epoch) = {
         let mut st = lock_state();
         let (generation, rx) = st.activate(Instant::now());
@@ -286,7 +284,6 @@ fn barge_in_stops_bound_turn_and_marks_unbound_stop_when_bound() {
     let _tracker = super::super::tracker_test_lock();
     let (_app, handle) = mock_app();
     handle.manage(crate::app_state::AppState::default());
-    handle_state(&handle);
     {
         let (_, rx) = lock_state().activate(Instant::now());
         drop(rx);
@@ -416,10 +413,6 @@ fn stop_word_only_intercepts_bound_turn_with_exact_whitelist() {
     super::super::discard_tracked_turn(&handle, "stop-turn");
 }
 
-fn handle_state(_handle: &AppHandle<tauri::test::MockRuntime>) {
-    // 预取测试与全局回合表需要串行；此处只占位便于语义清晰
-}
-
 /// 回归（VC-21）：免提开口打断已先停旧轮并清空绑定，迟到的停止词终稿仍须按
 /// 停止词语境拦截——审计归因旧回合，不新建回合、不派发给模型。
 #[test]
@@ -428,7 +421,6 @@ fn barge_in_stop_word_is_intercepted_after_old_turn_clears() {
     let _tracker = super::super::tracker_test_lock();
     let (_app, handle) = mock_app();
     handle.manage(crate::app_state::AppState::default());
-    handle_state(&handle);
     let (generation, cancel_epoch) = {
         let mut st = lock_state();
         let (generation, rx) = st.activate(Instant::now());
@@ -479,7 +471,6 @@ fn barge_in_non_stop_phrase_dispatches_as_new_turn() {
     let _tracker = super::super::tracker_test_lock();
     let (_app, handle) = mock_app();
     handle.manage(crate::app_state::AppState::default());
-    handle_state(&handle);
     let (generation, cancel_epoch) = {
         let mut st = lock_state();
         let (generation, rx) = st.activate(Instant::now());

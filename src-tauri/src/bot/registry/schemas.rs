@@ -1224,7 +1224,8 @@ pub fn tools_json() -> &'static str {
 
 /// 语音档工具清单：桌面组 + 语音辅助工具（`vc::scope` 允许清单），
 /// 在主可见工具里按名字收窄。与 dispatch 层的语音范围闸同源——schema 先
-/// 收窄一次，dispatch 再拒一次（双保险）；MCP 工具不挂进语音档。
+/// 收窄一次，dispatch 再拒一次（双保险）；内置 Playwright 浏览器工具另行
+/// 按白名单追加（见 `tools_json_with_mcp`）。
 fn voice_tools_json() -> &'static str {
     static CACHE: OnceLock<String> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -1317,9 +1318,10 @@ pub fn profile_whitelist(profile: crate::db::SubagentProfile) -> &'static [&'sta
 ///
 /// 返回 `Cow`：无配置时原样借静态串（热路径零分配不变），有配置收窄才现算 owned。
 pub fn tools_json_for(session_id: Option<&str>) -> std::borrow::Cow<'static, str> {
-    // 语音回合（VC 登记表在册）：只给语音档工具 schema（桌面组 + 辅助工具）。
-    // 语音不挂子 agent profile / onion 配置，也不走分组挂载开关——它自己的
-    // 允许清单就是上限（dispatch 层同表再拒一次）。
+    // 语音回合（VC 登记表在册）：只给语音档工具 schema（桌面组 + 辅助工具）；
+    // 内置 Playwright 白名单由 `tools_json_with_mcp` 另行追加。语音不挂子 agent
+    // profile / onion 配置，也不走分组挂载开关——它自己的允许清单就是上限
+    //（dispatch 层同表再拒一次）。
     if crate::vc::is_vc_session(session_id) {
         return std::borrow::Cow::Borrowed(voice_tools_json());
     }
@@ -1353,6 +1355,7 @@ pub fn tools_json_for(session_id: Option<&str>) -> std::borrow::Cow<'static, str
 /// 主 agent 的完整工具清单（阶段 3 MCP 挂载点，机制 A）：
 /// 内置静态 JSON 尾部追加外部 MCP 工具（增量挂载，内置 BUILTIN_TOOL_COUNT 个工具的 schema 字节不动）。
 /// - 子 agent 会话：短路返回白名单（外部 MCP 工具不进子 agent，§5.1 边界不破）；
+/// - 语音会话：只追加内置 Playwright 白名单工具（`mount::mcp_tools_json_body_for_voice`）；
 /// - 无 MCP 连接：原样返回静态 &'static str（零分配，热路径不变）；
 /// - 有连接：Owned String = 静态 JSON 摘尾 + `mount::mcp_tools_json_body()` + 收尾。
 /// 消费点 bot_model_loop 对拼装结果 fail-soft：schema 构建层保证 JSON
@@ -1365,11 +1368,15 @@ pub fn tools_json_with_mcp(session_id: Option<&str>) -> std::borrow::Cow<'static
         .is_some();
     let is_voice = crate::vc::is_vc_session(session_id);
     let base = tools_json_for(session_id);
-    if is_subagent || is_voice {
-        // 子 agent 白名单 / 语音档桌面清单：静态借用返回（语音不挂 MCP 工具）
+    if is_subagent {
+        // 子 agent 白名单：静态借用返回
         return base;
     }
-    let body = crate::bot::mcp::mount::mcp_tools_json_body();
+    let body = if is_voice {
+        crate::bot::mcp::mount::mcp_tools_json_body_for_voice()
+    } else {
+        crate::bot::mcp::mount::mcp_tools_json_body()
+    };
     if body.is_empty() {
         return base;
     }

@@ -179,9 +179,9 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 |---|---|---|---|
 | 风控常量 | `src-tauri/src/bot/constants.rs` | 351 | 单一真相源；所有限额 |
 | 参数注册表 | `src-tauri/src/bot/params.rs` | 182 | 已缩表到三行；**不再**是风控来源 |
-| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1281 | 9 级闸序、10 条早退路径（dispatch 内 9 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
+| 工具调度 + 闸序 | `src-tauri/src/bot/dispatch.rs` | 1356 | 9 级闸序、10 条早退路径（dispatch 内 9 个构造处 + `bot/registry/groups.rs` 跨文件 1 处）、审计事件 |
 | 闸序测试 | `src-tauri/src/bot/dispatch/pre_tool_hook_tests.rs` | — | 早退点计数断言、hook fail-open 断言 |
-| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1473 | 76 个工具（含 activate_tools）、profile 白名单、claims_patterns；语音档工具清单按 AgentProfile 收窄，语音专属工具见 `VOICE_ONLY_TOOLS` |
+| 工具表 + schema | `src-tauri/src/bot/registry/schemas.rs` | 1480 | 76 个工具（含 activate_tools）、profile 白名单、claims_patterns；语音档工具清单按 AgentProfile 收窄，另在 `tools_json_with_mcp` 追加内置 Playwright 白名单动态段（`vc::scope::VC_PLAYWRIGHT_TOOLS`），语音专属工具见 `VOICE_ONLY_TOOLS` |
 | 声称判定 | `src-tauri/src/bot/registry/claims.rs` | — | `claims_mutation` / `claimed_executed_tools` / `mentioned_tool_names` / `claimed_doc_paths` |
 | Hook 分层 | `src-tauri/src/bot/hooks.rs` | 1072 | L4/L5/L6；层序不可配；L4 只读 |
 | per-onion 配置 | `src-tauri/src/bot_onions.rs` | 1097 | `effective_tools` 交集收窄；配置档落盘 |
@@ -313,14 +313,15 @@ python3 scripts/tool-hotspots.py               # 工具热度表可跑性守卫
 
 | 序 | 闸 | 位置 | 失败方向 |
 |---|---|---|---|
-| 0 | `tool.call` 记账 | `dispatch.rs:565` | — |
-| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:569` `run_pre_tool_layer` | 钩子返 Err/panic → **fail-open 放行**；只有 `Interrupt` 才拒 |
-| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:577` `allowed_tools_violation` | 硬拒 |
-| 0.57 | 休眠组兜底闸 | `dispatch.rs:610` `groups::deferred_gate` | 硬拒（构造在 `bot/registry/groups.rs`，dispatch 侧只 `return denied`） |
-| 0.6 | per-tool 规则表 | `dispatch.rs:625` `tool_rule_gate` | `deny` 硬拒；`ask` 弹确认，被拒则拒 |
-| 2 | Skill 步骤钩子 | `dispatch.rs:633` `skill_on_step` | 熔断 = **Denied**（不是 Warn） |
-| 1.6 | 子 agent 会话白名单 | `dispatch.rs:654` | 硬拒 |
-| 3 | 入参 JSON 闸 | `dispatch.rs:710` `invalid_args_message` | 硬拒 |
+| 0 | `tool.call` 记账 | `dispatch.rs:688` | — |
+| 0.5 | L4 `pre_tool` 钩子层 | `dispatch.rs:692` `run_pre_tool_layer` | 钩子返 Err/panic → **fail-open 放行**；只有 `Interrupt` 才拒 |
+| 0.55 | 活动技能 `allowed-tools` | `dispatch.rs:700` `allowed_tools_violation` | 硬拒 |
+| 0.57 | 休眠组兜底闸 | `dispatch.rs:733` `groups::deferred_gate` | 硬拒（构造在 `bot/registry/groups.rs`，dispatch 侧只 `return denied`） |
+| 0.6 | per-tool 规则表 | `dispatch.rs:749` `tool_rule_gate` | `deny` 硬拒；`ask` 弹确认，被拒则拒 |
+| 0.58 | 语音会话范围闸 | `dispatch.rs:759` `vc::scope::tool_allowed_in_vc` | 硬拒（桌面组 + 语音辅助 + 内置 Playwright 白名单） |
+| 2 | Skill 步骤钩子 | `dispatch.rs:782` `skill_on_step` | 熔断 = **Denied**（不是 Warn） |
+| 1.6 | 子 agent 会话白名单 | `dispatch.rs:803` | 硬拒 |
+| 3 | 入参 JSON 闸 | `dispatch.rs:860` `invalid_args_message` | 硬拒 |
 
 「序」列是历史编号（1.6 是后插入的，所以排在 2 之后），**行序才是执行序**；工具本体闸
 （路径 / 目的地 / 开关 / 确认弹窗）在各工具自己实现，不在本表。

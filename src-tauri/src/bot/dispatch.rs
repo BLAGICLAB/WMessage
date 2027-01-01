@@ -83,9 +83,11 @@ pub(crate) fn audit_args_for_log(name: &str, args: &str) -> String {
 
 /// 语音会话的入参脱敏（审计 / 工具事件 / 快照落库面共用）：ui_type 的输入
 /// 文本、ui_batch 步骤里的输入文本、hand_off_to_chat 的任务与上下文都可能
-/// 来自识别文本，替换为占位符；其它工具原样返回。
+/// 来自识别文本；MCP 浏览器工具里的 text / textGone / regex / value / values
+/// 同样可能来自口述。统一替换为占位符；其它工具与定位参数（ref / url / key 等）保留。
 pub(crate) fn redact_voice_args(name: &str, args: &str) -> String {
-    if !matches!(name, "ui_type" | "ui_batch" | "hand_off_to_chat") {
+    let is_mcp = name.starts_with("mcp_");
+    if !is_mcp && !matches!(name, "ui_type" | "ui_batch" | "hand_off_to_chat") {
         return args.to_string();
     }
     let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str::<serde_json::Value>(args)
@@ -100,6 +102,38 @@ pub(crate) fn redact_voice_args(name: &str, args: &str) -> String {
             );
         }
     };
+    if is_mcp {
+        fn mask_mcp_fields(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::Object(map) => {
+                    for (k, val) in map.iter_mut() {
+                        if matches!(k.as_str(), "text" | "textGone" | "regex" | "value")
+                            && val.is_string()
+                        {
+                            *val = serde_json::Value::String("〔语音输入已脱敏〕".into());
+                        } else if k == "values" {
+                            if let Some(arr) = val.as_array_mut() {
+                                for item in arr.iter_mut().filter(|x| x.is_string()) {
+                                    *item = serde_json::Value::String("〔语音输入已脱敏〕".into());
+                                }
+                            }
+                        } else {
+                            mask_mcp_fields(val);
+                        }
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for item in arr.iter_mut() {
+                        mask_mcp_fields(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut value = serde_json::Value::Object(obj);
+        mask_mcp_fields(&mut value);
+        return serde_json::to_string(&value).unwrap_or_else(|_| args.to_string());
+    }
     match name {
         "ui_type" => mask("text", &mut obj),
         "ui_batch" => {
@@ -718,8 +752,9 @@ async fn execute_tool_impl(
         }
     }
     // 0.58 语音会话范围闸（VOICE-CONTROL D-7）：语音会话里只放行桌面组 + 提问 /
-    // 时间 / 组挂载 / 转交聊天四件辅助——联网、执行代码、写文件不在语音会话出现
-    // （语音多一层识别误差，能力面必须更窄）。普通聊天 / 任务执行未登记，恒不触发。
+    // 时间 / 组挂载 / 转交聊天四件辅助 + 内置 Playwright 浏览器工具白名单——
+    // 联网、执行代码、写文件与其它 MCP 服务器不在语音会话出现（语音多一层识别
+    // 误差，能力面必须更窄）。普通聊天 / 任务执行未登记，恒不触发。
     // activate_tools 只解决「看见」，激活其它组后本闸仍拒范围外工具（两层正交）。
     if crate::vc::is_vc_session(session_id) && !crate::vc::scope::tool_allowed_in_vc(name) {
         for (level, event, kv) in early_return_events(
@@ -739,7 +774,7 @@ async fn execute_tool_impl(
             &[("tool", name.to_string())],
         );
         return crate::bot::registry::ToolResult::denied(format!(
-            "⚠️ 语音操控会话里只可用桌面工具、提问与转交聊天工具，「{name}」不在范围内。"
+            "⚠️ 语音操控会话里只可用桌面工具、提问与转交聊天工具及内置浏览器工具白名单，「{name}」不在范围内。"
         ));
     }
     // 2. Skill 调度器步骤钩子：活动技能时计数/熔断/动作记录（use_skill 自身跳过）
@@ -1273,6 +1308,46 @@ mod sink_redaction_tests {
         );
         assert!(!handoff.contains("订机票") && !handoff.contains("订单号"));
         assert!(handoff.contains("〔语音输入已脱敏〕"));
+
+        let browser_type = redact_voice_args(
+            "mcp_playwright_browser_type",
+            r#"{"element":"搜索框","ref":"e12","text":"帮我搜身份证号","submit":true}"#,
+        );
+        assert!(
+            !browser_type.contains("身份证号"),
+            "浏览器输入文本不得残留：{browser_type}"
+        );
+        assert!(browser_type.contains("〔语音输入已脱敏〕"));
+        assert!(
+            browser_type.contains("e12"),
+            "定位参数应保留：{browser_type}"
+        );
+
+        let fill_form = redact_voice_args(
+            "mcp_playwright_browser_fill_form",
+            r#"{"fields":[{"name":"姓名","ref":"e1","value":"张三"},{"name":"备注","ref":"e2","value":"秘密"}]}"#,
+        );
+        assert!(!fill_form.contains("张三") && !fill_form.contains("秘密"));
+        assert!(fill_form.contains("姓名") && fill_form.contains("e1"));
+
+        let find = redact_voice_args(
+            "mcp_playwright_browser_find",
+            r#"{"text":"订单号","regex":"订单\\d+"}"#,
+        );
+        assert!(!find.contains("订单号") && !find.contains("订单"));
+
+        let wait = redact_voice_args(
+            "mcp_playwright_browser_wait_for",
+            r#"{"textGone":"订单已提交"}"#,
+        );
+        assert!(!wait.contains("订单已提交"), "等待消失文本不得残留：{wait}");
+
+        let select = redact_voice_args(
+            "mcp_playwright_browser_select_option",
+            r#"{"element":"城市","ref":"e3","values":["北京","上海"]}"#,
+        );
+        assert!(!select.contains("北京") && !select.contains("上海"));
+        assert!(select.contains("城市") && select.contains("e3"));
 
         let other = r#"{"path":"a.txt"}"#;
         assert_eq!(redact_voice_args("edit_file", other), other);

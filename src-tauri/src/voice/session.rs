@@ -77,24 +77,21 @@ impl CaptureGate {
             CaptureGate::MicDenied(detail) => {
                 Self::command_error_phase(CommandError::VcMicDenied(detail.clone()))
             }
-            CaptureGate::BlockedApp(app_name) => VcPhase::Error {
-                code: "blocked_app".into(),
-                message: format!(
+            CaptureGate::BlockedApp(app_name) => VcPhase::error(
+                "blocked_app",
+                format!(
                     "「{app_name}」在你设置的遮蔽名单里：不读取界面也不截图。可在 设置 › 语音操控 调整遮蔽名单。"
                 ),
-            },
-            CaptureGate::BlocklistUnavailable(e) => VcPhase::Error {
-                code: "blocklist_unavailable".into(),
-                message: format!("读取遮蔽名单失败，为保护隐私不开启录音：{e}"),
-            },
+            ),
+            CaptureGate::BlocklistUnavailable(e) => VcPhase::error(
+                "blocklist_unavailable",
+                format!("读取遮蔽名单失败，为保护隐私不开启录音：{e}"),
+            ),
         }
     }
 
     fn command_error_phase(err: CommandError) -> VcPhase {
-        VcPhase::Error {
-            code: err.code().as_str().into(),
-            message: err.message(),
-        }
+        VcPhase::error(err.code().as_str(), err.message())
     }
 }
 
@@ -162,37 +159,9 @@ pub(crate) struct VcBargeIn {
 
 impl VcSessionSnapshot {
     pub(crate) fn from_phase(phase: &VcPhase, hands_free: bool) -> Self {
-        match phase {
-            VcPhase::Idle => Self {
-                phase: "idle".into(),
-                code: None,
-                message: None,
-                hands_free,
-            },
-            VcPhase::Recording => Self {
-                phase: "recording".into(),
-                code: None,
-                message: None,
-                hands_free,
-            },
-            VcPhase::Finalizing => Self {
-                phase: "finalizing".into(),
-                code: None,
-                message: None,
-                hands_free,
-            },
-            VcPhase::Cancelled => Self {
-                phase: "cancelled".into(),
-                code: None,
-                message: None,
-                hands_free,
-            },
-            VcPhase::Error { code, message } => Self {
-                phase: "error".into(),
-                code: Some(code.clone()),
-                message: Some(message.clone()),
-                hands_free,
-            },
+        Self {
+            phase: phase.clone(),
+            hands_free,
         }
     }
 }
@@ -204,13 +173,6 @@ struct PendingTranscript {
     utterance_id: String,
 }
 
-/// 触发过开口打断的句子 → 被打断的旧回合（停止词终稿迟到时仍按此语境拦截）
-#[derive(Clone, Debug)]
-struct BargeStopTarget {
-    turn_id: String,
-    session_id: Option<String>,
-}
-
 pub(crate) struct SessionState {
     active: bool,
     generation: u64,
@@ -220,7 +182,7 @@ pub(crate) struct SessionState {
     finals_in_flight: usize,
     pending: Option<PendingTranscript>,
     pending_seq: u64,
-    barge_stops: HashMap<String, BargeStopTarget>,
+    barge_stops: HashMap<String, super::StopTarget>,
     watchdog_stop: Option<mpsc::Sender<()>>,
     watchdog_join: Option<JoinHandle<()>>,
 }
@@ -383,10 +345,7 @@ pub(crate) fn on_vad_error<R: Runtime>(app: AppHandle<R>, message: String) {
         return;
     }
     std::thread::spawn(move || {
-        let phase = VcPhase::Error {
-            code: "vad_unavailable".into(),
-            message,
-        };
+        let phase = VcPhase::error("vad_unavailable", message);
         if let Err(e) = stop_with_phase(&app, StopReason::Error, phase) {
             log::warn!(target: "voice::session", "VAD 错误后停止免提会话失败：{e}");
         }
@@ -471,10 +430,7 @@ fn complete_final<R: Runtime>(
             lock_state().barge_stops.remove(&utterance_id);
             crate::vc::latency::discard_utterance(&utterance_id);
             log::warn!(target: "voice::session", "免提终稿识别失败：{message}");
-            let phase = VcPhase::Error {
-                code: "asr_unavailable".into(),
-                message,
-            };
+            let phase = VcPhase::error("asr_unavailable", message);
             if let Err(e) = stop_with_phase(app, StopReason::Error, phase) {
                 log::warn!(target: "voice::session", "识别失败后停止免提会话失败：{e}");
             }
@@ -497,23 +453,33 @@ pub(crate) fn try_local_stop_word<R: Runtime>(
     let target = barge_target.or_else(|| {
         let tracker = super::turn_tracker();
         tracker.current.as_ref().and_then(|turn| {
-            turn.session_id.as_ref().map(|sid| BargeStopTarget {
-                turn_id: turn.turn_id.clone(),
-                session_id: Some(sid.clone()),
-            })
+            turn.session_id
+                .as_ref()
+                .map(|sid| super::StopTarget::Bound {
+                    turn_id: turn.turn_id.clone(),
+                    session_id: sid.clone(),
+                })
         })
     });
     let Some(target) = target else {
         return false;
     };
+    let (turn_id, session_id) = match &target {
+        super::StopTarget::Bound {
+            turn_id,
+            session_id,
+        } => (turn_id.clone(), Some(session_id.clone())),
+        super::StopTarget::Unbound { turn_id } => (turn_id.clone(), None),
+    };
     let still_bound = {
         let tracker = super::turn_tracker();
-        tracker.current.as_ref().is_some_and(|turn| {
-            turn.turn_id == target.turn_id && turn.session_id == target.session_id
-        })
+        tracker
+            .current
+            .as_ref()
+            .is_some_and(|turn| turn.turn_id == turn_id && turn.session_id == session_id)
     };
     if still_bound {
-        if let Some(session_id) = target.session_id.clone() {
+        if let Some(session_id) = session_id.clone() {
             match crate::bot::bot_stop_for_voice(app, Some(session_id.clone())) {
                 Ok(stopped) if stopped > 0 => {
                     let _ = app.emit_to("vc-pill", "vc-stop-requested", ());
@@ -524,10 +490,10 @@ pub(crate) fn try_local_stop_word<R: Runtime>(
         }
     }
     let mut fields: Vec<(&str, String)> = Vec::new();
-    if let Some(session_id) = target.session_id {
+    if let Some(session_id) = session_id {
         fields.push(("session", session_id));
     }
-    fields.push(("turn", target.turn_id));
+    fields.push(("turn", turn_id));
     crate::audit::write_event(app, crate::audit::AuditLevel::Info, "vc.stop_word", &fields);
     crate::vc::r#override::stop(None);
     true
@@ -611,7 +577,7 @@ fn dispatch_transcript_with_wait<R: Runtime>(
     emit_transcript_ready(app, &utterance_id, turn_id, text);
 }
 
-fn emit_transcript_ready<R: Runtime>(
+pub(super) fn emit_transcript_ready<R: Runtime>(
     app: &AppHandle<R>,
     utterance_id: &str,
     turn_id: String,
@@ -690,11 +656,7 @@ fn pending_waiter_loop<R: Runtime>(
                     "vc.barge_in_dropped",
                     &[("reason", "timeout".to_string())],
                 );
-                let _ = current_utterance;
-                let phase = VcPhase::Error {
-                    code: "turn_pending".into(),
-                    message: "上一轮还在停止中，请再说一次".into(),
-                };
+                let phase = VcPhase::error("turn_pending", "上一轮还在停止中，请再说一次");
                 super::emit_state(&app, &phase);
                 return;
             }
@@ -875,21 +837,8 @@ fn barge_in_inner<R: Runtime>(app: AppHandle<R>, utterance_id: &str, force: bool
         let Some(mark) = super::mark_stop_target() else {
             return;
         };
-        let barge_target = match &mark {
-            super::StopTarget::Bound {
-                turn_id,
-                session_id,
-            } => BargeStopTarget {
-                turn_id: turn_id.clone(),
-                session_id: Some(session_id.clone()),
-            },
-            super::StopTarget::Unbound { turn_id } => BargeStopTarget {
-                turn_id: turn_id.clone(),
-                session_id: None,
-            },
-        };
         st.barge_stops
-            .insert(utterance_id.to_string(), barge_target);
+            .insert(utterance_id.to_string(), mark.clone());
         mark
     };
     let turn_id = match &target {

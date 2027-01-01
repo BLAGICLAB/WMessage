@@ -319,11 +319,11 @@ export function useVcPillState() {
       });
     }
   });
-  useTauriListen<{
+  const onToolEvent = (p: {
     sessionId?: unknown;
     id?: unknown;
     name?: unknown;
-  }>("bot-tool", (p) => {
+  }) => {
     if (p && typeof p.sessionId === "string") {
       dispatch({
         type: "bot_tool",
@@ -332,35 +332,22 @@ export function useVcPillState() {
         name: typeof p.name === "string" ? p.name : null,
       });
     }
-  });
+  };
   useTauriListen<{
     sessionId?: unknown;
     id?: unknown;
     name?: unknown;
-  }>("bot-tool-name", (p) => {
-    if (p && typeof p.sessionId === "string") {
-      dispatch({
-        type: "bot_tool",
-        sessionId: p.sessionId,
-        id: typeof p.id === "string" ? p.id : null,
-        name: typeof p.name === "string" ? p.name : null,
-      });
-    }
-  });
+  }>("bot-tool", onToolEvent);
   useTauriListen<{
     sessionId?: unknown;
     id?: unknown;
     name?: unknown;
-  }>("bot-tool-running", (p) => {
-    if (p && typeof p.sessionId === "string") {
-      dispatch({
-        type: "bot_tool",
-        sessionId: p.sessionId,
-        id: typeof p.id === "string" ? p.id : null,
-        name: typeof p.name === "string" ? p.name : null,
-      });
-    }
-  });
+  }>("bot-tool-name", onToolEvent);
+  useTauriListen<{
+    sessionId?: unknown;
+    id?: unknown;
+    name?: unknown;
+  }>("bot-tool-running", onToolEvent);
   useTauriListen<{
     sessionId?: unknown;
     id?: unknown;
@@ -531,5 +518,5 @@ export function useVcPillState() {
     return () => window.clearTimeout(timer);
   }, [state.paused, state.pausedTurnId]);
 
-  return { state, dispatch, hotkey, level, autoCollapse };
+  return { state, dispatch, hotkey, level };
 }

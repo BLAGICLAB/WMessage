@@ -38,12 +38,11 @@ pub(crate) mod permission;
 pub(crate) mod pill;
 mod pill_native;
 pub(crate) mod session;
+pub(crate) mod tts;
 mod vad;
 
 /// 单段录音上限（秒）：到点自动收口（voice-input 方案同口径）
 const MAX_RECORD_SECS: u64 = 60;
-/// 采集 PCM 统一采样率（Hz）：上限截断按此时长换算
-const TARGET_SAMPLE_RATE: usize = 16_000;
 /// 电平广播间隔（毫秒）：约 20Hz，波形跟手又不刷事件
 const LEVEL_EMIT_INTERVAL_MS: u64 = 50;
 /// 转录已发出但会话尚未绑定的等待上限：超时视为握手失败，允许重新录音
@@ -58,6 +57,15 @@ pub enum VcPhase {
     Finalizing,
     Error { code: String, message: String },
     Cancelled,
+}
+
+impl VcPhase {
+    fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
 }
 
 /// 识别完成事件载荷：turnId 标识本轮语音指令，浮窗按它过滤迟到事件
@@ -442,15 +450,12 @@ fn current_vc_phase() -> VcPhase {
     current_phase(st.finalizing, recording)
 }
 
-/// `vc_session_state` 快照：扁平 phase + 可选错误字段 + handsFree
+/// `vc_session_state` 快照：扁平 phase（复用 VcPhase 线协议）+ handsFree
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VcSessionSnapshot {
-    phase: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
+    #[serde(flatten)]
+    phase: VcPhase,
     hands_free: bool,
 }
 
@@ -459,7 +464,7 @@ fn truncate_to_record_limit(elapsed: Duration, pcm: &mut Vec<i16>) -> bool {
     if elapsed < Duration::from_secs(MAX_RECORD_SECS) {
         return false;
     }
-    let cap = (MAX_RECORD_SECS as usize) * TARGET_SAMPLE_RATE;
+    let cap = (MAX_RECORD_SECS as usize) * audio::TARGET_RATE as usize;
     if pcm.len() > cap {
         pcm.truncate(cap);
     }
@@ -474,23 +479,6 @@ fn finalize_cancelled() -> bool {
 /// 语音识别等待上限（秒）：识别线程异常卡死时不让收口永远挂着
 const ASR_TIMEOUT_SECS: u64 = 30;
 
-/// 在独立线程里跑一段可能阻塞的工作并限时等待结果
-fn run_with_timeout<T, F>(budget: Duration, work: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-    match rx.recv_timeout(budget) {
-        Ok(v) => Ok(v),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err("语音识别超时，请重试".into()),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err("语音识别线程异常退出".into()),
-    }
-}
-
 /// 限时终稿识别：经全局串行 ASR 队列（partial 在途不会撞锁），仍按既有超时口径
 fn transcribe_with_timeout<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -499,12 +487,10 @@ fn transcribe_with_timeout<R: tauri::Runtime>(
 ) -> Result<String, String> {
     let rx = asr_lane(app).submit_final(utterance_id, pcm);
     let budget = Duration::from_secs(ASR_TIMEOUT_SECS);
-    match run_with_timeout(budget, move || {
-        rx.recv()
-            .unwrap_or_else(|_| Err("语音识别线程异常退出".into()))
-    }) {
+    match rx.recv_timeout(budget) {
         Ok(result) => result,
-        Err(message) => Err(message),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("语音识别超时，请重试".into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("语音识别线程异常退出".into()),
     }
 }
 
@@ -595,11 +581,7 @@ pub(crate) fn ptt_hotkey(app: &tauri::AppHandle, pressed: bool) {
 /// 前置失败统一「发错误态 + 上抛」：胶囊即时转错误并给行动指引，
 /// 命令层同时拿到带稳定错误码的 Err（两条通道一个真相）
 fn precondition_fail<R: tauri::Runtime>(app: &AppHandle<R>, err: CommandError) -> CommandError {
-    let phase = VcPhase::Error {
-        code: err.code().as_str().into(),
-        message: err.message(),
-    };
-    emit_state(app, &phase);
+    emit_state(app, &VcPhase::error(err.code().as_str(), err.message()));
     err
 }
 
@@ -702,10 +684,7 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
         PressDecision::Record => {}
         PressDecision::IgnorePendingTurn => {
             // 上一轮转录已发出但会话尚未绑定：给浮窗轻提示，不静默无反应
-            let phase = VcPhase::Error {
-                code: "turn_pending".into(),
-                message: "上一轮语音指令正在处理中，请稍候".into(),
-            };
+            let phase = VcPhase::error("turn_pending", "上一轮语音指令正在处理中，请稍候");
             emit_state(app, &phase);
             return Ok(phase);
         }
@@ -739,6 +718,7 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
         emit_state(app, &phase);
         return Ok(phase);
     }
+    tts::stop_for_capture(app);
     let job = match audio::start_capture() {
         Ok(job) => job,
         Err(e) => {
@@ -796,7 +776,7 @@ fn press_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<VcPhase> {
 }
 
 /// 松开热键（结束录音并收口：停流 → VAD 裁剪 → 识别 → 发转录事件）。
-/// 空语音 / 识别未就绪 / 推理失败都走 vc-error（文案给行动指引）。
+/// 空语音 / 识别未就绪 / 推理失败都发错误态（vc-state，文案给行动指引）。
 /// 状态转移同步完成，收口与识别交给后台线程，PTT 队列不被阻塞。
 #[tauri::command]
 pub async fn vc_release<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<VcPhase> {
@@ -887,14 +867,7 @@ fn finalize_capture<R: tauri::Runtime>(
     let (utterance_id, mut pcm) = match outcome {
         listen::ListenOutcome::Error { code, message } => {
             crate::vc::latency::discard_utterance_opt(active_utterance.as_deref());
-            finish_phase(
-                app,
-                &mut guard,
-                VcPhase::Error {
-                    code: code.into(),
-                    message,
-                },
-            );
+            finish_phase(app, &mut guard, VcPhase::error(code, message));
             return;
         }
         listen::ListenOutcome::NoSpeech => {
@@ -902,10 +875,7 @@ fn finalize_capture<R: tauri::Runtime>(
             let phase = if finalize_cancelled() {
                 VcPhase::Cancelled
             } else {
-                VcPhase::Error {
-                    code: "no_speech".into(),
-                    message: "没有识别到语音".into(),
-                }
+                VcPhase::error("no_speech", "没有识别到语音")
             };
             finish_phase(app, &mut guard, phase);
             return;
@@ -932,10 +902,7 @@ fn finalize_capture<R: tauri::Runtime>(
         finish_phase(
             app,
             &mut guard,
-            VcPhase::Error {
-                code: "no_speech".into(),
-                message: "没有识别到语音".into(),
-            },
+            VcPhase::error("no_speech", "没有识别到语音"),
         );
         return;
     }
@@ -945,10 +912,7 @@ fn finalize_capture<R: tauri::Runtime>(
             finish_phase(
                 app,
                 &mut guard,
-                VcPhase::Error {
-                    code: "no_speech".into(),
-                    message: "没有识别到语音".into(),
-                },
+                VcPhase::error("no_speech", "没有识别到语音"),
             );
             return;
         }
@@ -958,10 +922,7 @@ fn finalize_capture<R: tauri::Runtime>(
             let phase = if finalize_cancelled() {
                 VcPhase::Cancelled
             } else {
-                VcPhase::Error {
-                    code: "asr_unavailable".into(),
-                    message,
-                }
+                VcPhase::error("asr_unavailable", message)
             };
             finish_phase(app, &mut guard, phase);
             return;
@@ -1006,11 +967,7 @@ fn finalize_capture<R: tauri::Runtime>(
     turn_tracker().track(&turn_id, Instant::now());
     wake_turn_waiters();
     FinalizeGuard::clear_locked(&mut st, seq);
-    let payload = VcTranscriptReady {
-        turn_id,
-        text: transcript,
-    };
-    let _ = app.emit("vc-transcript-ready", payload);
+    session::emit_transcript_ready(app, &utterance_id, turn_id, transcript);
     emit_state(app, &VcPhase::Idle);
     guard.disarm();
 }
@@ -1073,6 +1030,7 @@ pub(crate) fn cancel_active<R: tauri::Runtime>(app: &AppHandle<R>) {
 /// 应用退出清理：停止免提会话并关麦
 pub(crate) fn stop_handsfree_for_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     session::stop_for_exit(app);
+    tts::shutdown(app);
 }
 
 /// 开启免提会话：与 PTT 按下相同的前置门 → 打开采集 → 持续聆听（自动断句）
@@ -1109,6 +1067,7 @@ fn handsfree_start_sync<R: tauri::Runtime>(app: &AppHandle<R>) -> CommandResult<
             CommandError::VcBusy("当前已有录音会话".into()),
         ));
     }
+    tts::stop_for_capture(app);
     let job = match audio::start_capture() {
         Ok(job) => job,
         Err(e) => {

@@ -357,9 +357,49 @@ pub(crate) fn mcp_tools_json_body() -> String {
     body
 }
 
+/// 语音档动态段：只输出内置 Playwright 白名单工具的 schema（空表 = 空串）。
+/// 与普通段分开缓存，代数同源（槽位/工具清单变更都会 bump tools_generation）。
+pub(crate) fn mcp_tools_json_body_for_voice() -> String {
+    let gen = shared().tools_generation();
+    {
+        let cache = VOICE_TOOLS_JSON_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((g, body)) = cache.as_ref() {
+            if *g == gen {
+                return body.clone();
+            }
+        }
+    }
+    let entries = mcp_mounted_tools();
+    let body = voice_tools_json_body_from_entries(&entries);
+    *VOICE_TOOLS_JSON_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((gen, body.clone()));
+    body
+}
+
+/// 语音白名单过滤内核（纯函数，单测直打）：只保留归属内置 Playwright 且
+/// 工具名在白名单内的条目——其它 MCP 服务器与未列工具一律不拼给语音档。
+pub(crate) fn voice_tools_json_body_from_entries(entries: &[McpMountedTool]) -> String {
+    let mut s = String::new();
+    for e in entries
+        .iter()
+        .filter(|e| crate::vc::scope::mcp_tool_allowed_in_vc(&e.server_id, &e.tool_name))
+    {
+        s.push_str(",\n  ");
+        s.push_str(&e.schema.to_string());
+    }
+    s
+}
+
 /// 动态段缓存（代数 → 拼好的 JSON 串）。并发重建都有效、后写覆盖——
 /// 指纹是代数本身，不依赖重建顺序。
 static TOOLS_JSON_CACHE: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+
+/// 语音档动态段缓存（键同为工具代数）。
+static VOICE_TOOLS_JSON_CACHE: std::sync::Mutex<Option<(u64, String)>> =
+    std::sync::Mutex::new(None);
 
 /// 同上（纯函数内核，单测直打）。名字走登记簿——与 dispatch 反查同一本，
 /// 否则「模型看到的名字」与「路由用的名字」会分家。

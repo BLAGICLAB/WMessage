@@ -139,7 +139,6 @@ describe("vcPillReducer 免提会话与开口打断", () => {
     s = vcPillReducer(s, partial("u1", 1, "我先说"));
     expect(s.partial).toBe("我先说");
     expect(s.partialUtteranceId).toBe("u1");
-    expect(s.speechActive).toBe(true);
 
     s = vcPillReducer(s, partial("u2", 1, "改口"));
     expect(s.partial).toBe("改口");
@@ -177,7 +176,6 @@ describe("vcPillReducer 免提会话与开口打断", () => {
     });
     expect(s.interrupting).toBe(true);
     expect(s.stopping).toBe(true);
-    expect(s.speechActive).toBe(true);
     expect(s.caption).toBeNull();
     expect(s.statusDetail).toBe("正在听你改口…");
 

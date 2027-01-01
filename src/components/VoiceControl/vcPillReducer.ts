@@ -17,7 +17,6 @@ type VcPillPhase =
   | "error";
 
 type VcPillError = {
-  code: string;
   message: string;
   /** 后端 vc-state 的前置 / ASR 错误：点按打开设置；拒绝 / 超时类错误走卡片按钮 */
   openSettings: boolean;
@@ -104,8 +103,6 @@ export type VcPillState = {
   partialSeq: number;
   /** 免提会话聆听中（后端 vc-session 事件维护；不跨重启保留） */
   handsFree: boolean;
-  /** 免提中检测到新语音（临时字 / 开口打断） */
-  speechActive: boolean;
   /** 开口打断已发出，等待旧轮停止与新终稿 */
   interrupting: boolean;
   /** 免提会话提示（如单句 30 秒截断），仅作展示 */
@@ -115,6 +112,12 @@ export type VcPillState = {
   /** 触发暂停的语音回合 id（按回合栅栏过滤迟到事件） */
   pausedTurnId: string | null;
 };
+
+const NO_PARTIAL = {
+  partial: "",
+  partialUtteranceId: null,
+  partialSeq: 0,
+} as const;
 
 export const INITIAL_VC_PILL_STATE: VcPillState = {
   phase: "idle",
@@ -138,11 +141,8 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   askVoicePhase: null,
   stopping: false,
   visionNote: null,
-  partial: "",
-  partialUtteranceId: null,
-  partialSeq: 0,
+  ...NO_PARTIAL,
   handsFree: false,
-  speechActive: false,
   interrupting: false,
   notice: null,
   paused: false,
@@ -304,7 +304,7 @@ const TOOL_ACTIONS: Record<string, string> = {
   list_services: "管理服务",
 };
 
-/** 工具名 → 动作人话（不暴露参数与思考链） */
+/** 语音回合可达工具名 → 动作人话（不暴露参数与思考链） */
 export function toolActionLabel(name: string): string {
   return TOOL_ACTIONS[name] ?? "执行操作";
 }
@@ -317,40 +317,22 @@ function fresh(prev?: VcPillState): VcPillState {
   };
 }
 
-function clearConfirmVoice(state: VcPillState): VcPillState {
+/** 清掉挂起卡片的语音作答阶段与临时字（无变化时返回原 state） */
+function clearVoiceStage(
+  state: VcPillState,
+  field: "confirmVoicePhase" | "askVoicePhase",
+): VcPillState {
   if (
-    state.confirmVoicePhase === null &&
+    state[field] === null &&
     state.partial === "" &&
     state.partialUtteranceId === null &&
     state.partialSeq === 0
   ) {
     return state;
   }
-  return {
-    ...state,
-    confirmVoicePhase: null,
-    partial: "",
-    partialUtteranceId: null,
-    partialSeq: 0,
-  };
-}
-
-function clearAskVoice(state: VcPillState): VcPillState {
-  if (
-    state.askVoicePhase === null &&
-    state.partial === "" &&
-    state.partialUtteranceId === null &&
-    state.partialSeq === 0
-  ) {
-    return state;
-  }
-  return {
-    ...state,
-    askVoicePhase: null,
-    partial: "",
-    partialUtteranceId: null,
-    partialSeq: 0,
-  };
+  return field === "confirmVoicePhase"
+    ? { ...state, ...NO_PARTIAL, confirmVoicePhase: null }
+    : { ...state, ...NO_PARTIAL, askVoicePhase: null };
 }
 
 function matchesSession(state: VcPillState, sessionId: string): boolean {
@@ -453,10 +435,10 @@ export function vcPillReducer(
       const p = action.payload;
       if (p.phase === "idle") {
         if (state.phase === "working" && state.confirm) {
-          return clearConfirmVoice(state);
+          return clearVoiceStage(state, "confirmVoicePhase");
         }
         if (state.phase === "working" && state.ask) {
-          return clearAskVoice(state);
+          return clearVoiceStage(state, "askVoicePhase");
         }
         if (state.phase === "recording" || state.phase === "finalizing") {
           return fresh(state);
@@ -466,10 +448,10 @@ export function vcPillReducer(
       }
       if (p.phase === "cancelled") {
         if (state.phase === "working" && state.confirm) {
-          return clearConfirmVoice(state);
+          return clearVoiceStage(state, "confirmVoicePhase");
         }
         if (state.phase === "working" && state.ask) {
-          return clearAskVoice(state);
+          return clearVoiceStage(state, "askVoicePhase");
         }
         if (state.phase === "sending" || state.phase === "working") return state;
         return fresh(state);
@@ -481,9 +463,7 @@ export function vcPillReducer(
           return {
             ...state,
             confirmVoicePhase: "recording",
-            partial: "",
-            partialUtteranceId: null,
-            partialSeq: 0,
+            ...NO_PARTIAL,
           };
         }
         // 待答提问卡挂着时热键按下是语音作答：保留提问卡，只标记录音阶段
@@ -491,9 +471,7 @@ export function vcPillReducer(
           return {
             ...state,
             askVoicePhase: "recording",
-            partial: "",
-            partialUtteranceId: null,
-            partialSeq: 0,
+            ...NO_PARTIAL,
           };
         }
         return { ...fresh(state), phase: "recording" };
@@ -509,11 +487,11 @@ export function vcPillReducer(
       }
       if (state.phase === "working" && state.confirm && !state.handsFree) {
         // PTT 语音答复阶段出错：确认卡交给后端超时 / 结果收口，只清录音提示
-        return clearConfirmVoice(state);
+        return clearVoiceStage(state, "confirmVoicePhase");
       }
       if (state.phase === "working" && state.ask && !state.handsFree) {
         // PTT 语音作答阶段出错：提问卡交给后端事件收口，只清录音提示
-        return clearAskVoice(state);
+        return clearVoiceStage(state, "askVoicePhase");
       }
       if (state.phase === "sending" || state.phase === "working") {
         // 普通 PTT 保持现状不打断处理中卡片；免提错误需要盖住旧卡给错误反馈
@@ -523,7 +501,6 @@ export function vcPillReducer(
         ...fresh(state),
         phase: "error",
         error: {
-          code: p.code,
           message: p.message,
           openSettings: errorOpensSettings(p.code),
         },
@@ -552,7 +529,6 @@ export function vcPillReducer(
       }
       return {
         ...state,
-        speechActive: true,
         interrupting: true,
         stopping: true,
         caption: null,
@@ -575,7 +551,6 @@ export function vcPillReducer(
           ...fresh(state),
           phase: "error",
           error: {
-            code: p.code,
             message: p.message,
             openSettings: errorOpensSettings(p.code),
           },
@@ -642,7 +617,6 @@ export function vcPillReducer(
         partial: text,
         partialUtteranceId: uid,
         partialSeq: action.seq,
-        speechActive: handsFree ? true : state.speechActive,
       };
     }
     case "transcript": {
@@ -655,10 +629,7 @@ export function vcPillReducer(
         return {
           ...state,
           transcript: action.text || state.transcript,
-          partial: "",
-          partialUtteranceId: null,
-          partialSeq: 0,
-          speechActive: false,
+          ...NO_PARTIAL,
         };
       }
       return {
@@ -730,7 +701,6 @@ export function vcPillReducer(
         askVoicePhase: null,
         visionNote: null,
         error: {
-          code: action.reason,
           message: action.message,
           openSettings: false,
           reason: action.reason,
@@ -775,7 +745,6 @@ export function vcPillReducer(
         phase: "error",
         handshakePending: false,
         error: {
-          code: "handshake_timeout",
           message: "发送状态未确认，请到主窗口查看",
           openSettings: false,
           reason: "handshake_timeout",
@@ -815,15 +784,13 @@ export function vcPillReducer(
           trustApp: action.trustApp?.trim() || null,
         },
         confirmVoicePhase: null,
-        partial: "",
-        partialUtteranceId: null,
-        partialSeq: 0,
+        ...NO_PARTIAL,
         statusDetail: null,
       };
     }
     case "confirm_resolved": {
       if (!state.confirm || state.confirm.id !== action.id) return state;
-      return clearConfirmVoice({ ...state, confirm: null });
+      return clearVoiceStage({ ...state, confirm: null }, "confirmVoicePhase");
     }
     case "bot_delta": {
       if (state.phase !== "working" || state.final) return state;

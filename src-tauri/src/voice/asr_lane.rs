@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 
 /// 临时字单次输入上限：只取最近 12 秒（超长时临时字仅作视觉反馈）
 const PARTIAL_MAX_INPUT_SECS: usize = 12;
-const PARTIAL_TARGET_RATE: usize = 16_000;
-const PARTIAL_WINDOW_SAMPLES: usize = PARTIAL_MAX_INPUT_SECS * PARTIAL_TARGET_RATE;
+const PARTIAL_WINDOW_SAMPLES: usize =
+    PARTIAL_MAX_INPUT_SECS * crate::voice::audio::TARGET_RATE as usize;
 
-/// partial 基础刷新间隔（与聆听内核的调度节奏一致）
-const PARTIAL_BASE_INTERVAL_MS: u64 = 550;
+/// partial 基础刷新间隔（与聆听内核的调度节奏同源）
+const PARTIAL_BASE_INTERVAL_MS: u64 = crate::voice::listen::PARTIAL_INTERVAL_MS;
 /// 上次 partial 解码耗时超过它就降频（间隔翻倍）
 const PARTIAL_SLOW_MS: u64 = 400;
 /// 间隔翻倍的上限

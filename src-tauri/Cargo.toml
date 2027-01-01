@@ -173,6 +173,11 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-vision = "0.3"
+# 系统朗读（语音回复）：AVSpeechSynthesizer 绑定（与上面 objc2 0.6 同源，零模型下载）
+objc2-avf-audio = { version = "0.3", default-features = false, features = [
+    "std",
+    "AVSpeechSynthesis",
+] }
 # 麦克风 TCC 授权：AVCaptureDevice 查询/请求授权（voice/permission.rs）
 objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "std",
@@ -232,6 +237,10 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     # 窗口截图（语音操控）：PrintWindow / GetWindowDC / GetDIBits
     "Win32_Graphics_Gdi",
+    # 系统朗读（语音回复）：SAPI 5 SpVoice 与音色枚举
+    "Win32_Media_Speech",
+    # 系统朗读音色语言码 → BCP-47 区域名（LCIDToLocaleName）
+    "Win32_Globalization",
 ] }
 
 [patch.crates-io]

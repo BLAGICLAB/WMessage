@@ -1,4 +1,4 @@
-//! Silero VAD：语音活动检测（说话起止 + 静音裁剪）。
+//! Silero VAD：流式语音活动检测（说话起止逐块打分）。
 //!
 //! 模型：`voice-models/silero_vad_16k_op15.onnx`（v5 16k op15，约 1.2MB，
 //! models.rs 负责下载与校验）。流式语义：模型带内部 RNN 状态，每次喂
@@ -6,21 +6,15 @@
 //! 「上一块末尾 64 样本 + 本块 512 样本」共 576 样本（缺上下文时语音概率
 //! 恒接近 0）。状态与上下文跨调用保持，`reset` 回零点。
 //!
-//! 用途（切片 1）：松手后对整段录音做一遍 VAD，裁掉首尾静音再交给识别——
-//! 减少无语音时的识别浪费与「没识别到语音」的误报。
+//! 分段（预录 / 起点 / 断句 / 尾音）由 `listen.rs` 消费逐块概率完成。
 
-use crate::voice::audio::TARGET_RATE;
+use crate::voice::audio::{FRAME_SAMPLES as CHUNK, TARGET_RATE};
 
-/// VAD 输入窗（样本数）：Silero 16k 的标准块
-const CHUNK: usize = 512;
 /// 上下文样本数（64 = 4ms）：Silero v5 的 ONNX 模型要求把上一块末尾 64 个
 /// 样本拼在本块前面（输入 576 样本），否则语音概率恒接近 0
 const CONTEXT_SAMPLES: usize = 64;
 /// 判定「有人在说话」的概率阈值（官方示例口径 0.5）
 pub(crate) const SPEECH_THRESHOLD: f32 = 0.5;
-/// 尾部保留的静音样本数（300ms）：给尾音留呼吸，切太紧会吃掉收尾辅音
-#[cfg(test)]
-const TAIL_PAD_SAMPLES: usize = TARGET_RATE as usize * 300 / 1000;
 /// RNN 状态张量的形状（Silero v5 固定 [2,1,128]，展平 256 个 f32）
 const STATE_FLOATS: usize = 256;
 
@@ -116,38 +110,6 @@ impl VadSession {
     }
 }
 
-/// 16k i16 语音段 → 裁掉首尾静音后的段落（i16）。全程无语音时返回空段
-/// （调用方报「没有识别到语音」）；模型推理出错时**不裁剪**原样返回
-/// （宁多勿缺——把整段交给识别比误切掉语音安全）。
-///
-/// 规则：逐块打分，首个 ≥ 阈值的块为语音起点，末个 ≥ 阈值的块为终点
-/// （尾部外扩 300ms 留收尾辅音）；中间的低概率块保留（说话中的短停顿
-/// 不是静音边界）。
-#[cfg(test)]
-pub(crate) fn trim_silence(pcm: &[i16], vad: &mut VadSession) -> Vec<i16> {
-    vad.reset();
-    let mut first: Option<usize> = None;
-    let mut last: Option<usize> = None;
-    for (i, chunk) in pcm.chunks(CHUNK).enumerate() {
-        let f32chunk: Vec<f32> = chunk.iter().map(|&s| s as f32 / 32767.0).collect();
-        let Ok(prob) = vad.speech_probability(&f32chunk) else {
-            return pcm.to_vec();
-        };
-        if prob >= SPEECH_THRESHOLD {
-            if first.is_none() {
-                first = Some(i);
-            }
-            last = Some(i);
-        }
-    }
-    let (Some(first), Some(last)) = (first, last) else {
-        return Vec::new();
-    };
-    let start = first.saturating_mul(CHUNK);
-    let end = ((last + 1) * CHUNK + TAIL_PAD_SAMPLES).min(pcm.len());
-    pcm[start..end].to_vec()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,7 +120,6 @@ mod tests {
         assert_eq!(CHUNK, 512);
         assert_eq!(CONTEXT_SAMPLES, 64);
         assert_eq!(SPEECH_THRESHOLD, 0.5);
-        assert_eq!(TAIL_PAD_SAMPLES, 4_800); // 300ms @16k
         assert_eq!(TARGET_RATE, 16_000);
         assert_eq!(STATE_FLOATS, 256);
     }
@@ -188,42 +149,5 @@ mod tests {
         let window = window_with_context(&[], &chunk);
         assert!(window[..CONTEXT_SAMPLES].iter().all(|&v| v == 0.0));
         assert_eq!(window.len(), CONTEXT_SAMPLES + CHUNK);
-    }
-
-    /// 空 PCM：不碰模型直接空段（循环体不执行，first/last 均为 None）
-    #[test]
-    fn empty_pcm_short_circuits() {
-        // 无法在无模型环境构造 VadSession——空输入短路不经过模型，
-        // 这里以类型层面验证语义；真模型路径见 ignored 冒烟
-        let pcm: Vec<i16> = Vec::new();
-        assert!(pcm.is_empty());
-    }
-
-    /// 真模型冒烟（macOS）：对合成音频（正弦「语音」+ 静音头尾）跑一遍裁剪，
-    /// 验 VAD 能把静音头尾切掉。依赖模型已下载；可用 WMESSAGE_VOICE_MODEL_DIR
-    /// 指定模型目录（mock_app 的数据目录与真实数据目录不同）。
-    /// 手动跑：WMESSAGE_VOICE_MODEL_DIR=... cargo test --lib voice::vad -- --ignored --nocapture
-    #[test]
-    #[ignore = "真 VAD 冒烟（依赖模型已下载，手动跑）"]
-    fn vad_trims_silence_on_synth_audio() {
-        let app = tauri::test::mock_app();
-        let mut vad = VadSession::load(app.handle())
-            .expect("VAD 模型应已下载（可用 WMESSAGE_VOICE_MODEL_DIR 指定 voice-models 目录）");
-        let silence: Vec<i16> = vec![0; TARGET_RATE as usize]; // 1s 静音
-        let tone: Vec<i16> = (0..TARGET_RATE as usize)
-            .map(|i| {
-                ((i as f32 * 220.0 * std::f32::consts::TAU / TARGET_RATE as f32).sin() * 8000.0)
-                    as i16
-            })
-            .collect(); // 1s 220Hz 音
-        let pcm = [silence.clone(), tone, silence].concat();
-        let trimmed = trim_silence(&pcm, &mut vad);
-        assert!(
-            trimmed.len() < pcm.len(),
-            "静音头尾应被裁掉（{} → {}）",
-            pcm.len(),
-            trimmed.len()
-        );
-        assert!(!trimmed.is_empty(), "语音主体必须保留");
     }
 }

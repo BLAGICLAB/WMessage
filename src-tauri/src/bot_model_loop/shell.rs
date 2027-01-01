@@ -707,11 +707,17 @@ pub async fn run_model_loop(
         .session_id()
         .and_then(|sid| crate::tool_guard::subagent_ctx(Some(sid)))
         .is_some();
-    // 语音档不挂 MCP 工具（schema 构造已短路），也不必触发按需发现
-    if !is_subagent && !profile.is_voice() {
-        crate::bot::mcp::manager::shared()
-            .ensure_tools_known(&app)
-            .await;
+    // 语音档只挂内置 Playwright 白名单，按需发现也只拉起内置服务器
+    if !is_subagent {
+        if profile.is_voice() {
+            crate::bot::mcp::manager::shared()
+                .ensure_voice_browser_tools_known(&app)
+                .await;
+        } else {
+            crate::bot::mcp::manager::shared()
+                .ensure_tools_known(&app)
+                .await;
+        }
     }
     let out = run_model_loop_core(
         &http,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useTauriListen } from "../../lib/useTauriListen";
 
 /** agent 光标浮窗的状态（后端经 vc-cursor-visual 广播） */
 type CursorVisualState =
@@ -50,33 +50,24 @@ export function VcCursorWindow() {
   const [pulse, setPulse] = useState(0);
   const resetTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void listen<{ state?: string }>("vc-cursor-visual", (event) => {
-      if (disposed) return;
-      const next = parseState(event.payload?.state);
-      if (!next) return;
-      setState(next);
-      if (PULSE_STATES.has(next)) {
-        setPulse((n) => n + 1);
-        if (resetTimerRef.current !== null) {
-          window.clearTimeout(resetTimerRef.current);
-        }
-        resetTimerRef.current = window.setTimeout(() => {
-          resetTimerRef.current = null;
-          setState((cur) => (cur === next ? "active" : cur));
-        }, 560);
+  useTauriListen<{ state?: string }>("vc-cursor-visual", (payload) => {
+    const next = parseState(payload?.state);
+    if (!next) return;
+    setState(next);
+    if (PULSE_STATES.has(next)) {
+      setPulse((n) => n + 1);
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
       }
-    })
-      .then((off) => {
-        if (disposed) off();
-        else unlisten = off;
-      })
-      .catch(() => {});
+      resetTimerRef.current = window.setTimeout(() => {
+        resetTimerRef.current = null;
+        setState((cur) => (cur === next ? "active" : cur));
+      }, 560);
+    }
+  });
+
+  useEffect(() => {
     return () => {
-      disposed = true;
-      unlisten?.();
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
         resetTimerRef.current = null;

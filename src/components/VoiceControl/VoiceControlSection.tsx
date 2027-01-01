@@ -3,6 +3,7 @@ import { Check, Mic, Monitor, TriangleAlert } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriListen } from "../../lib/useTauriListen";
 import { handleCommandError } from "../../lib/errorHandler";
+import { formatBytes } from "../../format";
 
 import {
   MODEL_ROWS,
@@ -12,7 +13,6 @@ import {
   isProbeResult,
   isVcDiagnostics,
   formatDiagnostics,
-  formatBytes,
   errorText,
   comboFromKeyboardEvent,
   isHotkeyInfo,
@@ -31,6 +31,7 @@ import type {
   HotkeyInfo,
   VcDiagnostics,
 } from "./voiceControlModel";
+import { TtsSettingsCard } from "./TtsSettingsCard";
 /** 设置页「语音操控」分区：功能开关（关掉胶囊即退出）+ 按住说话热键 +
  *  语音内核（模型下载）+ 前置状态（UI 总开关 / 麦克风权限）+ 口径说明。 */
 export function VoiceControlSection({
@@ -1107,6 +1108,8 @@ export function VoiceControlSection({
           </div>
         )}
       </div>
+
+      <TtsSettingsCard />
 
       <div className="nm-card p-5">
         <h2 className="text-lg font-semibold text-[var(--t1)]">口径说明</h2>

@@ -15,7 +15,6 @@ import type { BotHistoryRow } from "../../lib/botHistory";
 type VoiceSession = {
   id: string;
   title: string;
-  createdAt?: number;
   updatedAt?: number;
 };
 

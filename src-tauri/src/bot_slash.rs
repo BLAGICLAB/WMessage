@@ -1236,6 +1236,21 @@ mod voice_confirm_tests {
             "ui_type 输入内容已隐去（在确认弹窗中查看）",
             "格式意外变化时宁可全隐也不泄露"
         );
+        let browser_type =
+            super::private_safe_detail("browser_type", "在网页元素「搜索框」输入：我的身份证号");
+        assert!(
+            browser_type.contains("搜索框") && browser_type.contains("输入内容已隐去"),
+            "{browser_type}"
+        );
+        assert!(!browser_type.contains("身份证号"), "{browser_type}");
+        let browser_select = super::private_safe_detail(
+            "browser_select_option",
+            "在网页元素「城市」选择：北京、上海",
+        );
+        assert!(browser_select.contains("城市") && browser_select.contains("选择内容已隐去"));
+        assert!(!browser_select.contains("北京"));
+        let browser_click = super::private_safe_detail("browser_click", "点击网页元素「提交」");
+        assert_eq!(browser_click, "点击网页元素「提交」");
     }
 }
 

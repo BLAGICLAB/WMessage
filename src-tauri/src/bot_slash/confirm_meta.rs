@@ -175,15 +175,26 @@ pub struct PendingConfirmView {
     pub remaining_secs: u64,
 }
 
-/// 隐私安全的确认详情（用于审计日志 / 系统通知 / 跳过留痕）：ui_type 的输入
-/// 内容（可能含密码等私密文本）不进日志与通知，只保留目标定位；确认弹窗
-/// （主窗口 ConfirmMap 与语音浮窗确认卡）用完整 detail 供用户确认
+/// 隐私安全的确认详情（用于审计日志 / 系统通知 / 跳过留痕）：ui_type 与
+/// 语音浏览器工具的输入 / 选择内容（可能来自口述或密码等私密文本）不进日志
+/// 与通知，只保留目标定位；确认弹窗（主窗口 ConfirmMap 与语音浮窗确认卡）
+/// 用完整 detail 供用户确认
 pub(super) fn private_safe_detail(tool: &str, detail: &str) -> String {
     if tool == "ui_type" {
         return match detail.split_once("输入：") {
             Some((head, _)) => format!("{head}输入内容已隐去（在确认弹窗中查看）"),
             None => "ui_type 输入内容已隐去（在确认弹窗中查看）".to_string(),
         };
+    }
+    if tool.starts_with("browser_") {
+        for (sep, label) in [
+            ("输入：", "输入内容已隐去（在确认弹窗中查看）"),
+            ("选择：", "选择内容已隐去（在确认弹窗中查看）"),
+        ] {
+            if let Some((head, _)) = detail.split_once(sep) {
+                return format!("{head}{label}");
+            }
+        }
     }
     crate::bot::truncate_for_log(detail, 120)
 }

@@ -809,7 +809,8 @@ fn tools_json_for_plain_session_is_default() {
     assert_eq!(tools_json_for(None).as_ref(), tools_json());
 }
 
-/// 语音会话 schema 收窄：只留桌面组 + 四件辅助工具（含转交聊天助手），且不挂 MCP 工具。
+/// 语音会话 schema 收窄：只留桌面组 + 四件辅助工具（含转交聊天助手）；内置
+/// Playwright 白名单在 `tools_json_with_mcp` 挂接，无连接时仍原样借静态串。
 /// 与 dispatch 的 vc::scope 同源——schema 先藏、dispatch 再拒。
 #[test]
 fn tools_json_for_voice_session_is_desktop_scope_only() {
@@ -856,7 +857,7 @@ fn tools_json_for_voice_session_is_desktop_scope_only() {
             "语音 schema 不得含范围外工具 {denied}"
         );
     }
-    // MCP 挂载也短路：有连接时普通会话现拼 owned，语音会话仍借静态串
+    // 无 MCP 连接时语音仍借静态串（白名单动态段为空）
     let with_mcp = tools_json_with_mcp(Some(&sid));
     assert!(matches!(with_mcp, std::borrow::Cow::Borrowed(_)));
     assert_eq!(with_mcp.as_ref(), tools_json_for(Some(&sid)).as_ref());
@@ -1046,6 +1047,121 @@ fn tools_json_with_mcp_without_connections_is_borrowed_static() {
     // 子 agent 会话短路：不碰 MCP（挂载层根本不被调用）
     let sub = tools_json_with_mcp(Some("not-a-subagent-session"));
     assert!(matches!(sub, std::borrow::Cow::Borrowed(_)));
+}
+
+/// 语音会话挂载内置 Playwright：只追加白名单工具，普通聊天仍看到全部 MCP 工具；
+/// 语音范围闸同表放行白名单、拒未列工具与其它服务器
+#[tokio::test]
+async fn voice_session_tools_json_with_mcp_only_gets_playwright_whitelist() {
+    use crate::bot::mcp::builtin::PLAYWRIGHT_ID;
+    use crate::bot::mcp::config::McpServerConfig;
+    use crate::bot::mcp::manager::{fingerprint, shared, SHARED_MCP_TEST_LOCK};
+    use crate::bot::mcp::tool_cache::ToolCache;
+
+    let _serial = SHARED_MCP_TEST_LOCK.lock().await;
+    shared().shutdown().await;
+    let mk_tool = |name: &str| -> rmcp::model::Tool {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "description": "d",
+            "inputSchema": {"type": "object", "properties": {}}
+        }))
+        .expect("工具应能反序列化")
+    };
+    let builtin = McpServerConfig {
+        id: PLAYWRIGHT_ID.into(),
+        name: "Playwright".into(),
+        transport: "stdio".into(),
+        enabled: true,
+        ..Default::default()
+    };
+    let user = McpServerConfig {
+        id: "user-playwright".into(),
+        name: "Playwright".into(),
+        transport: "stdio".into(),
+        enabled: true,
+        ..Default::default()
+    };
+    let mut cache = ToolCache::default();
+    cache.put(
+        &builtin.id,
+        fingerprint(&builtin),
+        &builtin.name,
+        vec![
+            mk_tool("browser_snapshot"),
+            mk_tool("browser_click"),
+            mk_tool("browser_evaluate"),
+        ],
+    );
+    cache.put(
+        &user.id,
+        fingerprint(&user),
+        &user.name,
+        vec![mk_tool("browser_snapshot")],
+    );
+    shared().apply_config(&[builtin, user], &cache).await;
+
+    let sid = format!("reg-voice-mcp-{}", std::process::id());
+    crate::vc::register_vc_session(&sid);
+    let schema = tools_json_with_mcp(Some(&sid));
+    assert!(
+        matches!(schema, std::borrow::Cow::Owned(_)),
+        "有白名单连接时必须拼动态段"
+    );
+    let v: serde_json::Value = serde_json::from_str(schema.as_ref()).expect("清单须合法");
+    let names: Vec<String> = v
+        .as_array()
+        .expect("顶层是数组")
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(names.iter().any(|n| n == "mcp_playwright_browser_snapshot"));
+    assert!(names.iter().any(|n| n == "mcp_playwright_browser_click"));
+    assert!(
+        !names.iter().any(|n| n == "mcp_playwright_browser_evaluate"),
+        "非白名单工具不得出现在语音 schema：{names:?}"
+    );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.starts_with("mcp_playwright_"))
+            .count(),
+        2,
+        "只应有内置 Playwright 白名单的 2 个工具：{names:?}"
+    );
+    assert!(crate::vc::scope::tool_allowed_in_vc(
+        "mcp_playwright_browser_snapshot"
+    ));
+    assert!(!crate::vc::scope::tool_allowed_in_vc(
+        "mcp_playwright_browser_evaluate"
+    ));
+
+    // 普通聊天仍看到全部 4 个 MCP 工具（含 evaluate 与用户服务器）
+    let normal = tools_json_with_mcp(Some("reg-normal-session"));
+    let nv: serde_json::Value = serde_json::from_str(normal.as_ref()).expect("清单须合法");
+    let nnames: Vec<String> = nv
+        .as_array()
+        .expect("顶层是数组")
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        nnames
+            .iter()
+            .any(|n| n == "mcp_playwright_browser_evaluate"),
+        "普通聊天应仍看到全部 MCP 工具：{nnames:?}"
+    );
+    assert_eq!(
+        nnames
+            .iter()
+            .filter(|n| n.starts_with("mcp_playwright_"))
+            .count(),
+        4,
+        "普通聊天应看到两台服务器的 4 个工具：{nnames:?}"
+    );
+
+    crate::vc::unregister_vc_session(&sid);
+    shared().shutdown().await;
 }
 
 /// 摘尾拼接契约——base 正常时摘尾接段补收尾；契约破坏（未以 \n] 收尾）
