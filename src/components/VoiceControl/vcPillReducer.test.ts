@@ -228,6 +228,77 @@ describe("vcPillReducer 免提会话与开口打断", () => {
   });
 });
 
+describe("vcPillReducer PTT 处理中轻提示", () => {
+  const turnPending: VcPillAction = {
+    type: "vc_phase",
+    payload: {
+      phase: "error",
+      code: "turn_pending",
+      message: "上一轮语音指令正在处理中，请稍候",
+    },
+  };
+  const turnPendingText = "上一轮语音指令正在处理中，请稍候";
+
+  it("sending/working 非免提收到 turn_pending 保留卡片并写轻提示", () => {
+    const sending = run([{ type: "transcript", turnId: "t1", text: "帮我查天气" }]);
+    const hinted = vcPillReducer(sending, turnPending);
+    expect(hinted.phase).toBe("sending");
+    expect(hinted.turnId).toBe("t1");
+    expect(hinted.error).toBeNull();
+    expect(hinted.turnPendingNote).toBe(turnPendingText);
+
+    const working = run([
+      { type: "transcript", turnId: "t1", text: "帮我查天气" },
+      { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "帮我查天气" },
+    ]);
+    const wHinted = vcPillReducer(working, turnPending);
+    expect(wHinted.phase).toBe("working");
+    expect(wHinted.error).toBeNull();
+    expect(wHinted.turnPendingNote).toBe(turnPendingText);
+  });
+
+  it("新动作、非 turn_pending 错误与免提会话清空轻提示；免提仍走错误卡", () => {
+    const workingWithNote = vcPillReducer(
+      run([
+        { type: "transcript", turnId: "t1", text: "帮我查天气" },
+        { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "帮我查天气" },
+      ]),
+      turnPending,
+    );
+    const otherErr = vcPillReducer(workingWithNote, {
+      type: "vc_phase",
+      payload: { phase: "error", code: "no_speech", message: "没有识别到语音" },
+    });
+    expect(otherErr.phase).toBe("working");
+    expect(otherErr.turnPendingNote).toBeNull();
+
+    expect(
+      vcPillReducer(workingWithNote, {
+        type: "transcript",
+        turnId: "t1",
+        text: "补充说明",
+      }).turnPendingNote,
+    ).toBeNull();
+
+    const hfOn = vcPillReducer(workingWithNote, {
+      type: "session",
+      active: true,
+      handsFree: true,
+    });
+    expect(hfOn.phase).toBe("working");
+    expect(hfOn.turnPendingNote).toBeNull();
+
+    const hfBase = run([
+      { type: "session", active: true, handsFree: true },
+      { type: "transcript", turnId: "t1", text: "帮我查天气" },
+      { type: "turn_accepted", turnId: "t1", sessionId: "s1", text: "帮我查天气" },
+    ]);
+    const hfErr = vcPillReducer(hfBase, turnPending);
+    expect(hfErr.phase).toBe("error");
+    expect(hfErr.turnPendingNote).toBeNull();
+  });
+});
+
 describe("vcPillReducer 鼠标抢占暂停卡", () => {
   const workingTurn: VcPillAction[] = [
     { type: "transcript", turnId: "t1", text: "帮我查天气" },

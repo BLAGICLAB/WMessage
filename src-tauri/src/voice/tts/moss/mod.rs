@@ -84,12 +84,43 @@ pub(super) fn reset_degraded() {
     *DEGRADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// 事件出口包装：收到匹配 meta 的 idle（自然播完或回退系统播完）时清除
+/// LAST_SCHEDULED，避免后续停播用旧 meta 再补发一次 idle
+pub(super) fn scheduled_sink(sink: EventSink, meta: &TtsMeta) -> EventSink {
+    let target = meta.clone();
+    Arc::new(move |event: TtsStateEvent| {
+        let finished =
+            event.phase == "idle" && event.turn_id == target.turn_id && event.seq == target.seq;
+        sink(event);
+        if finished {
+            let mut last = LAST_SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_ref().is_some_and(|(meta, _)| meta == &target) {
+                *last = None;
+            }
+        }
+    })
+}
+
 /// 入队一句自然音色朗读；成功时广播 speaking，失败时把原因交回调用方回退
 pub(super) fn speak(job: SpeakJob) -> Result<(), String> {
+    let epoch = job.epoch;
+    if epoch != current_epoch() {
+        return Ok(());
+    }
+    if crate::voice::capture_in_progress() {
+        (job.sink)(TtsStateEvent::idle(&job.meta));
+        return Ok(());
+    }
     let meta = job.meta.clone();
     let sink = job.sink.clone();
     worker::send(worker::WorkerCommand::Speak(job))?;
-    *LAST_SCHEDULED.lock().unwrap_or_else(|e| e.into_inner()) = Some((meta.clone(), sink.clone()));
+    // 与 stop_blocking 在同一把锁内复核代数并广播 speaking：
+    // 停播若先 bump 代数则此处退出；若停播在广播之后取 LAST_SCHEDULED 则补发配对 idle
+    let mut last = LAST_SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
+    if epoch != current_epoch() {
+        return Ok(());
+    }
+    *last = Some((meta.clone(), sink.clone()));
     sink(TtsStateEvent::speaking(&meta));
     Ok(())
 }
@@ -177,6 +208,86 @@ fn map_model_error(error: ModelError) -> CommandError {
     match error {
         ModelError::Busy(reason) => CommandError::VcBusy(reason),
         ModelError::Failed(reason) => CommandError::VcModelUnavailable(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_idle_clears_last_scheduled_and_stale_epoch_is_dropped() {
+        let _guard = crate::voice::tracker_test_lock();
+        let meta = TtsMeta {
+            turn_id: Some("t-sched".into()),
+            seq: Some(1),
+        };
+        let seen: Arc<Mutex<Vec<TtsStateEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let base: EventSink = Arc::new(move |event| {
+            captured
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event);
+        });
+        let wrapped = scheduled_sink(base.clone(), &meta);
+        *LAST_SCHEDULED.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((meta.clone(), wrapped.clone()));
+
+        wrapped(TtsStateEvent::idle(&TtsMeta {
+            turn_id: Some("t-sched".into()),
+            seq: Some(2),
+        }));
+        wrapped(TtsStateEvent::error(&meta, "x", "失败".into()));
+        assert!(
+            LAST_SCHEDULED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "非匹配 idle / error 不得清掉待停播记录"
+        );
+
+        wrapped(TtsStateEvent::idle(&meta));
+        assert!(
+            LAST_SCHEDULED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "正常播完的匹配 idle 必须清掉 LAST_SCHEDULED"
+        );
+
+        seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        stop_blocking(Some(base.clone()), Duration::from_millis(50));
+        let events = seen.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].phase, "idle");
+        assert!(
+            events[0].turn_id.is_none() && events[0].seq.is_none(),
+            "清掉 LAST_SCHEDULED 后停播不得再补发旧 meta 的 idle"
+        );
+        drop(events);
+
+        let before = seen.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let stale = SpeakJob {
+            epoch: current_epoch().wrapping_sub(1),
+            model_dir: PathBuf::new(),
+            voice: default_natural_voice().to_string(),
+            text: "你好。".into(),
+            meta: meta.clone(),
+            sink: base.clone(),
+            fallback: Arc::new(|_| {}),
+        };
+        speak(stale).expect("过期代数的 speak 应静默丢弃");
+        assert_eq!(
+            seen.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            before,
+            "过期代数不得广播 speaking"
+        );
+        assert!(LAST_SCHEDULED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none());
+        *LAST_SCHEDULED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 

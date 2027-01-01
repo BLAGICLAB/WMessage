@@ -40,6 +40,7 @@ type TurnStatusPayload = {
 
 type TurnRestartPayload = { sessionId?: string | null };
 type VcStatePayload = { phase?: string };
+type VcSessionPayload = { active?: boolean; handsFree?: boolean };
 
 type TtsStatePayload = {
   phase?: string;
@@ -55,18 +56,23 @@ type ActiveSpeech = { sid: string; turnId: string; seq: number };
  *    `tts_speak`（序号经链式队列保序，避免并发乱序）；
  *  - `bot-turn-status` / `bot-turn-restart`：本轮完成冲刷尾句，打断/失败/重发
  *    作废缓冲并停该会话正在播的语音；done→running 视作下一轮；
- *  - `vc-state`：开始录音/收口立即清缓冲并停播（配合后端录音前 stop，防回声）；
+ *  - `vc-state` / `vc-session`：开始录音/收口或进入免提常听立即清缓冲并停播
+ *    （配合后端录音前 stop 与采集期门控，防回声）；
  *  - 设置关闭、切换聊天会话、卸载时清缓冲并按需停播。 */
 export function useVoiceReplyTts(
   sessionId: string | null,
   sessionIdRef: { current: string | null },
 ): void {
   const settingsRef = useRef<VoiceTtsSettings>(getVoiceTtsSettings());
+  const settingsReadyRef = useRef(false);
+  const pendingEventsRef = useRef<Array<() => void>>([]);
   const buffersRef = useRef<Map<string, TtsSentenceBuffer>>(new Map());
   const seqBySessionRef = useRef<Map<string, number>>(new Map());
   const statusBySessionRef = useRef<Map<string, TurnStatus>>(new Map());
   const voiceTurnBySessionRef = useRef<Map<string, string>>(new Map());
-  const activeSpeechRef = useRef<ActiveSpeech | null>(null);
+  const activeSpeechBySessionRef = useRef<Map<string, ActiveSpeech>>(
+    new Map(),
+  );
   const epochRef = useRef(0);
   const speakSeqRef = useRef(0);
   const chainRef = useRef<Promise<void>>(Promise.resolve());
@@ -74,6 +80,19 @@ export function useVoiceReplyTts(
 
   const logFailure = (label: string, error: unknown) => {
     console.warn(`[tts] ${label}失败`, error);
+  };
+
+  const markSettingsReady = () => {
+    if (settingsReadyRef.current) return;
+    settingsReadyRef.current = true;
+    const pending = pendingEventsRef.current;
+    pendingEventsRef.current = [];
+    for (const run of pending) run();
+  };
+
+  const whenSettingsReady = (run: () => void) => {
+    if (settingsReadyRef.current) run();
+    else pendingEventsRef.current.push(run);
   };
 
   const pushChain = (label: string, task: () => Promise<unknown>) => {
@@ -88,8 +107,8 @@ export function useVoiceReplyTts(
 
   const stopPlayback = () => {
     epochRef.current += 1;
-    const hadActive = activeSpeechRef.current !== null;
-    activeSpeechRef.current = null;
+    const hadActive = activeSpeechBySessionRef.current.size > 0;
+    activeSpeechBySessionRef.current.clear();
     if (hadActive) {
       pushChain("停止朗读", () => invoke("tts_stop"));
     }
@@ -108,7 +127,7 @@ export function useVoiceReplyTts(
   const speakSentence = (sid: string, turnId: string, text: string) => {
     const epoch = epochRef.current;
     const seq = ++speakSeqRef.current;
-    activeSpeechRef.current = { sid, turnId, seq };
+    activeSpeechBySessionRef.current.set(sid, { sid, turnId, seq });
     pushChain("朗读入队", () => {
       if (epochRef.current !== epoch) return Promise.resolve();
       return invoke("tts_speak", { turnId, seq, text, preview: false });
@@ -116,7 +135,8 @@ export function useVoiceReplyTts(
   };
 
   const stopIfSpeaking = (sid: string) => {
-    if (activeSpeechRef.current?.sid !== sid) return;
+    if (!activeSpeechBySessionRef.current.has(sid)) return;
+    // 后端 tts_stop 全局停播：任一会话命中即统一清空并只发一次
     stopPlayback();
   };
 
@@ -139,12 +159,15 @@ export function useVoiceReplyTts(
         const next = normalizeVoiceTtsSettings(raw);
         settingsRef.current = next;
         setVoiceTtsSettings(next);
+        markSettingsReady();
       })
       .catch((e) => {
         console.warn("[tts] 读取朗读设置失败", e);
+        if (alive) markSettingsReady();
       });
     return () => {
       alive = false;
+      pendingEventsRef.current = [];
     };
   }, []);
 
@@ -187,94 +210,112 @@ export function useVoiceReplyTts(
   }, []);
 
   useTauriListen<ChatDeltaPayload>("bot-chat-delta", (payload) => {
-    const settings = settingsRef.current;
-    if (!settings.enabled) return;
-    const text = payload?.text;
-    if (!text) return;
-    const sid =
-      typeof payload?.sessionId === "string" && payload.sessionId
-        ? payload.sessionId
-        : null;
-    if (!sid) return;
-    const vt =
-      typeof payload?.voiceTurnId === "string" && payload.voiceTurnId
-        ? payload.voiceTurnId
-        : null;
-    if (settings.scope === "voice" && vt === null) return;
-    if (settings.scope === "all" && vt === null && sid !== sessionIdRef.current) {
-      return;
-    }
-    if (typeof payload.seq === "number") {
-      const last = seqBySessionRef.current.get(sid);
-      if (last !== undefined && payload.seq <= last) return;
-      seqBySessionRef.current.set(sid, payload.seq);
-    }
-    if (vt !== null) {
-      const prevVt = voiceTurnBySessionRef.current.get(sid);
-      if (prevVt && prevVt !== vt) {
-        resetSessionBuffer(sid);
-        stopIfSpeaking(sid);
+    whenSettingsReady(() => {
+      const settings = settingsRef.current;
+      if (!settings.enabled) return;
+      const text = payload?.text;
+      if (!text) return;
+      const sid =
+        typeof payload?.sessionId === "string" && payload.sessionId
+          ? payload.sessionId
+          : null;
+      if (!sid) return;
+      const vt =
+        typeof payload?.voiceTurnId === "string" && payload.voiceTurnId
+          ? payload.voiceTurnId
+          : null;
+      if (settings.scope === "voice" && vt === null) return;
+      if (settings.scope === "all" && vt === null && sid !== sessionIdRef.current) {
+        return;
       }
-      voiceTurnBySessionRef.current.set(sid, vt);
-    } else {
-      voiceTurnBySessionRef.current.delete(sid);
-    }
-    let buffer = buffersRef.current.get(sid);
-    if (!buffer) {
-      buffer = new TtsSentenceBuffer();
-      buffersRef.current.set(sid, buffer);
-    }
-    const sentences = buffer.push(text);
-    const turnId = vt ?? sid;
-    for (const sentence of sentences) speakSentence(sid, turnId, sentence);
+      if (typeof payload.seq === "number") {
+        const last = seqBySessionRef.current.get(sid);
+        if (last !== undefined && payload.seq <= last) return;
+        seqBySessionRef.current.set(sid, payload.seq);
+      }
+      if (vt !== null) {
+        const prevVt = voiceTurnBySessionRef.current.get(sid);
+        if (prevVt && prevVt !== vt) {
+          resetSessionBuffer(sid);
+          stopIfSpeaking(sid);
+        }
+        voiceTurnBySessionRef.current.set(sid, vt);
+      } else {
+        voiceTurnBySessionRef.current.delete(sid);
+      }
+      let buffer = buffersRef.current.get(sid);
+      if (!buffer) {
+        buffer = new TtsSentenceBuffer();
+        buffersRef.current.set(sid, buffer);
+      }
+      const sentences = buffer.push(text);
+      const turnId = vt ?? sid;
+      for (const sentence of sentences) speakSentence(sid, turnId, sentence);
+    });
   });
 
   useTauriListen<TurnStatusPayload>("bot-turn-status", (payload) => {
-    const sid =
-      typeof payload?.sessionId === "string" && payload.sessionId
-        ? payload.sessionId
-        : null;
-    const status = payload?.status;
-    if (!sid || !status || !TURN_STATUSES.has(status)) return;
-    const next = status as TurnStatus;
-    const prev = statusBySessionRef.current.get(sid);
-    if (next === "running" && prev && TERMINAL_STATUSES.has(prev)) {
-      resetSessionBuffer(sid);
-      stopIfSpeaking(sid);
-    }
-    statusBySessionRef.current.set(sid, next);
-    if (next === "completed") {
-      flushSession(sid);
-    } else if (next === "interrupted" || next === "failed") {
-      resetSessionBuffer(sid);
-      stopIfSpeaking(sid);
-    }
+    whenSettingsReady(() => {
+      const sid =
+        typeof payload?.sessionId === "string" && payload.sessionId
+          ? payload.sessionId
+          : null;
+      const status = payload?.status;
+      if (!sid || !status || !TURN_STATUSES.has(status)) return;
+      const next = status as TurnStatus;
+      const prev = statusBySessionRef.current.get(sid);
+      if (next === "running" && prev && TERMINAL_STATUSES.has(prev)) {
+        resetSessionBuffer(sid);
+        stopIfSpeaking(sid);
+      }
+      statusBySessionRef.current.set(sid, next);
+      if (next === "completed") {
+        flushSession(sid);
+      } else if (next === "interrupted" || next === "failed") {
+        resetSessionBuffer(sid);
+        stopIfSpeaking(sid);
+      }
+    });
   });
 
   useTauriListen<TurnRestartPayload>("bot-turn-restart", (payload) => {
-    const sid =
-      typeof payload?.sessionId === "string" && payload.sessionId
-        ? payload.sessionId
-        : null;
-    if (!sid) return;
-    resetSessionBuffer(sid);
-    stopIfSpeaking(sid);
+    whenSettingsReady(() => {
+      const sid =
+        typeof payload?.sessionId === "string" && payload.sessionId
+          ? payload.sessionId
+          : null;
+      if (!sid) return;
+      resetSessionBuffer(sid);
+      stopIfSpeaking(sid);
+    });
   });
 
   useTauriListen<VcStatePayload>("vc-state", (payload) => {
-    const phase = payload?.phase;
-    if (phase !== "recording" && phase !== "finalizing") return;
-    clearAllBuffers();
-    stopPlayback();
+    whenSettingsReady(() => {
+      const phase = payload?.phase;
+      if (phase !== "recording" && phase !== "finalizing") return;
+      clearAllBuffers();
+      stopPlayback();
+    });
+  });
+
+  useTauriListen<VcSessionPayload>("vc-session", (payload) => {
+    whenSettingsReady(() => {
+      if (payload?.active !== true || payload?.handsFree !== true) return;
+      clearAllBuffers();
+      stopPlayback();
+    });
   });
 
   useTauriListen<TtsStatePayload>("vc-tts-state", (payload) => {
-    const active = activeSpeechRef.current;
-    if (!active) return;
     const phase = payload?.phase;
     if (phase !== "idle" && phase !== "error") return;
-    const turnMatches = !payload?.turnId || payload.turnId === active.turnId;
-    const seqMatches = payload?.seq == null || payload.seq === active.seq;
-    if (turnMatches && seqMatches) activeSpeechRef.current = null;
+    const activeBySession = activeSpeechBySessionRef.current;
+    if (activeBySession.size === 0) return;
+    for (const [sid, active] of activeBySession) {
+      const turnMatches = !payload?.turnId || payload.turnId === active.turnId;
+      const seqMatches = payload?.seq == null || payload.seq === active.seq;
+      if (turnMatches && seqMatches) activeBySession.delete(sid);
+    }
   });
 }

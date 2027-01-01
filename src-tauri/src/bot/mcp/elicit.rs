@@ -6,8 +6,8 @@
 //! - v1 只支持**单字段** form elicitation（string/number/integer/boolean/enum
 //!   单选）；多字段表单与 URL 模式登记不做（Decline 并说明）。
 //! - 等待 60s（对齐 ConfirmMap 默认拒节奏；不等 ask 的 24h——等待发生在
-//!   工具调用内，长等占住 per-server 串行锁）。主窗口不可见立即 Decline
-//!   （与 ask_confirm_inner 同判定）。
+//!   工具调用内，长等占住 per-server 串行锁）。呈现宿主不可见立即 Decline
+//!   （语音会话查语音浮窗 vc-pill，普通会话查主窗口，与确认路径同判定）。
 //! - 安全：应答值不进审计/日志（可能含凭据）；来源 server 名拼进问题文本
 //!   （不可信内容按纯文本渲染）；字段值钳 2KB。
 //!
@@ -154,13 +154,15 @@ pub async fn handle_elicitation(
         .get()
         .ok_or_else(|| decline("app 未注册（早期发现阶段不桥接）"))?;
     use tauri::Manager as _;
-    // 主窗口不可见 → 没人能答，白等只会占住 per-server 串行锁（与 ask_confirm_inner 同判定）
-    let main_visible = app
-        .get_webview_window("main")
+    // 呈现宿主不可见 → 没人能答，白等只会占住 per-server 串行锁：
+    // 语音会话由语音浮窗呈现/应答（主窗口隐藏不影响），普通会话查主窗口
+    let (host_window, host_name) = elicit_host(&session_id);
+    let host_visible = app
+        .get_webview_window(host_window)
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if !main_visible {
-        return Err(decline("主窗口不可见，无人应答"));
+    if !host_visible {
+        return Err(decline(&format!("{host_name}不可见，无人应答")));
     }
 
     let options: Vec<String> = if ftype == "boolean" {
@@ -404,6 +406,15 @@ fn decline(reason: &str) -> McpError {
     McpError::invalid_params(reason.to_string(), None)
 }
 
+/// elicitation 呈现宿主：语音会话查语音浮窗（主窗口隐藏不影响），普通会话查主窗口
+fn elicit_host(session_id: &str) -> (&'static str, &'static str) {
+    if crate::vc::is_vc_session(Some(session_id)) {
+        ("vc-pill", "语音浮窗")
+    } else {
+        ("main", "主窗口")
+    }
+}
+
 /// 测试钩子：预置一条 elicitation 等待方（验证语音作答提交路径用）
 #[cfg(test)]
 pub(crate) fn insert_waiter_for_test(qid: &str, tx: tokio::sync::oneshot::Sender<String>) {
@@ -594,6 +605,33 @@ mod tests {
         assert!(
             default_info.capabilities.elicitation.is_none(),
             "默认 handler 不得声明 elicitation（开关关必须零变化）"
+        );
+    }
+
+    /// 语音会话的 elicitation 可见性查语音浮窗而非主窗口（宿主判定与确认路径同源）
+    #[test]
+    fn elicitation_host_follows_voice_session() {
+        let sid = format!("elicit-host-{}", std::process::id());
+        assert_eq!(elicit_host(&sid), ("main", "主窗口"));
+        crate::vc::register_vc_session(&sid);
+        assert_eq!(elicit_host(&sid), ("vc-pill", "语音浮窗"));
+        crate::vc::unregister_vc_session(&sid);
+        let src = include_str!("elicit.rs");
+        let body = src
+            .split("pub async fn handle_elicitation")
+            .nth(1)
+            .and_then(|s| s.split("// 应答回声脱敏").next())
+            .expect("handle_elicitation 必须存在");
+        let host = body.find("elicit_host(&session_id)").expect("宿主判定");
+        let visible = body
+            .find("get_webview_window(host_window)")
+            .expect("宿主可见性检查");
+        let register = body
+            .find("crate::voice::ask::register(")
+            .expect("语音作答登记");
+        assert!(
+            host < visible && visible < register,
+            "宿主可见性检查必须在登记语音作答之前：host={host} visible={visible} register={register}"
         );
     }
 

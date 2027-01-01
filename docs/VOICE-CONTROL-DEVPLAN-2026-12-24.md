@@ -8,7 +8,7 @@
 
 > **进度（2026-12-24）**：批 1 ✅ / 批 2 ✅（含切片 1+2） / 批 3 ✅ / 批 4 ✅（采集 + VAD + 状态机 + 热键 + 模型下载 + 胶囊六态 + ASR DSP：fbank→LFR→CMVN→四输入 ONNX→CTC 解码；VAD 补 64 样本上下文、PTT 事件串行、模型就绪缓存、胶囊改桌面浮窗）。改造阶段 A ✅（两键热键配置 + 浮窗文字/回复投影 + 420×420 多屏锚定，见 §6）；阶段 B ✅ 核心 + 波形 + 自动收起（`vc-partial` 已于 2026-12-26 补上，见 §13；拖动/位置记忆未做，见 §7）；浮窗提问卡 ✅（`ask_user` / MCP 输入请求的问题与选项投影、选项直接作答，见 §8）；设置页语音操控分区打磨 ✅（见 §9）；`ui_batch` 确定性动作批次 + 生产语音回合接入 VC 会话 ✅（`bot_chat(voiceTurnId)` → `begin_vc_turn`、屏幕上下文读后即焚注入、guard 兜底；见 §10）。真机 macOS 验证已完成（真实 HOME + 麦克风，含录音/波形/同热键停止/自动收起，见 §7）；生产语音全链路与 `ui_batch` 真机仍欠（见 §8/§10「未实机覆盖」如实声明）；Windows 实机未验证。
 >
-> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-caption` / `vc-error` 仍未实现（`vc-partial` 已于 2026-12-26 落地，见 §13）；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）；上轮只读审计 P1（N-01 转交确认与每轮 1 次上限）与 P2/P3（N-02~N-06、N-08、N-09）整改已落地工作区（未提交），见 §11.1 与台账 §三对应行。
+> **2026-12-25 审计更正**：发现 F-01~F-18 的修复状态与未实现项挂账以 `docs/VOICE-AUDIT-2026-12-25.md` 与 `docs/OUTSTANDING-LEDGER-2026-11-21.md` §二 E 为准；本文件中批 2 明细的部分计划项未按原文落地（见 §2 注记）；D-9 鼠标抢占、R6 诊断卡与 `vc-caption` / `vc-error` 仍未实现（`vc-partial` 已于 2026-12-26 落地，见 §13）；D-11 操控模型+视觉探针已于 2026-12-25 落地（`vc/model.rs`，见 `SPEC.md` 6-149 与 ACC-P-43）；动作后截屏看图已于 2026-12-25 落地（见 `SPEC.md` 6-150、ACC-P-44 与 §11）；上轮只读审计 P1（N-01 转交确认与每轮 1 次上限）与 P2/P3（N-02~N-06、N-08、N-09）整改已合入 `7c929519`，见 §11.1 与台账 §三对应行。
 
 | 批 | 内容 | 交付形态 |
 |---|---|---|
@@ -282,7 +282,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 - 定向：`vc::context` 14、`vc::model` 10、`vc::tests` 5、`bot_ui::tests` 23、`bot_ui::batch` 6、`bot_model_loop::tests::tool_window` 10、`bot_chat::image_attach` 6、`prompts::voice` 3 通过；`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；全量门禁结果见提交与交付说明。
 - **未实机覆盖（如实声明）**：真实语音动作后附图视觉效果、每轮 4 张上限耗尽与批量终帧、真实窗口图片大小与逐级缩宽、模型视觉核对纠错场景尚未在运行中的 Tauri 实机验证；Windows 未验证。
 
-### 11.1 上轮只读审计 P2/P3 整改（2026-12-25，工作区未提交）
+### 11.1 上轮只读审计 P2/P3 整改（2026-12-25，已合入 `7c929519`）
 
 > 状态：**已实施**（L1 通过，实机未验）；对应 `SPEC.md` 6-142/6-144/6-146~6-150，验收卡 ACC-P-36/38/40~44。
 
@@ -371,7 +371,7 @@ cpal（新依赖，需 `x86_64-pc-windows-gnu` 交叉编译验证）+ Silero VAD
 
 ## 17. 语音 L2 实机发现修复（2026-12-27，VC-21~VC-24）
 
-> 状态：**已实施（工作区未提交；L1 定向通过，待实机复测）**。依据 `docs/realmachine-voice-2026-12-26.md` §九发现与台账 VC-21~VC-24。
+> 状态：**已实施（已合入 `35d990eb`；L1 定向通过，待实机复测）**。依据 `docs/realmachine-voice-2026-12-26.md` §九发现与台账 VC-21~VC-24。
 
 - **VC-21（P3-5 停止词泄漏）**：`voice/session.rs` 用 `barge_stops: utterance → {turn_id, session_id?}` 记录开口打断的被停旧回合（`activate`/`discard_current`/`stop_with_phase` 清空、终稿与错误/空句清理）；`try_local_stop_word(app, Option<&str> utterance_id, transcript)` 先消费该句 barge 语境再回退当前已绑定回合，旧回合仍绑定才 `bot_stop_for_voice`+`vc-stop-requested`，否则只归因审计 `vc.stop_word`（未绑定只带 turn）并 `override::stop(None)`；不建新 turnId、不派发；非停止词句正常派发。测试拆出 `voice/session_tests.rs`（514 行）并新增“旧轮解绑后迟到停止词仍拦截”和“开口打断后非停止词正常派发”复现用例；`voice::` 145 passed / 2 ignored。
 - **VC-22（P1-5 滚动时序）**：`ui/macos.rs::scroll_at` 在 `CGEvent::post(MouseMoved)` 后等待 `SCROLL_MOVE_SETTLE_MS=30ms` 再发滚轮事件；`ui/mouse.rs` 新增源码顺序回归测试。

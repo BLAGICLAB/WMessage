@@ -1251,6 +1251,13 @@ mod voice_confirm_tests {
         assert!(!browser_select.contains("北京"));
         let browser_click = super::private_safe_detail("browser_click", "点击网页元素「提交」");
         assert_eq!(browser_click, "点击网页元素「提交」");
+        let handoff = super::private_safe_detail(
+            "hand_off_to_chat",
+            "转交任务给聊天助手（新建聊天会话并在后台执行）\n附带上下文：是（6 字屏幕/对话背景）\n任务：帮我输入密码 hunter2",
+        );
+        assert!(handoff.contains("附带上下文：是（6 字屏幕/对话背景）"));
+        assert!(!handoff.contains("hunter2"));
+        assert!(handoff.contains("任务内容已隐去"));
     }
 }
 

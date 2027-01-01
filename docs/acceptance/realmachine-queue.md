@@ -19,9 +19,9 @@
 
 | 功能 ID | 验收卡 | 实机要点 | L1 |
 |---|---|---|---|
-| 6-142 | ACC-P-36 | 完整波形/计时与 60 秒自动收口、录音中关闭开关取消采集、多屏/混合 DPI、Windows | 全过 |
+| 6-142 | ACC-P-36 | 完整波形/计时与 60 秒自动收口、录音中关闭开关取消采集、多屏/混合 DPI、Windows；本轮只读审计整改 L1 已过（vcPillReducer/VcPill 轻提示、voice::tests 锁序与 DropStale、voice:: 192 passed / 2 ignored），新增交互待实机 | 全过 |
 | 6-143 | ACC-P-37 | 设置页模型下载与失败/坏文件重试真实观察（本轮未执行改坏模型文件）、PTT 60 秒自动收口、Windows | 全过 |
-| 6-144 | ACC-P-38 | 系统通知横幅、「始终信任」按钮实机点击、文件访问确认卡三选一、vc-confirm-resolved 前端事件直接观测、范围闸 vc.scope_denied（P1-7 未触发，L1 覆盖）、新增语音浏览器白名单 L1（vc::scope/bot::mcp::mount/bot::mcp::manager::lifecycle/bot::registry::registry_tests）通过；实机未验：开启内置 Playwright 后真实搜索/填表、浏览器动作确认卡与语音确认、改动预算；Windows | 全过 |
+| 6-144 | ACC-P-38 | 系统通知横幅、「始终信任」按钮实机点击、文件访问确认卡三选一、vc-confirm-resolved 前端事件直接观测、范围闸 vc.scope_denied（P1-7 未触发，L1 覆盖）、新增语音浏览器白名单 L1（vc::scope/bot::mcp::mount/bot::mcp::manager::lifecycle/bot::registry::registry_tests）通过；实机未验：开启内置 Playwright 后真实搜索/填表、浏览器动作确认卡与语音确认、改动预算；Windows；本轮只读审计整改 L1 已过（voice::ask 无会话 Stale 审计、bot::stream_log 清扫后续 seq、confirm_meta hand_off_to_chat 脱敏、voice:: 192 passed / 2 ignored、vc:: 105 passed），待实机 | 全过 |
 | 6-145 | ACC-P-39 | 非法批次（13 步/未知 action/换行/缺 windowId）整批预检拒绝、仅保留末步截图、批量终帧附图（6-150）、bot-ui-step 运行时观测、Windows | 全过 |
 | 6-147 | ACC-P-41 | 清空全部与失败路径、单删失败路径、同轮第二次转交被拒（L1 覆盖）、voice.handoff_failed 后台失败观察、非语音强调用拒绝复验、Windows | 全过 |
 | 6-148 | ACC-P-42 | 同名窗口歧义回落模型、UI 总开关未开 VC_UI_AUTOMATION_OFF 拒绝、快车道落行前/执行中停止与 fastpath-<turnId> trace 记录、Windows | 全过 |
@@ -30,7 +30,7 @@
 | 6-151 | ACC-P-45 | 右键/中键/连击/拖拽/定点滚动及各类涟漪、语音确认卡不可逆控件高危/可信应用无标题与拖拽滚动免确认/「鼠标操作免确认」开关、click·drag 扣预算与 scroll 不扣预算、ui_batch 内 ui_mouse、非前台窗口拒绝、命中遮蔽名单应用拒绝、screen_target（L1 覆盖）、确认后落点变化放弃、设置页开关切换与重启持久化、Windows 实机未验证 | 全过 |
 | 6-152 | ACC-P-46 | 首条临时字中位 ≤1.5s 与刷新 500–600ms 量化、同句 seq 单调、慢 ASR 降频/停用、终稿与 partial 并发 30 次无 busy、取消/错误后无迟到 partial、连续录音 20 次无残留、Windows 实机未验证 | 全过 |
 | 6-153 | ACC-P-47 | 起点后 ≤150ms 发起预取且静音期零读屏量化、≥1.5 秒语音轮命中率 ≥80%、起点→上下文可用 p50 ≤500ms、换窗/过期/名单新增/自身窗口/UI 开关关闭 100% 不消费旧预取、取消/停止/结束/关闭开关无预取残留、审计与日志无界面内容、预取截图无落盘、跨句并发乱序、Windows 实机未验证 | 全过 |
-| 6-154 | ACC-P-48 | 打断 ≤300ms 量化、等待旧轮 10 秒超时错误卡、连续启停 20 次与新旧轮并发 20 次 ≥95% 无 busy、3 分钟静音 0 误触发、取消保持免提边界、暂静音/环境噪声不误触发、Windows 实机未验证；2026-12-31 6-156 修订提问卡语音作答口径：在途语音回合挂出的待答提问在 PTT 按下/免提开口时先按语音作答解析（字母/序号/原文/假设），不明确或说新指令才打断并让提问 expired，见 ACC-P-50 | 全过 |
-| 6-155 | ACC-P-49 | P3-5 修复后实机复测、诊断行错误态、Windows 实机未验证 | 全过 |
-| 6-156 | ACC-P-50 | macOS 真实麦克风 PTT/免提各 4 类作答（字母/序号/原文/假设/不明确/停止词）、MCP elicitation 语音作答、提问识别期失效竞态、录音状态条与 420×420 高度实测、Windows 实机未验证 | 全过 |
+| 6-154 | ACC-P-48 | 打断 ≤300ms 量化、等待旧轮 10 秒超时错误卡、连续启停 20 次与新旧轮并发 20 次 ≥95% 无 busy、3 分钟静音 0 误触发、取消保持免提边界、暂静音/环境噪声不误触发、Windows 实机未验证；2026-12-31 6-156 修订提问卡语音作答口径：在途语音回合挂出的待答提问在 PTT 按下/免提开口时先按语音作答解析（字母/序号/原文/假设），不明确或说新指令才打断并让提问 expired，见 ACC-P-50；本轮只读审计整改 L1：voice::listen 14 passed（5 秒收口超时静默分离）、voice::session::tests 17 passed（停止先取当前句保留 stopped 延迟账）、useVcVoiceSend 挂载恢复免提态（相关 4 文件 80 例）、voice:: 192 passed / 2 ignored、vc:: 105 passed，待实机复测 | 全过 |
+| 6-155 | ACC-P-49 | P3-5 修复后实机复测、诊断行错误态、Windows 实机未验证；本轮只读审计整改 L1：vc::r#override 10 passed（录音/收口期间 D-9 门控关闭）、DropStale 交回 caller 清预取并补记 dropped 延迟、vc:: 105 passed、voice:: 192 passed / 2 ignored，待实机复测 | 全过 |
+| 6-156 | ACC-P-50 | macOS 真实麦克风 PTT/免提各 4 类作答（字母/序号/原文/假设/不明确/停止词）、MCP elicitation 语音作答、提问识别期失效竞态、录音状态条与 420×420 高度实测、Windows 实机未验证；本轮只读审计整改 L1：voice::ask 13 passed（无在途会话消费作答意图判 Stale）、bot::mcp::elicit 10 passed（宿主按语音会话查 vc-pill）、voice:: 192 passed / 2 ignored、VoiceControl 14 文件 192 例，待实机 | 全过 |
 

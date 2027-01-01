@@ -203,6 +203,47 @@ describe("useVcVoiceSend 免提待发槽", () => {
     }
   });
 
+  it("挂载时从 vc_session_state 恢复免提态，新终稿可排队而不忙拒", async () => {
+    const resolvers: Array<(v: unknown) => void> = [];
+    mocks.invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "vc_session_state") {
+        return Promise.resolve({ phase: "idle", handsFree: true });
+      }
+      if (cmd === "vc_voice_session") return Promise.resolve("vs1");
+      if (cmd === "bot_chat") {
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(null);
+    });
+    renderHook(() => useVcVoiceSend());
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    act(() => emit("vc-transcript-ready", { turnId: "t1", text: "第一句" }));
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(resolvers).toHaveLength(1);
+
+    act(() => emit("vc-transcript-ready", { turnId: "t2", text: "第二句" }));
+    expect(mocks.emitToMock).not.toHaveBeenCalledWith(
+      "vc-pill",
+      "vc-turn-rejected",
+      expect.objectContaining({ turnId: "t2" }),
+    );
+    await act(async () => {
+      resolvers[0]({ text: "答复一", taskRefs: [] });
+      await flushMicrotasks();
+    });
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]({ text: "答复二", taskRefs: [] });
+      await flushMicrotasks();
+    });
+  });
+
   it("未开免提时同一回合未结束仍按 busy 当场拒绝", async () => {
     let resolveChat: ((v: unknown) => void) | undefined;
     mocks.invokeMock.mockImplementation((cmd: string) => {

@@ -30,6 +30,7 @@ export function useVcVoiceSend(): void {
   const lastSessionRef = useRef<string | null>(null);
   const pendingRef = useRef<VoicePending | null>(null);
   const handsFreeRef = useRef(false);
+  const sessionEventSeenRef = useRef(false);
 
   function clearPendingTimer(entry: VoicePending | null): void {
     if (entry && entry.timer !== null) {
@@ -151,6 +152,7 @@ export function useVcVoiceSend(): void {
     "vc-session",
     (payload) => {
       if (!payload || typeof payload !== "object") return;
+      sessionEventSeenRef.current = true;
       const active = payload.active === true && payload.handsFree === true;
       handsFreeRef.current = active;
       if (!active && pendingRef.current) {
@@ -174,7 +176,19 @@ export function useVcVoiceSend(): void {
   );
 
   useEffect(() => {
+    let cancelled = false;
+    // 挂载时恢复免提态：后台不跨重启保留，但主窗口可能晚于免提启动挂载
+    void invoke<unknown>("vc_session_state")
+      .then((raw) => {
+        if (cancelled || sessionEventSeenRef.current) return;
+        if (!raw || typeof raw !== "object") return;
+        if ((raw as { handsFree?: unknown }).handsFree === true) {
+          handsFreeRef.current = true;
+        }
+      })
+      .catch(() => {});
     return () => {
+      cancelled = true;
       clearPendingTimer(pendingRef.current);
       pendingRef.current = null;
       inflightRef.current = null;

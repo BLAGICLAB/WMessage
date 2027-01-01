@@ -277,6 +277,28 @@ describe("useVoiceReplyTts", () => {
     expect(speakCalls()).toHaveLength(1);
   });
 
+  it("vc-session 进入免提常听：清缓冲并停播防回声", async () => {
+    await mount();
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "正在朗读。" });
+      emit("bot-chat-delta", { sessionId: "s1", seq: 2, text: "未说完" });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(1);
+    await act(async () => {
+      emit("vc-session", { active: true, handsFree: true });
+      await flushMicrotasks();
+    });
+    expect(stopCalls()).toHaveLength(1);
+    await act(async () => {
+      emit("bot-turn-status", { sessionId: "s1", status: "completed" });
+      emit("vc-session", { active: false, handsFree: false });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(1);
+    expect(stopCalls()).toHaveLength(1);
+  });
+
   it("关闭设置后清缓冲并停播，后续流式不再朗读", async () => {
     await mount();
     await act(async () => {
@@ -325,6 +347,68 @@ describe("useVoiceReplyTts", () => {
     expect(stopCalls()).toHaveLength(0);
   });
 
+  it("多会话并发朗读：被覆盖后仍按会话触发全局停播且只发一次", async () => {
+    await mount();
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "会话一。" });
+      emit("bot-chat-delta", {
+        sessionId: "vs1",
+        voiceTurnId: "vt1",
+        seq: 1,
+        text: "语音会话。",
+      });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(2);
+
+    // 较早的 s1 会话仍有活跃朗读标记，重启它必须停播
+    await act(async () => {
+      emit("bot-turn-restart", { sessionId: "s1" });
+      await flushMicrotasks();
+    });
+    expect(stopCalls()).toHaveLength(1);
+
+    // 全局停播后所有会话标记已清，另一个会话不再重复发停播
+    await act(async () => {
+      emit("bot-turn-restart", { sessionId: "vs1" });
+      await flushMicrotasks();
+    });
+    expect(stopCalls()).toHaveLength(1);
+  });
+
+  it("vc-tts-state 只清匹配会话标记，其它会话仍可独立触发停播", async () => {
+    await mount();
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "会话一。" });
+      emit("bot-chat-delta", {
+        sessionId: "vs1",
+        voiceTurnId: "vt1",
+        seq: 1,
+        text: "语音会话。",
+      });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(2);
+    const first = speakCalls()[0][1] as { turnId: string; seq: number };
+
+    await act(async () => {
+      emit("vc-tts-state", {
+        phase: "idle",
+        turnId: first.turnId,
+        seq: first.seq,
+      });
+      emit("bot-turn-restart", { sessionId: "s1" });
+      await flushMicrotasks();
+    });
+    expect(stopCalls()).toHaveLength(0);
+
+    await act(async () => {
+      emit("bot-turn-restart", { sessionId: "vs1" });
+      await flushMicrotasks();
+    });
+    expect(stopCalls()).toHaveLength(1);
+  });
+
   it("切换音色档位清缓冲并停播", async () => {
     await mount();
     await act(async () => {
@@ -343,6 +427,131 @@ describe("useVoiceReplyTts", () => {
       await flushMicrotasks();
     });
     expect(speakCalls()).toHaveLength(1);
+  });
+
+  it("设置读取返回前到达的流式事件排队，返回后按设置回放", async () => {
+    let resolveSettings: (value: unknown) => void = () => {};
+    mocks.invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "tts_get_settings") {
+        return new Promise((resolve) => {
+          resolveSettings = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const sessionIdRef = { current: "s1" as string | null };
+    const hook = renderHook(
+      ({ sid }: { sid: string | null }) => useVoiceReplyTts(sid, sessionIdRef),
+      { initialProps: { sid: "s1" } },
+    );
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "先到的句子。" });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(0);
+    await act(async () => {
+      resolveSettings({ ...DEFAULT_VOICE_TTS_SETTINGS, enabled: true });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(1);
+    expect(speakCalls()[0][1]).toMatchObject({ text: "先到的句子。" });
+    hook.unmount();
+  });
+
+  it("设置读取返回关闭时，排队的流式事件不朗读", async () => {
+    let resolveSettings: (value: unknown) => void = () => {};
+    mocks.invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "tts_get_settings") {
+        return new Promise((resolve) => {
+          resolveSettings = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const sessionIdRef = { current: "s1" as string | null };
+    const hook = renderHook(
+      ({ sid }: { sid: string | null }) => useVoiceReplyTts(sid, sessionIdRef),
+      { initialProps: { sid: "s1" } },
+    );
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "不该读。" });
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      resolveSettings({ ...DEFAULT_VOICE_TTS_SETTINGS, enabled: false });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(0);
+    hook.unmount();
+  });
+
+  it("设置读取失败也放行排队事件", async () => {
+    setVoiceTtsSettings({ ...DEFAULT_VOICE_TTS_SETTINGS, enabled: true });
+    let rejectSettings: (error: Error) => void = () => {};
+    mocks.invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "tts_get_settings") {
+        return new Promise((_, reject) => {
+          rejectSettings = reject;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const sessionIdRef = { current: "s1" as string | null };
+    const hook = renderHook(
+      ({ sid }: { sid: string | null }) => useVoiceReplyTts(sid, sessionIdRef),
+      { initialProps: { sid: "s1" } },
+    );
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "失败后仍读。" });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(0);
+    await act(async () => {
+      rejectSettings(new Error("读取失败"));
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(1);
+    expect(speakCalls()[0][1]).toMatchObject({ text: "失败后仍读。" });
+    hook.unmount();
+  });
+
+  it("卸载后设置才返回时不朗读已排队事件", async () => {
+    let resolveSettings: (value: unknown) => void = () => {};
+    mocks.invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "tts_get_settings") {
+        return new Promise((resolve) => {
+          resolveSettings = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const sessionIdRef = { current: "s1" as string | null };
+    const hook = renderHook(
+      ({ sid }: { sid: string | null }) => useVoiceReplyTts(sid, sessionIdRef),
+      { initialProps: { sid: "s1" } },
+    );
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      emit("bot-chat-delta", { sessionId: "s1", seq: 1, text: "卸载后。" });
+      await flushMicrotasks();
+    });
+    hook.unmount();
+    await act(async () => {
+      resolveSettings({ ...DEFAULT_VOICE_TTS_SETTINGS, enabled: true });
+      await flushMicrotasks();
+    });
+    expect(speakCalls()).toHaveLength(0);
   });
 
   it("切换自然音色清缓冲并停播", async () => {

@@ -299,6 +299,51 @@ describe("TtsSettingsCard", () => {
     });
   });
 
+  it("自然档回退事件只刷新降级提示，不作为错误 alert 弹出", async () => {
+    savedFixture = { ...DEFAULT_VOICE_TTS_SETTINGS, engine: "natural" };
+    let degraded = "";
+    mocks.invokeMock.mockImplementation(
+      async (cmd: string, args?: unknown) => {
+        if (cmd === "tts_get_settings") return savedFixture;
+        if (cmd === "tts_voices") return voicesFixture;
+        if (cmd === "tts_natural_voices") return naturalVoicesFixture;
+        if (cmd === "tts_natural_status") {
+          return {
+            ready: true,
+            downloading: false,
+            totalBytes: 716921866,
+            receivedBytes: 716921866,
+            currentFile: "",
+            ...(degraded ? { degradedReason: degraded } : {}),
+          };
+        }
+        if (cmd === "tts_set_settings") {
+          const settings = (args as { settings?: VoiceTtsSettings })?.settings;
+          return settings ?? null;
+        }
+        return null;
+      },
+    );
+    render(<TtsSettingsCard />);
+    await screen.findByRole("option", {
+      name: "Junhao（中文男声 · 欢迎关注模思智能）",
+    });
+    degraded = "模型文件缺失";
+    act(() => {
+      mocks.listeners.get("vc-tts-state")?.({
+        payload: {
+          phase: "error",
+          code: "natural_fallback",
+          message: "自然音色不可用，已自动改用系统音色：模型文件缺失",
+        },
+      });
+    });
+    expect(
+      await screen.findByText(/上次自然音色朗读失败，已自动回退系统音色：模型文件缺失/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("自然档未下载：开关与试听禁用，下载显示进度，完成后可删除", async () => {
     savedFixture = { ...DEFAULT_VOICE_TTS_SETTINGS, engine: "natural" };
     const readyStatus = {

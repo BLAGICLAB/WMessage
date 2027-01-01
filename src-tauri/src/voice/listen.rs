@@ -7,6 +7,7 @@
 //!   PTT 手动收口只产最终语音段回给收口线程，免提模式按 700ms 静音自动断句。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -345,6 +346,8 @@ enum WorkerCmd {
 pub(crate) struct ListeningHandle {
     cmd_tx: mpsc::Sender<WorkerCmd>,
     join: Option<JoinHandle<()>>,
+    /// 放弃等待后静默旧线程的事件与临时字回调，避免超时残留干扰新会话
+    muted: Arc<AtomicBool>,
 }
 
 impl ListeningHandle {
@@ -374,6 +377,13 @@ impl ListeningHandle {
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
+    }
+
+    /// 放弃等待：静默旧线程并发送取消，join 句柄丢弃即分离，不阻塞调用线程
+    pub(crate) fn detach(mut self) {
+        self.muted.store(true, Ordering::SeqCst);
+        let _ = self.cmd_tx.send(WorkerCmd::Cancel);
+        self.join.take();
     }
 }
 
@@ -412,6 +422,21 @@ fn spawn_worker(
     partials: PartialFn,
     load_scorer: impl FnOnce() -> Box<dyn ScoreSource> + Send + 'static,
 ) -> ListeningHandle {
+    let muted = Arc::new(AtomicBool::new(false));
+    let events_mute = Arc::clone(&muted);
+    let raw_events = events;
+    let events: ListenEventSink = Arc::new(move |event| {
+        if !events_mute.load(Ordering::SeqCst) {
+            raw_events(event);
+        }
+    });
+    let partials_mute = Arc::clone(&muted);
+    let raw_partials = partials;
+    let partials: PartialFn = Arc::new(move |uid, seq, pcm| {
+        if !partials_mute.load(Ordering::SeqCst) {
+            raw_partials(uid, seq, pcm);
+        }
+    });
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let join = std::thread::spawn(move || {
         let scorer = load_scorer();
@@ -420,7 +445,39 @@ fn spawn_worker(
     ListeningHandle {
         cmd_tx,
         join: Some(join),
+        muted,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn spawn_test_worker(
+    mode: ListenMode,
+    events: ListenEventSink,
+    partials: PartialFn,
+) -> (ListeningHandle, mpsc::Sender<Vec<i16>>) {
+    struct AlwaysSpeech;
+
+    impl ScoreSource for AlwaysSpeech {
+        fn score(&mut self, chunk: &[i16]) -> Result<f32, String> {
+            Ok(if chunk.iter().any(|s| s.abs() > 10) {
+                0.9
+            } else {
+                0.0
+            })
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    let (frame_tx, rx) = mpsc::channel();
+    let (kill_tx, _kill_rx) = mpsc::channel();
+    let job = CaptureJob {
+        rx,
+        kill: Some(kill_tx),
+        level: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+    };
+    let handle = spawn_worker(job, mode, events, partials, || Box::new(AlwaysSpeech));
+    (handle, frame_tx)
 }
 
 struct WorkerState {
@@ -1010,5 +1067,83 @@ mod tests {
             }
         ));
         handle.join_worker();
+    }
+
+    struct BlockingScorer {
+        entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl ScoreSource for BlockingScorer {
+        fn score(&mut self, _chunk: &[i16]) -> Result<f32, String> {
+            {
+                let (lock, cv) = &*self.entered;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*self.release;
+            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*done {
+                done = cv.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
+            Ok(0.9)
+        }
+        fn reset(&mut self) {}
+    }
+
+    /// 收口超时放弃：detach 立即返回，旧线程恢复后事件/临时字全部静默
+    #[test]
+    fn detach_mutes_stuck_worker_without_blocking() {
+        let (job, frame_tx) = fake_job();
+        let entered = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let entered_scorer = Arc::clone(&entered);
+        let release_scorer = Arc::clone(&release);
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let events: ListenEventSink = Arc::new(move |event| {
+            let _ = ev_tx.send(event);
+        });
+        let (part_tx, part_rx) = mpsc::channel();
+        let partials: PartialFn = Arc::new(move |uid, seq, pcm| {
+            let _ = part_tx.send((uid.to_string(), seq, pcm.len()));
+        });
+        let handle = spawn_worker(job, ListenMode::Ptt, events, partials, move || {
+            Box::new(BlockingScorer {
+                entered: entered_scorer,
+                release: release_scorer,
+            })
+        });
+        for _ in 0..3 {
+            frame_tx.send(frame_with(1000)).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        {
+            let (lock, cv) = &*entered;
+            let mut seen = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*seen {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!left.is_zero(), "等待 worker 进入评分超时");
+                let guard = cv
+                    .wait_timeout(seen, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                seen = guard;
+            }
+        }
+        let start = std::time::Instant::now();
+        handle.detach();
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "detach 不得阻塞等待卡住的聆听线程"
+        );
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(ev_rx.try_recv().is_err(), "detach 后旧线程事件必须静默");
+        assert!(part_rx.try_recv().is_err(), "detach 后旧线程临时字必须静默");
+        drop(frame_tx);
     }
 }

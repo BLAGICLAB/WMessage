@@ -107,6 +107,8 @@ export type VcPillState = {
   interrupting: boolean;
   /** 免提会话提示（如单句 30 秒截断），仅作展示 */
   notice: string | null;
+  /** PTT 处理中重复按下时的轻提示（不改阶段，下一动作/免提即清空） */
+  turnPendingNote: string | null;
   /** D-9 鼠标抢占暂停卡（检测到用户操作鼠标后覆盖当前卡片） */
   paused: boolean;
   /** 触发暂停的语音回合 id（按回合栅栏过滤迟到事件） */
@@ -145,6 +147,7 @@ export const INITIAL_VC_PILL_STATE: VcPillState = {
   handsFree: false,
   interrupting: false,
   notice: null,
+  turnPendingNote: null,
   paused: false,
   pausedTurnId: null,
 };
@@ -463,6 +466,7 @@ export function vcPillReducer(
           return {
             ...state,
             confirmVoicePhase: "recording",
+            turnPendingNote: null,
             ...NO_PARTIAL,
           };
         }
@@ -471,6 +475,7 @@ export function vcPillReducer(
           return {
             ...state,
             askVoicePhase: "recording",
+            turnPendingNote: null,
             ...NO_PARTIAL,
           };
         }
@@ -478,24 +483,50 @@ export function vcPillReducer(
       }
       if (p.phase === "finalizing") {
         if (state.phase === "working" && state.confirm) {
-          return { ...state, confirmVoicePhase: "finalizing" };
+          return {
+            ...state,
+            confirmVoicePhase: "finalizing",
+            turnPendingNote: null,
+          };
         }
         if (state.phase === "working" && state.ask && !state.ask.resolved) {
-          return { ...state, askVoicePhase: "finalizing" };
+          return {
+            ...state,
+            askVoicePhase: "finalizing",
+            turnPendingNote: null,
+          };
         }
         return { ...fresh(state), phase: "finalizing" };
       }
       if (state.phase === "working" && state.confirm && !state.handsFree) {
         // PTT 语音答复阶段出错：确认卡交给后端超时 / 结果收口，只清录音提示
-        return clearVoiceStage(state, "confirmVoicePhase");
+        return {
+          ...clearVoiceStage(state, "confirmVoicePhase"),
+          turnPendingNote: null,
+        };
       }
       if (state.phase === "working" && state.ask && !state.handsFree) {
         // PTT 语音作答阶段出错：提问卡交给后端事件收口，只清录音提示
-        return clearVoiceStage(state, "askVoicePhase");
+        return {
+          ...clearVoiceStage(state, "askVoicePhase"),
+          turnPendingNote: null,
+        };
+      }
+      if (
+        p.code === "turn_pending" &&
+        !state.handsFree &&
+        (state.phase === "sending" || state.phase === "working")
+      ) {
+        // 上一轮仍在处理：保留当前卡片，只用轻提示回应重复按下
+        return { ...state, turnPendingNote: p.message };
       }
       if (state.phase === "sending" || state.phase === "working") {
         // 普通 PTT 保持现状不打断处理中卡片；免提错误需要盖住旧卡给错误反馈
-        if (!state.handsFree) return state;
+        if (!state.handsFree) {
+          return state.turnPendingNote === null
+            ? state
+            : { ...state, turnPendingNote: null };
+        }
       }
       return {
         ...fresh(state),
@@ -513,7 +544,7 @@ export function vcPillReducer(
       const notice =
         action.notice === undefined ? state.notice : action.notice;
       if (state.phase === "sending" || state.phase === "working") {
-        return { ...state, handsFree: true, notice };
+        return { ...state, handsFree: true, notice, turnPendingNote: null };
       }
       return { ...fresh(state), handsFree: true, notice };
     }
@@ -629,6 +660,7 @@ export function vcPillReducer(
         return {
           ...state,
           transcript: action.text || state.transcript,
+          turnPendingNote: null,
           ...NO_PARTIAL,
         };
       }
@@ -663,6 +695,7 @@ export function vcPillReducer(
         turnId: action.turnId,
         sessionId: action.sessionId,
         transcript: state.transcript || action.text,
+        turnPendingNote: null,
         handshakePending: false,
         stopping: false,
         interrupting: false,
@@ -687,6 +720,7 @@ export function vcPillReducer(
         ...state,
         phase: "error",
         sessionId: action.sessionId ?? state.sessionId,
+        turnPendingNote: null,
         handshakePending: false,
         stopping: false,
         interrupting: false,
@@ -722,6 +756,7 @@ export function vcPillReducer(
       return {
         ...state,
         phase: "done",
+        turnPendingNote: null,
         handshakePending: false,
         stopping: false,
         interrupting: false,
@@ -743,6 +778,7 @@ export function vcPillReducer(
       return {
         ...state,
         phase: "error",
+        turnPendingNote: null,
         handshakePending: false,
         error: {
           message: "发送状态未确认，请到主窗口查看",
@@ -946,6 +982,7 @@ export function vcPillReducer(
         return {
           ...state,
           phase: "done",
+          turnPendingNote: null,
           outcome: terminalOutcome(status),
           detail,
           caption: null,

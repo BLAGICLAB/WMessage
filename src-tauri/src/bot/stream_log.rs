@@ -46,6 +46,9 @@ const EVENT_BYTES_ESTIMATE: usize = 256;
 /// 收尾后缓冲保留时长（毫秒）：刚跑完就重连的客户端还能补齐最后一段。
 const RETAIN_AFTER_FINISH_MS: i64 = 120_000;
 
+/// 过期会话保留的序号下界表上限（按过期时刻淘汰最旧）。
+const MAX_SEQ_FLOORS: usize = 4096;
+
 /// 缓冲里的一条事件（回放时原样投递给客户端）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,9 +107,9 @@ struct SessionLog {
 }
 
 impl SessionLog {
-    fn new(now: i64) -> Self {
+    fn new(now: i64, next_seq: u64) -> Self {
         Self {
-            next_seq: 1,
+            next_seq,
             events: VecDeque::new(),
             bytes: 0,
             event_count: 0,
@@ -120,11 +123,22 @@ impl SessionLog {
 /// 全局注册表：一个进程一份（与 tool_guard 的会话注册表同款原语）。
 static SESSION_LOGS: OnceLock<Mutex<HashMap<String, SessionLog>>> = OnceLock::new();
 
+/// 过期会话清扫后保留的 `sid → (next_seq, 过期时刻)`：清扫只能丢回放缓冲，
+/// 不能让下一轮序号从 1 重来（客户端游标仍停在上一轮，会把新一轮开头整段丢掉）。
+static SEQ_FLOORS: OnceLock<Mutex<HashMap<String, (u64, i64)>>> = OnceLock::new();
+
 fn logs() -> MutexGuard<'static, HashMap<String, SessionLog>> {
     SESSION_LOGS
         .get_or_init(|| Mutex::new(HashMap::new()))
         // 锁中毒（某个线程 panic 时持锁）不该把整条流式链路带走：
         // 取出内层数据继续用，宁可少记一条事件也不能让聊天彻底哑掉。
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn seq_floors() -> MutexGuard<'static, HashMap<String, (u64, i64)>> {
+    SEQ_FLOORS
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -142,12 +156,39 @@ fn estimate_bytes(payload: &serde_json::Value) -> usize {
         .unwrap_or(EVENT_BYTES_ESTIMATE)
 }
 
-/// 清扫过期条目：收尾超过保留期的会话整条丢弃。
+/// 清扫过期条目：收尾超过保留期的会话整条丢弃，但先把 `next_seq` 记进有界
+/// 下界表，供同会话下一轮 `begin` 接着编号。
 fn sweep_expired(m: &mut HashMap<String, SessionLog>, now: i64) {
-    m.retain(|_, v| match v.finished_at {
-        Some(t) if !v.inflight => now - t < RETAIN_AFTER_FINISH_MS,
+    let mut expired: Vec<(String, u64)> = Vec::new();
+    m.retain(|sid, v| match v.finished_at {
+        Some(t) if !v.inflight => {
+            if now - t < RETAIN_AFTER_FINISH_MS {
+                true
+            } else {
+                expired.push((sid.clone(), v.next_seq));
+                false
+            }
+        }
         _ => true,
     });
+    if expired.is_empty() {
+        return;
+    }
+    let mut floors = seq_floors();
+    for (sid, next_seq) in expired {
+        floors.insert(sid, (next_seq, now));
+    }
+    if floors.len() > MAX_SEQ_FLOORS {
+        let mut ordered: Vec<(String, i64)> = floors
+            .iter()
+            .map(|(sid, (_, at))| (sid.clone(), *at))
+            .collect();
+        ordered.sort_by_key(|(_, at)| *at);
+        let remove = floors.len() - MAX_SEQ_FLOORS;
+        for (sid, _) in ordered.into_iter().take(remove) {
+            floors.remove(&sid);
+        }
+    }
 }
 
 /// 登记一轮开始：清空上一轮缓冲，标记在途。
@@ -158,9 +199,16 @@ pub fn begin(session_id: &str) {
     let now = now_ms();
     let mut m = logs();
     sweep_expired(&mut m, now);
+    let preserved = if m.contains_key(session_id) {
+        None
+    } else {
+        seq_floors()
+            .remove(session_id)
+            .map(|(next_seq, _)| next_seq)
+    };
     let entry = m
         .entry(session_id.to_string())
-        .or_insert_with(|| SessionLog::new(now));
+        .or_insert_with(|| SessionLog::new(now, preserved.unwrap_or(1)));
     entry.inflight = true;
     entry.started_at = now;
     entry.finished_at = None;
@@ -452,6 +500,39 @@ mod tests {
         assert_eq!(r.events[0].payload["text"], "这一轮");
     }
 
+    /// 收尾超过保留期被清扫后，同会话下一轮序号必须接着上一轮（前端游标不清）
+    #[test]
+    fn seq_continues_after_retention_sweep() {
+        let s = sid("sweep-seq");
+        begin(&s);
+        let first = record(
+            &s,
+            "bot-chat-delta",
+            &serde_json::json!({ "text": "上一轮" }),
+        )
+        .expect("上一轮事件要有序号");
+        finish(&s);
+        {
+            let mut m = logs();
+            let entry = m.get_mut(&s).expect("会话条目");
+            entry.finished_at = Some(now_ms() - RETAIN_AFTER_FINISH_MS - 1);
+        }
+        begin(&s);
+        let second = record(
+            &s,
+            "bot-chat-delta",
+            &serde_json::json!({ "text": "新一轮" }),
+        )
+        .expect("新一轮事件要有序号");
+        assert!(
+            second > first,
+            "清扫后序号不得重置：{first} -> {second}（前端游标仍停在上一轮）"
+        );
+        let r = replay(&s, 0);
+        assert_eq!(r.events.len(), 1, "缓冲只保留新一轮事件");
+        assert_eq!(r.events[0].seq, second);
+    }
+
     #[test]
     fn inflight_registry_tracks_begin_and_finish() {
         let s = sid("inflight");
@@ -494,7 +575,7 @@ mod tests {
             let mut m = logs();
             let entry = m
                 .entry(s.clone())
-                .or_insert_with(|| SessionLog::new(now_ms()));
+                .or_insert_with(|| SessionLog::new(now_ms(), 1));
             entry.events.pop_front();
         }
         // 游标 0 = 客户端一条都没收到，窗口里最早的是第 2 条 → 中间有洞

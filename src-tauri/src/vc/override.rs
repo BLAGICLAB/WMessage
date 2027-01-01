@@ -55,9 +55,11 @@ pub(crate) fn user_wait_started() -> UserWaitGuard {
     UserWaitGuard
 }
 
-/// 当前没有工具在执行、也没有确认/提问等待时门控才打开
+/// 当前没有工具在执行、没有确认/提问等待且不在录音/收口时门控才打开
 fn preempt_gate_open() -> bool {
-    TOOLS_IN_FLIGHT.load(Ordering::SeqCst) == 0 && USER_WAITS.load(Ordering::SeqCst) == 0
+    TOOLS_IN_FLIGHT.load(Ordering::SeqCst) == 0
+        && USER_WAITS.load(Ordering::SeqCst) == 0
+        && !crate::voice::capture_in_progress()
 }
 
 /// 纯位移判定：欧氏距离严格大于阈值（平方比较避免浮点边界误差）
@@ -401,6 +403,19 @@ mod tests {
             let _wait = user_wait_started();
             assert!(!preempt_gate_open(), "提问等待期间门控必须关闭");
         }
+    }
+
+    #[test]
+    fn capture_in_progress_keeps_preempt_gate_closed() {
+        let _tracker = crate::voice::tracker_test_lock();
+        crate::voice::install_active_for_test();
+        assert!(!preempt_gate_open(), "录音或收口期间鼠标抢占门控必须关闭");
+        crate::voice::clear_capture_for_test();
+        assert_eq!(
+            preempt_gate_open(),
+            TOOLS_IN_FLIGHT.load(Ordering::SeqCst) == 0 && USER_WAITS.load(Ordering::SeqCst) == 0,
+            "录音结束后门控只受工具/等待计数约束"
+        );
     }
 
     #[test]

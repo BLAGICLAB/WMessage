@@ -11,7 +11,7 @@
 
 ## 0. 新任务开工须知
 
-1. 工作区已有上一轮任务的未提交修改与未跟踪文件（鼠标整屏坐标修复、语音相关等）；**不要回退/覆盖**。开工先 `git status --short`，确认要改的文件状态。
+1. 开工先 `git status --short`；若工作区有上一轮/并行任务的未提交修改与未跟踪文件，**不要回退/覆盖**，先确认要改的文件状态。
 2. 先读 `AGENTS.md`、本文档、设计文档 §4.1/§4.2/§4.9/§12/§13 与 DEVPLAN；遵守 `AGENTS.md` 硬性禁令：注释不带工单号/日期/拍板字样、不留死代码、不吞错、不用 `unwrap()`/`expect()` 绕错、不用 `as any`、文件 ≤1500 行、密钥不进源码。
 3. 按批 1 → 批 4 顺序推进；每批可独立交付并单独提交（一个逻辑变更一个 commit）。每批完成后跑门禁并同步文档/验收卡/矩阵/事件名/架构行数（§6.4）。
 4. 不新增 Cargo/npm 依赖；若必须新增，先写明「stdlib / 现有依赖为何不行」的一行理由。
@@ -410,6 +410,6 @@ cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu 
 | 批 3 免提 + 打断 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，缺口见 ACC-P-48） | `SPEC.md` 6-154、ACC-P-48；`voice/session.rs` 免提会话/看门狗/单槽待发/barge-in，`voice/mod.rs` 3 命令与热键语义，前端 reducer/`useVcVoiceSend` 待发槽/浮窗常驻条；`voice::` 132 passed/2 ignored、`vc::` 85 passed、前端 9 文件 134 passed；实机：三连句、开口打断两次、确认卡开口拒绝、30 秒静置、30 秒截断+notice、结束/热键退出（P3-1~P3-12） |
 | 批 4 D-9 鼠标抢占 / 停止词 / 延迟诊断 | 已实施（L1 通过；2026-12-26/27 L2 实机部分通过，**P3-5 停止词泄漏未通过 → 台账 VC-21；2026-12-27 已按打断语境设计修复，L1 通过待实机复测**） | `SPEC.md` 6-155、ACC-P-49；`vc/override.rs`、`vc/latency.rs`、`vc_diagnostics_get`、浮窗暂停卡；`vc::` 101 passed、`voice::` 135 passed/2 ignored、前端 8 文件 133 passed；实机：D-9 暂停/继续/收起/30 秒自动收起、延迟 12 字段与重启清空、诊断行（P4-1~P4-6）；P3-5 未过见报告 §九与台账 VC-21 |
 
-> 2026-12-27 实机发现修复（工作区未提交，L1 通过、待实机复测）：VC-21 停止词打断语境与 `barge_stops` 归因、VC-22 `ui::macos::scroll_at` 移动指针后等待 30ms 再发滚轮、VC-23 整屏命中读取失败按自身窗口分类（`ui::mouse::point_in_own_window`）、VC-24 确认卡 PTT 语音答复期显示正在听/识别中、电平与临时字（`confirmVoicePhase`）。
+> 2026-12-27 实机发现修复（已合入 `35d990eb`，L1 通过、待实机复测）：VC-21 停止词打断语境与 `barge_stops` 归因、VC-22 `ui::macos::scroll_at` 移动指针后等待 30ms 再发滚轮、VC-23 整屏命中读取失败按自身窗口分类（`ui::mouse::point_in_own_window`）、VC-24 确认卡 PTT 语音答复期显示正在听/识别中、电平与临时字（`confirmVoicePhase`）。
 >
-> 2026-12-31 后续批次（工作区未提交，L1 通过、待实机复测）：语音提问卡选项字母分类与语音作答（`SPEC.md` 6-156、ACC-P-50）——批 1 前端徽标与提示、批 2 `voice/ask.rs` + PTT、批 3 免提接线、批 4 MCP elicitation 登记；审计 `vc.ask_voice`；`VcPill.test.tsx` 拆出 `VcPillAskVoice.test.tsx` 保持 1500 行内。
+> 2026-12-31 后续批次（已合入 `8bc7b722`，L1 通过、待实机复测）：语音提问卡选项字母分类与语音作答（`SPEC.md` 6-156、ACC-P-50）——批 1 前端徽标与提示、批 2 `voice/ask.rs` + PTT、批 3 免提接线、批 4 MCP elicitation 登记；审计 `vc.ask_voice`；`VcPill.test.tsx` 拆出 `VcPillAskVoice.test.tsx` 保持 1500 行内。

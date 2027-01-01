@@ -95,6 +95,10 @@ fn parse_labels_ordinals_text_and_assume() {
     for input in [
         "第二个",
         "第2个",
+        "第 2 个",
+        "第 2 项",
+        "第 2 个选项",
+        "选第 2 个",
         "二",
         "选第二个",
         "第二项",
@@ -110,7 +114,18 @@ fn parse_labels_ordinals_text_and_assume() {
             "序号 2 应选第 1 项：{input:?}"
         );
     }
-    for input in ["第一个", "第1个", "1", "一", "选项一", "第一个选项"] {
+    for input in [
+        "第一个",
+        "第1个",
+        "第 1 个",
+        "第 1 项",
+        "第 1 个选项",
+        "第 1",
+        "1",
+        "一",
+        "选项一",
+        "第一个选项",
+    ] {
         assert_eq!(
             parse_voice_ask_reply(input, &three),
             VoiceAskMatch::Option {
@@ -307,6 +322,30 @@ fn resolve_without_tracked_session_or_pending_is_none() {
         "没有待答提问与作答意图时应走原路径"
     );
     super::super::discard_tracked_turn(&handle, "ask-none-turn");
+}
+
+#[test]
+fn resolve_without_tracked_session_consumes_answer_intent_as_stale() {
+    let _tracker = super::super::tracker_test_lock();
+    let handle = mock_app();
+    arm_answer_intent("ask-lost-sess");
+    assert_eq!(
+        resolve_voice_ask(&handle, "A"),
+        VoiceAskOutcome::Stale,
+        "在途会话已清时带作答意图的句子仍须按 Stale 丢弃，不能当新指令派发"
+    );
+    let lines = audit_lines_with(&handle, "action=ignored");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("vc.ask_voice") && line.contains("reason=stale")),
+        "无绑定会话的失效作答应审计 reason=stale：{lines:?}"
+    );
+    assert_eq!(
+        resolve_voice_ask(&handle, "打开备忘录"),
+        VoiceAskOutcome::None,
+        "作答意图一次性消费后回到原路径"
+    );
 }
 
 #[test]

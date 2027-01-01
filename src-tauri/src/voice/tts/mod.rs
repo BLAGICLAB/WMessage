@@ -8,6 +8,7 @@
 //! 拾回触发 VAD。引擎只负责播放与状态事件，句子切分与 Markdown 清洗在前端。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,6 +71,17 @@ const RATE_MAX: f32 = 2.0;
 const RATE_DEFAULT: f32 = 1.0;
 /// 录音开始前等待停播确认的上限
 const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// 系统引擎停止代数：与自然档 STOP_EPOCH 对应，停播后迟到的系统朗读请求作废
+static SYSTEM_STOP_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn system_epoch() -> u64 {
+    SYSTEM_STOP_EPOCH.load(Ordering::SeqCst)
+}
+
+fn bump_system_epoch() -> u64 {
+    SYSTEM_STOP_EPOCH.fetch_add(1, Ordering::SeqCst) + 1
+}
 
 /// 朗读范围：所有回答（当前聊天 + 语音会话）或仅语音会话
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +274,7 @@ pub(super) type EventSink = Arc<dyn Fn(TtsStateEvent) + Send + Sync>;
 
 /// 入队朗读请求
 pub(super) struct SpeakRequest {
+    pub(super) epoch: u64,
     pub(super) text: String,
     pub(super) voice_id: String,
     pub(super) rate: f32,
@@ -435,6 +448,7 @@ pub async fn tts_set_settings<R: tauri::Runtime>(
     let should_stop =
         !normalized.enabled || previous.engine != normalized.engine || natural_voice_changed;
     if should_stop {
+        bump_system_epoch();
         let context = if normalized.enabled {
             "切换音色档或自然音色时"
         } else {
@@ -501,8 +515,9 @@ fn natural_fallback<R: tauri::Runtime>(
     let text = text.to_string();
     let meta = meta.clone();
     let base_sink = sink.clone();
+    let sys_epoch = system_epoch();
     Arc::new(move |reason: &str| {
-        if moss::current_epoch() != epoch {
+        if moss::current_epoch() != epoch || system_epoch() != sys_epoch {
             return;
         }
         let app = app.clone();
@@ -512,11 +527,12 @@ fn natural_fallback<R: tauri::Runtime>(
         let base_sink = base_sink.clone();
         let reason = reason.to_string();
         tauri::async_runtime::spawn(async move {
-            if moss::current_epoch() != epoch {
+            if moss::current_epoch() != epoch || system_epoch() != sys_epoch {
                 return;
             }
             let wrapped = fallback_sink(base_sink, meta.clone(), reason, epoch);
             let req = SpeakRequest {
+                epoch: sys_epoch,
                 text,
                 voice_id: settings.voice_id,
                 rate: settings.rate,
@@ -556,9 +572,19 @@ pub async fn tts_speak<R: tauri::Runtime>(
         turn_id: Some(turn_id),
         seq: Some(seq),
     };
+    if super::capture_in_progress() {
+        if preview {
+            return Err(CommandError::VcBusy(
+                "正在录音或聆听，暂时无法试听".to_string(),
+            ));
+        }
+        sink(TtsStateEvent::idle(&meta));
+        return Ok(());
+    }
     if settings.engine == TtsEngine::Natural {
         let epoch = moss::current_epoch();
-        let fallback = natural_fallback(&app, &settings, &text, &meta, &sink, epoch);
+        let natural_sink = moss::scheduled_sink(sink.clone(), &meta);
+        let fallback = natural_fallback(&app, &settings, &text, &meta, &natural_sink, epoch);
         if !preview {
             if let Some(reason) = moss::degraded_reason() {
                 fallback(&reason);
@@ -567,7 +593,9 @@ pub async fn tts_speak<R: tauri::Runtime>(
         }
         let root = moss::model_root(&app);
         if !moss::fast_ready(&root) {
-            fallback("自然音色模型未下载或文件不完整");
+            let reason = "自然音色模型未下载或文件不完整";
+            moss::note_degraded(reason);
+            fallback(reason);
             return Ok(());
         }
         let job = moss::SpeakJob {
@@ -576,16 +604,27 @@ pub async fn tts_speak<R: tauri::Runtime>(
             voice: settings.natural_voice.clone(),
             text,
             meta,
-            sink,
+            sink: natural_sink,
             fallback: fallback.clone(),
         };
         if let Err(reason) = moss::speak(job) {
+            moss::note_degraded(&reason);
             fallback(&reason);
         }
         return Ok(());
     }
+    if super::capture_in_progress() {
+        if preview {
+            return Err(CommandError::VcBusy(
+                "正在录音或聆听，暂时无法试听".to_string(),
+            ));
+        }
+        sink(TtsStateEvent::idle(&meta));
+        return Ok(());
+    }
     let error_meta = meta.clone();
     let req = SpeakRequest {
+        epoch: system_epoch(),
         text,
         voice_id: settings.voice_id,
         rate: settings.rate,
@@ -602,6 +641,7 @@ pub async fn tts_speak<R: tauri::Runtime>(
 /// 立即停播并清空队列（自然音色与系统引擎都停）
 #[tauri::command]
 pub async fn tts_stop<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<()> {
+    bump_system_epoch();
     let sink = event_sink(&app);
     let natural = moss::stop(Some(sink.clone()), STOP_CONFIRM_TIMEOUT).await;
     let system = engine::stop(&app, Some(sink)).await;
@@ -616,6 +656,7 @@ pub async fn tts_stop<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<()>
 
 /// 录音/免提开始前停播并等待确认：防止朗读被麦克风拾回触发 VAD
 pub(super) fn stop_for_capture<R: tauri::Runtime>(app: &AppHandle<R>) {
+    bump_system_epoch();
     let sink = event_sink(app);
     moss::stop_blocking(Some(sink.clone()), STOP_CONFIRM_TIMEOUT);
     engine::stop_blocking(app, Some(sink), STOP_CONFIRM_TIMEOUT);
@@ -623,6 +664,7 @@ pub(super) fn stop_for_capture<R: tauri::Runtime>(app: &AppHandle<R>) {
 
 /// 应用退出清理：停播并释放引擎（不阻塞退出主线程）
 pub(super) fn shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
+    bump_system_epoch();
     engine::shutdown(app);
     moss::shutdown();
 }
@@ -799,6 +841,81 @@ mod tests {
         assert_eq!(err["phase"], "error");
         assert_eq!(err["code"], "speak_failed");
         assert_eq!(err["message"], "引擎失败");
+    }
+
+    /// 采集/免提常听期间朗读必须被门控：试听明确拒绝，非试听静默不播
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    // 持锁串行化全局采集状态；门控分支在 await 之前返回
+    async fn speak_is_gated_while_capture_in_progress() {
+        use tauri::Manager;
+        let _guard = crate::voice::tracker_test_lock();
+        let app = tauri::test::mock_app();
+        app.manage(crate::app_state::AppState::default());
+        let handle = app.handle().clone();
+        crate::voice::install_active_for_test();
+        assert!(crate::voice::capture_in_progress());
+        let preview_err = tts_speak(handle.clone(), "preview".into(), 0, "你好。".into(), true)
+            .await
+            .expect_err("采集期间试听必须明确拒绝");
+        assert!(
+            matches!(preview_err, CommandError::VcBusy(_)),
+            "试听被采集门控拒绝时错误码应为 VC_BUSY"
+        );
+        assert!(
+            tts_speak(handle, "t1".into(), 1, "你好。".into(), false)
+                .await
+                .is_ok(),
+            "非试听请求在采集期间静默返回 Ok（不朗读）"
+        );
+        crate::voice::capture_state().active = None;
+        assert!(!crate::voice::capture_in_progress());
+    }
+
+    /// 自然档模型未就绪走系统回退时必须先记降级原因（下次非试听直接短路）
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    // 持锁串行化全局降级/设置文件；自然档未就绪分支在 await 之前返回
+    async fn natural_fast_ready_failure_records_degraded_reason() {
+        use tauri::Manager;
+        let _guard = crate::voice::tracker_test_lock();
+        let app = tauri::test::mock_app();
+        app.manage(crate::app_state::AppState::default());
+        let handle = app.handle().clone();
+        let path = settings_path(&handle);
+        let backup = std::fs::read_to_string(&path).ok();
+        let settings = VoiceTtsSettings {
+            enabled: true,
+            engine: TtsEngine::Natural,
+            ..VoiceTtsSettings::default()
+        }
+        .normalized();
+        save_settings_to(&path, &settings).expect("写朗读设置");
+        moss::reset_degraded();
+        let result = tts_speak(
+            handle.clone(),
+            "t-degraded".into(),
+            1,
+            "你好。".into(),
+            false,
+        )
+        .await;
+        let degraded = moss::degraded_reason();
+        moss::reset_degraded();
+        match backup {
+            Some(content) => {
+                let _ = std::fs::write(&path, content);
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        assert!(result.is_ok(), "模型未就绪应静默回退系统引擎");
+        let reason = degraded.expect("回退前必须记录降级原因");
+        assert!(
+            reason.contains("未下载") || reason.contains("不完整"),
+            "降级原因需说明模型未就绪：{reason}"
+        );
     }
 
     #[test]

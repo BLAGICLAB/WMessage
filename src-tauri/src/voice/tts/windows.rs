@@ -277,6 +277,13 @@ fn apply_voice(state: &mut WorkerState, requested: &str) -> Result<(), String> {
 }
 
 fn speak_impl(state: &mut WorkerState, req: SpeakRequest) -> Result<(), String> {
+    if req.epoch != super::system_epoch() {
+        return Ok(());
+    }
+    if crate::voice::capture_in_progress() {
+        (req.sink)(TtsStateEvent::idle(&req.meta));
+        return Ok(());
+    }
     apply_voice(state, &req.voice_id)?;
     let rate_adjust = ((req.rate - 1.0) * 10.0).round().clamp(-10.0, 10.0) as i32;
     unsafe { state.voice.SetRate(rate_adjust) }.map_err(|e| format!("设置朗读语速失败：{e}"))?;
@@ -492,8 +499,12 @@ pub(super) async fn stop<R: tauri::Runtime>(
     let ack: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(move || {
         let _ = ack_tx.send(());
     }));
+    let fallback_sink = sink.clone();
     if tx.send(WorkerCommand::Stop { sink, ack }).is_err() {
         log::warn!(target: "voice::tts", "朗读线程已退出，无需停播");
+        if let Some(sink) = fallback_sink {
+            sink(TtsStateEvent::idle(&TtsMeta::default()));
+        }
         return Ok(());
     }
     let _ = ack_rx.await;
@@ -515,6 +526,9 @@ pub(super) fn stop_blocking<R: tauri::Runtime>(
         Ok(tx) => tx,
         Err(e) => {
             log::warn!(target: "voice::tts", "停播不可用：{e}");
+            if let Some(sink) = sink {
+                sink(TtsStateEvent::idle(&TtsMeta::default()));
+            }
             return;
         }
     };
@@ -522,8 +536,12 @@ pub(super) fn stop_blocking<R: tauri::Runtime>(
     let ack: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(move || {
         let _ = ack_tx.send(());
     }));
+    let fallback_sink = sink.clone();
     if tx.send(WorkerCommand::Stop { sink, ack }).is_err() {
         log::warn!(target: "voice::tts", "朗读线程已退出，无需停播");
+        if let Some(sink) = fallback_sink {
+            sink(TtsStateEvent::idle(&TtsMeta::default()));
+        }
         return;
     }
     if ack_rx.recv_timeout(timeout).is_err() {

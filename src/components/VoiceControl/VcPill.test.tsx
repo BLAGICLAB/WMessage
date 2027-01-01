@@ -192,6 +192,33 @@ describe("VcPill", () => {
     ).toBeInTheDocument();
   });
 
+  it("PTT 发送中/处理中收到 turn_pending 不翻错误卡，卡片内显示轻提示", async () => {
+    render(<VcPill onOpenSettings={() => {}} />);
+    await screen.findByRole("button", { name: "语音操控：待命中" });
+    const note = "上一轮语音指令正在处理中，请稍候";
+
+    emit("vc-transcript-ready", { turnId: "t1", text: "帮我打开计算器" });
+    await screen.findByRole("region", { name: "语音操控：发送中" });
+    emitState({ phase: "error", code: "turn_pending", message: note });
+    await waitFor(() => {
+      const sending = screen.getByRole("region", { name: "语音操控：发送中" });
+      expect(within(sending).getByRole("note")).toHaveTextContent(note);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    emit("vc-turn-accepted", {
+      turnId: "t1",
+      sessionId: "s1",
+      text: "帮我打开计算器",
+    });
+    await screen.findByRole("region", { name: "语音操控：处理中" });
+    emitState({ phase: "error", code: "turn_pending", message: note });
+    await waitFor(() => {
+      const working = screen.getByRole("region", { name: "语音操控：处理中" });
+      expect(within(working).getByRole("note")).toHaveTextContent(note);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
   it("识别文字（发送中）→ 执行字幕与流式回复 → 停止 → 终稿替换", async () => {
     const onStop = vi.fn();
     const onOpenMain = vi.fn();

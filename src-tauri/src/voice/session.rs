@@ -316,12 +316,18 @@ pub(crate) fn on_utterance<R: Runtime>(
     let token = {
         let mut st = lock_state();
         if !st.active {
-            return;
+            None
+        } else {
+            st.finals_in_flight += 1;
+            st.speech_active = false;
+            st.last_voice_at = Instant::now();
+            Some((st.generation, st.cancel_epoch))
         }
-        st.finals_in_flight += 1;
-        st.speech_active = false;
-        st.last_voice_at = Instant::now();
-        (st.generation, st.cancel_epoch)
+    };
+    let Some((generation, cancel_epoch)) = token else {
+        crate::vc::latency::discard_utterance(&utterance_id);
+        crate::vc::context::cancel_utterance_prefetch(&utterance_id);
+        return;
     };
     if max_duration {
         emit_session_event(&app, true, true, Some(TRUNCATE_NOTICE.to_string()));
@@ -334,7 +340,7 @@ pub(crate) fn on_utterance<R: Runtime>(
     }
     std::thread::spawn(move || {
         let result = super::transcribe_with_timeout(&app, &utterance_id, pcm);
-        complete_final(&app, token.0, token.1, utterance_id, result);
+        complete_final(&app, generation, cancel_epoch, utterance_id, result);
     });
 }
 
@@ -362,15 +368,17 @@ fn complete_final<R: Runtime>(
     let still_current = {
         let mut st = lock_state();
         if !st.active || st.generation != generation {
-            return;
+            false
+        } else {
+            st.finals_in_flight = st.finals_in_flight.saturating_sub(1);
+            st.last_voice_at = Instant::now();
+            st.cancel_epoch == cancel_epoch
         }
-        st.finals_in_flight = st.finals_in_flight.saturating_sub(1);
-        st.last_voice_at = Instant::now();
-        st.cancel_epoch == cancel_epoch
     };
     if !still_current {
         lock_state().barge_stops.remove(&utterance_id);
         crate::vc::latency::discard_utterance(&utterance_id);
+        crate::vc::context::cancel_utterance_prefetch(&utterance_id);
         return;
     }
     match result {
@@ -379,6 +387,7 @@ fn complete_final<R: Runtime>(
             if text.is_empty() {
                 lock_state().barge_stops.remove(&utterance_id);
                 crate::vc::latency::discard_utterance(&utterance_id);
+                crate::vc::context::cancel_utterance_prefetch(&utterance_id);
                 log::debug!(
                     target: "voice::session",
                     "免提语音段识别为空 utterance={utterance_id}，忽略并继续聆听"
@@ -429,6 +438,7 @@ fn complete_final<R: Runtime>(
         Err(message) => {
             lock_state().barge_stops.remove(&utterance_id);
             crate::vc::latency::discard_utterance(&utterance_id);
+            crate::vc::context::cancel_utterance_prefetch(&utterance_id);
             log::warn!(target: "voice::session", "免提终稿识别失败：{message}");
             let phase = VcPhase::error("asr_unavailable", message);
             if let Err(e) = stop_with_phase(app, StopReason::Error, phase) {
@@ -885,6 +895,8 @@ pub(crate) fn discard_current<R: Runtime>(app: &AppHandle<R>) {
     if let Some(pending) = dropped_pending {
         crate::vc::latency::record_dropped_utterance(app, &pending.utterance_id, "cancelled");
     }
+    // 先取当前句再通知 worker：DiscardCurrent 会经 UtteranceEnded 清掉当前句 id
+    let current_uid = super::take_current_utterance();
     {
         let mut cs = super::capture_state();
         if let Some(active) = cs.active.as_mut() {
@@ -895,7 +907,7 @@ pub(crate) fn discard_current<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
-    if let Some(uid) = super::take_current_utterance() {
+    if let Some(uid) = current_uid {
         super::asr_lane(app).cancel_partials(&uid);
         crate::vc::latency::record_dropped_utterance(app, &uid, "cancelled");
     }
@@ -952,6 +964,8 @@ pub(crate) fn stop_with_phase<R: Runtime>(
             _ => None,
         }
     };
+    // 先取当前句再取消 worker：Cancel 的 UtteranceEnded 会清掉当前句 id
+    let current_uid = super::take_current_utterance();
     if let Some(mut active) = active {
         active.level_stop = None;
         active.timer_stop = None;
@@ -959,7 +973,7 @@ pub(crate) fn stop_with_phase<R: Runtime>(
             worker.cancel();
         }
     }
-    if let Some(uid) = super::take_current_utterance() {
+    if let Some(uid) = current_uid {
         super::asr_lane(app).cancel_partials(&uid);
         crate::vc::latency::record_dropped_utterance(app, &uid, "stopped");
     }

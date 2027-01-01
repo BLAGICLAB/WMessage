@@ -178,6 +178,13 @@ unsafe fn mapped_rate(multiplier: f32) -> f32 {
 }
 
 fn speak_inner(req: SpeakRequest) -> Result<(), String> {
+    if req.epoch != super::system_epoch() {
+        return Ok(());
+    }
+    if crate::voice::capture_in_progress() {
+        (req.sink)(TtsStateEvent::idle(&req.meta));
+        return Ok(());
+    }
     {
         let mut guard = lock_synth();
         if guard.is_none() {
@@ -288,7 +295,16 @@ pub(super) async fn stop<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     sink: Option<EventSink>,
 ) -> Result<(), String> {
-    on_main(app, move || stop_inner(sink)).await
+    let fallback_sink = sink.clone();
+    match on_main(app, move || stop_inner(sink)).await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            if let Some(sink) = fallback_sink {
+                sink(TtsStateEvent::idle(&TtsMeta::default()));
+            }
+            Err(e)
+        }
+    }
 }
 
 pub(super) fn stop_blocking<R: tauri::Runtime>(
@@ -296,12 +312,16 @@ pub(super) fn stop_blocking<R: tauri::Runtime>(
     sink: Option<EventSink>,
     timeout: Duration,
 ) {
+    let fallback_sink = sink.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     if let Err(e) = app.run_on_main_thread(move || {
         stop_inner(sink);
         let _ = tx.send(());
     }) {
         log::warn!(target: "voice::tts", "主线程停播调度失败：{e}");
+        if let Some(sink) = fallback_sink {
+            sink(TtsStateEvent::idle(&TtsMeta::default()));
+        }
         return;
     }
     if rx.recv_timeout(timeout).is_err() {
@@ -312,5 +332,41 @@ pub(super) fn stop_blocking<R: tauri::Runtime>(
 pub(super) fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Err(e) = app.run_on_main_thread(shutdown_inner) {
         log::warn!(target: "voice::tts", "退出停播调度失败：{e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn stale_epoch_speak_returns_without_events() {
+        let _guard = crate::voice::tracker_test_lock();
+        let seen: Arc<Mutex<Vec<TtsStateEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let sink: EventSink = Arc::new(move |event| {
+            captured
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event);
+        });
+        let meta = TtsMeta {
+            turn_id: Some("t-stale".into()),
+            seq: Some(1),
+        };
+        let req = SpeakRequest {
+            epoch: super::super::system_epoch().wrapping_sub(1),
+            text: "你好。".into(),
+            voice_id: String::new(),
+            rate: 1.0,
+            meta,
+            sink,
+        };
+        speak_inner(req).expect("过期代数的系统朗读应静默丢弃");
+        assert!(
+            seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            "过期代数不得广播 speaking/idle"
+        );
     }
 }

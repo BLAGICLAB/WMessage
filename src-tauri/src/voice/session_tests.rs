@@ -806,3 +806,67 @@ fn handsfree_answer_after_question_gone_is_dropped_as_stale() {
     super::super::discard_tracked_turn(&handle, old_turn);
     let _ = stop_with_phase(&handle, StopReason::User, VcPhase::Idle);
 }
+
+#[test]
+fn stop_records_stopped_latency_before_worker_clears_current_utterance() {
+    let _tracker = super::super::tracker_test_lock();
+    let (_app, handle) = mock_app();
+    let events: crate::voice::listen::ListenEventSink = std::sync::Arc::new(|event| match event {
+        crate::voice::listen::ListenEvent::SpeechStart { utterance_id } => {
+            super::super::set_current_utterance(&utterance_id);
+        }
+        crate::voice::listen::ListenEvent::UtteranceEnded { utterance_id } => {
+            super::super::clear_current_utterance(&utterance_id);
+        }
+        _ => {}
+    });
+    let partials: crate::voice::listen::PartialFn = std::sync::Arc::new(|_, _, _| {});
+    let (worker, frame_tx) = crate::voice::listen::spawn_test_worker(
+        crate::voice::listen::ListenMode::Handsfree,
+        events,
+        partials,
+    );
+    for _ in 0..3 {
+        frame_tx.send(vec![1000_i16; 512]).expect("投帧");
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let uid = loop {
+        if let Some(uid) = super::current_utterance_id() {
+            break uid;
+        }
+        assert!(Instant::now() < deadline, "等待聆听线程起点超时");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    crate::vc::latency::on_speech_start(&uid);
+    for _ in 0..7 {
+        crate::vc::latency::note_partial(&uid);
+    }
+    {
+        let mut st = lock_state();
+        let _ = st.activate(Instant::now());
+    }
+    {
+        let mut cs = super::super::capture_state();
+        cs.active = Some(super::super::Active {
+            id: 1,
+            mode: crate::voice::listen::ListenMode::Handsfree,
+            worker: Some(worker),
+            level_stop: None,
+            timer_stop: None,
+            started_at: Instant::now(),
+        });
+    }
+    assert!(stop_with_phase(&handle, StopReason::User, VcPhase::Idle).expect("停止应成功"));
+    assert!(
+        super::current_utterance_id().is_none(),
+        "worker 取消后当前句应清空"
+    );
+    let found = crate::vc::latency::recent()
+        .into_iter()
+        .find(|r| r.status == "stopped" && r.turn.is_empty() && r.partial_count == 7);
+    assert!(
+        found.is_some(),
+        "停止前必须先取当前句补写 stopped 延迟账（不能等 worker Cancel 清句后再取）"
+    );
+    drop(frame_tx);
+}

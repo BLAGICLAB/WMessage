@@ -1098,6 +1098,11 @@ export function VcPill({
         >
           {state.transcript}
         </p>
+        {state.turnPendingNote && (
+          <p className="text-[11px] leading-5 text-[var(--t5)]" role="note">
+            {state.turnPendingNote}
+          </p>
+        )}
         <p className="flex items-center gap-1.5 text-[11px] text-[var(--t5)]">
           <Loader2 size={12} aria-hidden className="wmsg-activity" />
           发送中…
@@ -1191,6 +1196,11 @@ export function VcPill({
             {shown}
           </span>
         </div>
+        {state.turnPendingNote && (
+          <p className="text-[11px] leading-5 text-[var(--t5)]" role="note">
+            {state.turnPendingNote}
+          </p>
+        )}
         {state.visionNote && (
           <p className="text-[11px] leading-5 text-[var(--t5)]" role="note">
             {state.visionNote}

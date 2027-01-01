@@ -1,14 +1,14 @@
 # 语音操控 L2 实机测试方案（2026-12-27，第三轮）
 
 > 目的：补齐 2026-12-26/27 第二轮未覆盖的 L2 实机项，并复测 2026-12-27 工作区修复的 VC-21~VC-24。
-> 代码基线：`32848dfc` + 工作区未提交的 VC-21~VC-24 修复；`bash scripts/test-fast.sh` 已通过（2026-12-27）。
+> 代码基线：`32848dfc` + 已合入 `35d990eb` 的 VC-21~VC-24 修复；`bash scripts/test-fast.sh` 已通过（2026-12-27）。
 > 关联：验收卡 `docs/acceptance/cards-09-voice.md` ACC-P-36 ~ ACC-P-49、矩阵 `docs/acceptance/matrix.csv` 6-142 ~ 6-155、`docs/acceptance/realmachine-queue.md`、台账 C-15 与 VC-19~VC-25、上轮报告 `docs/realmachine-voice-2026-12-26.md` §九/§十。
 > 分工：你负责真实麦克风口述、鼠标点击、观察界面/光标/通知/实际滚动；我负责开测前后读 `bot.log`、`wmessage.db`、`AI_Gen_Files/`、`vc-settings.json`、`voice-blocklist.json`、进程与线程，逐条判定并回填；结束后写本轮报告 `docs/realmachine-voice-2026-12-27.md`，同步验收卡/矩阵/队列/台账。
 > 状态：**执行中**——批次 A 已完成（A-1~A-4 通过、A-5 VC-25 未复现，详见 `docs/realmachine-voice-2026-12-27.md`）；批次 B~G 待执行。
 
 ## 0. 开测前准备（必做）
 
-1. **重启应用**：当前工作区含未提交修复（VC-21~VC-24），必须重新构建运行（`npm run tauri dev` 或你的日常启动方式）；确认启动日志是新进程。
+1. **重启应用**：测试基线含 VC-21~VC-24 修复（已合入 `35d990eb`），必须重新构建运行（`npm run tauri dev` 或你的日常启动方式）；确认启动日志是新进程。
 2. **预检（我核对）**：设置 → 语音操控：开关「已开启」、三份模型「就绪」、麦克风「已授权」、热键 `^Q`「已注册」、免提未开启、只读诊断行可读；设置 → 机器人：「允许机器人操作桌面界面」已开启；钥匙串弹窗处理完。
 3. **准备窗口**：备忘录（有可滚动长内容，建议新建一条测试笔记）、Finder、Chrome/Safari 各一个窗口；系统光标与 agent 蓝色大光标能区分。
 4. **基线快照（我做）**：`bot.log` 行数/时间、`AI_Gen_Files/` 清单、`wmessage.db` 语音会话数、`voice-blocklist.json` 与 `vc-settings.json` 内容、进程线程数（`ps -M`）。

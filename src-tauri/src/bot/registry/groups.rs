@@ -328,6 +328,11 @@ pub(crate) fn tool_activate_tools(
     let Some(sid) = session_id else {
         return crate::bot::registry::ToolResult::denied("activate_tools 需要会话上下文");
     };
+    if crate::vc::is_vc_session(Some(sid)) {
+        return crate::bot::registry::ToolResult::denied(
+            "语音会话工具面固定为桌面组、提问、时间、转交聊天助手与内置浏览器白名单，activate_tools 不生效；需要更多工具请用 hand_off_to_chat 转交聊天助手。",
+        );
+    }
     let v = crate::bot::parse_args(args);
     let groups: Vec<String> = v["groups"]
         .as_array()
@@ -498,6 +503,31 @@ mod tests {
         );
         crate::vc::unregister_vc_session(&sid);
         set_groups_enabled(false);
+    }
+
+    /// 语音会话工具面固定：activate_tools 如实拒绝，不写入激活组也不承诺下轮可见
+    #[test]
+    fn activate_tools_in_voice_session_reports_fixed_scope() {
+        let sid = format!("groups-voice-act-{}", std::process::id());
+        crate::vc::register_vc_session(&sid);
+        let result = tool_activate_tools(Some(&sid), r#"{"groups":["services"]}"#);
+        assert!(
+            matches!(result.status, crate::bot::registry::ToolStatus::Denied),
+            "语音会话调用 activate_tools 必须拒绝"
+        );
+        assert!(
+            result.text.contains("语音会话工具面固定") && result.text.contains("hand_off_to_chat"),
+            "拒绝文案须如实说明工具面固定与转交口：{}",
+            result.text
+        );
+        assert!(
+            !active_groups()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&sid),
+            "语音会话不得写入激活组 store"
+        );
+        crate::vc::unregister_vc_session(&sid);
     }
 
     #[test]

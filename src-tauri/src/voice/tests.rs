@@ -272,7 +272,7 @@ fn tracked_turn_state_machine_drives_same_hotkey_stop() {
         tracker.decide_press(t0 + Duration::from_millis(700)),
         PressDecision::Record
     );
-    // 未绑定超时：视为握手失败，恢复可录音，避免热键永久失效
+    // 未绑定超时：视为握手失败，交回 caller 清预取/延迟账并恢复可录音，避免热键永久失效
     tracker.track("t3", t0);
     assert_eq!(
         tracker.decide_press(t0 + Duration::from_secs(TURN_BIND_TIMEOUT_SECS - 1)),
@@ -280,7 +280,7 @@ fn tracked_turn_state_machine_drives_same_hotkey_stop() {
     );
     assert_eq!(
         tracker.decide_press(t0 + Duration::from_secs(TURN_BIND_TIMEOUT_SECS)),
-        PressDecision::Record
+        PressDecision::DropStale("t3".into())
     );
     assert!(tracker.current.is_none());
 }
@@ -408,6 +408,32 @@ fn press_checks_run_in_order() {
         .expect("按下必须走共享前置门");
     let active_pos = body.find("capture_state()").expect("必须检查并发会话");
     assert!(gate_call < active_pos, "前置门必须在并发/建流之前执行");
+}
+
+/// 接线守卫：采集锁内撞见免提会话必须先松采集锁再停会话（避免与免提启动锁序倒置）
+#[test]
+fn press_handsfree_race_drops_capture_before_stopping_session() {
+    let src = include_str!("mod.rs");
+    let body = src
+        .split("fn press_sync")
+        .nth(1)
+        .and_then(|s| s.split("fn release_sync").next())
+        .expect("press_sync 必须存在");
+    let branch_start = body
+        .find("ListenMode::Handsfree")
+        .expect("采集锁内必须识别免提会话");
+    let rest = &body[branch_start..];
+    let branch = &rest[..rest
+        .find("return Ok(VcPhase::Idle)")
+        .expect("免提分支必须返回 Idle")];
+    let drop_pos = branch.find("drop(st)").expect("必须先释放采集锁");
+    let stop_pos = branch
+        .find("session::stop_with_phase")
+        .expect("必须停止免提会话");
+    assert!(
+        drop_pos < stop_pos,
+        "不得持有采集锁调用 session::stop_with_phase（与免提启动锁序倒置）"
+    );
 }
 
 /// 收口守卫只清自己那一代的闸与取消标记

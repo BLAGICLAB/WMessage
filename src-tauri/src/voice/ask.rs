@@ -170,6 +170,16 @@ fn take_answer_intent(session_id: &str) -> bool {
     map.remove(session_id).is_some()
 }
 
+/// 在途会话已解绑时兜底消费未过期作答意图：置过意图的句子仍须按 Stale 丢弃
+fn take_stale_answer_intent() -> bool {
+    let now = Instant::now();
+    let mut map = answer_intents().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, ts| now.saturating_duration_since(*ts) < ANSWER_INTENT_TTL);
+    let had = !map.is_empty();
+    map.clear();
+    had
+}
+
 /// 作答命中方式（审计 matched 字段）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VoiceAskMatchKind {
@@ -244,6 +254,7 @@ fn parse_label(s: &str) -> Option<usize> {
 
 /// 阿拉伯数字或一~十
 fn parse_number(s: &str) -> Option<usize> {
+    let s = s.trim();
     if let Ok(n) = s.parse::<usize>() {
         return Some(n);
     }
@@ -441,6 +452,10 @@ pub(crate) fn resolve_voice_ask<R: Runtime>(
     transcript: &str,
 ) -> VoiceAskOutcome {
     let Some(sid) = super::tracked_turn_session() else {
+        if take_stale_answer_intent() {
+            audit_ask_voice(app, None, "ignored", "-", None, "stale");
+            return VoiceAskOutcome::Stale;
+        }
         return VoiceAskOutcome::None;
     };
     let intent = take_answer_intent(&sid);

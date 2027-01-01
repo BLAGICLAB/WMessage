@@ -16,6 +16,7 @@ import {
 
 type TtsStatePayload = {
   phase?: string;
+  code?: string;
   message?: string;
 };
 
@@ -175,6 +176,10 @@ export function TtsSettingsCard() {
       setSpeaking(false);
     } else if (phase === "error") {
       setSpeaking(false);
+      if (payload?.code === "natural_fallback") {
+        void refreshNaturalStatus();
+        return;
+      }
       setError(payload?.message || "朗读失败");
     }
   });
