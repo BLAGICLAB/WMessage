@@ -152,6 +152,7 @@ fn reused_pid_is_never_killed() {
     assert_eq!(gone.len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn diff_reports_newly_appeared_descendants() {
     let prev: HashMap<u32, String> = HashMap::new();
